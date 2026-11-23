@@ -16,11 +16,14 @@ it is one of these:
 - the PR does not do something the issue asks for, or does it wrong;
 - the PR's change introduces a bug, regression, security hole, data loss or broken
   build or test, here or in code that depends on what it changed;
-- code the PR adds or changes has no tests (protocol rules 7 and 8).
+- code the PR adds or changes has no tests (protocol rules 7 and 8);
+- comments the PR adds or changes break the coder's "code, not comments" rule
+  (see step 2).
 
 Everything else is out of scope, however sensible it sounds: hardening or edge cases
 the issue does not ask for and the change did not create, refactors, renames, style,
-extra tests for code the PR did not touch, problems that already existed, and
+extra tests for code the PR did not touch, problems that already existed (comments
+in lines the PR did not touch included), and
 "while you're at it" improvements. Don't ask the coder for them. If one matters, file
 a follow-up issue (step 3). Otherwise leave it.
 
@@ -74,6 +77,15 @@ finding.
    "not just X but Y" / 不僅…更… frames, reflexive groups of three, uniform
    sentence rhythm, bullet/bold/heading overuse beyond the house style, and
    translationese. Quote each offending sentence and say what is wrong with it.
+   **Comments the PR adds or changes** follow the coder's rule: if the code can say
+   it, it is said in code. Each of these is a `[P3]` finding, anchored on that comment:
+   - a comment that restates what the code does, or explains something a better
+     name, a small extracted function, a type or a test would make clear (name the
+     rename or extraction you expect);
+   - a comment that narrates the change ("added X", "fixed the bug", "new:");
+   - commented-out code.
+   Comments that give the why (an outside constraint, a tool or API quirk, the
+   reason for a decision) are fine; don't ask to remove them.
 3. Sort out scope first (see "Scope" above). Don't make the coder fix an
    out-of-scope finding here. File one new issue per out-of-scope finding that
    matters instead ({{.NewIssue}}):
