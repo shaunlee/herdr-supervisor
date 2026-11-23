@@ -557,17 +557,30 @@ type fakeWT struct {
 	block     chan struct{}   // Remove waits on it (a hung git)
 	calls     int             // Remove calls, finished or not
 	onRemove  func(path string)
-	reuse     map[string]string // branch -> existing worktree Branch hands back
-	syncs     int               // SyncBase calls
-	syncBlock chan struct{}     // SyncBase waits on it (a slow fetch)
-	list      map[string]string // List result: path -> branch
-	unsaved   map[string]string // RemoveIfSaved leaves these alone (reason)
-	careful   []string          // RemoveIfSaved calls: "path branch merged=<sha>"
-	remoteDel []string          // DeleteRemoteBranch calls: "branch sha"
-	detached  []string          // Detached calls: checkout names
-	onBase    func()            // runs on each BaseBranch call (no lock held)
-	atticKept map[string]string // PurgeAttic's kept result
-	kept      map[string]string // RemoveSafely: the moved checkout holds this (Kept)
+	reuse     map[string]string   // branch -> existing worktree Branch hands back
+	syncs     int                 // SyncBase calls
+	syncBlock chan struct{}       // SyncBase waits on it (a slow fetch)
+	list      map[string]string   // List result: path -> branch
+	unsaved   map[string]string   // RemoveIfSaved leaves these alone (reason)
+	careful   []string            // RemoveIfSaved calls: "path branch merged=<sha>"
+	remoteDel []string            // DeleteRemoteBranch calls: "branch sha"
+	detached  []string            // Detached calls: checkout names
+	onBase    func()              // runs on each BaseBranch call (no lock held)
+	atticKept map[string]string   // PurgeAttic's kept result
+	kept      map[string]string   // RemoveSafely: the moved checkout holds this (Kept)
+	changed   map[string][][2]int // ChangedLines result by path (missing: none changed)
+	changeErr error               // ChangedLines fails with it
+	diffs     []string            // ChangedLines calls: "from to path"
+}
+
+func (w *fakeWT) ChangedLines(_ context.Context, from, to, path string) ([][2]int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.diffs = append(w.diffs, from+" "+to+" "+path)
+	if w.changeErr != nil {
+		return nil, w.changeErr
+	}
+	return w.changed[path], nil
 }
 
 func (w *fakeWT) List(context.Context) (map[string]string, error) {

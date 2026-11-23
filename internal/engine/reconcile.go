@@ -695,6 +695,7 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 		it.Reviewer, it.Rounds, it.Tally, it.Findings = ext.Reviewer, ext.Rounds, ext.Tally, ext.Findings
 		it.ReviewSHA, it.ReviewMark, it.ReviewMarked = ext.ReviewSHA, ext.ReviewMark, ext.ReviewMarked
 		it.ReviewedSHA, it.ReviewedBy, it.RoundMoved = ext.ReviewedSHA, ext.ReviewedBy, ext.RoundMoved
+		it.ScopeBase = ext.ScopeBase
 		if it.Worker == "" {
 			it.Worker = ext.Worker
 		}

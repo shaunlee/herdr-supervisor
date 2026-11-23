@@ -22,6 +22,9 @@ type ReviewComment struct {
 	// reply links (GitHub in_reply_to_id); 0 when it does not (Gitea), and
 	// then a thread is identified by path and line.
 	Thread int64 `json:"thread,omitempty"`
+	// Old: anchored on the old (base) side of the diff, a removed line; Line
+	// then numbers the old file, not the PR head's.
+	Old bool `json:"old,omitempty"`
 }
 
 // ReviewCommenter lists a PR's inline review comments, so the supervisor can
@@ -40,18 +43,19 @@ func (j *Jira) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, err
 
 func (g *Gitea) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, error) {
 	var raw []struct {
-		ID     int64  `json:"id"`
-		Path   string `json:"path"`
-		Line   int    `json:"line"`
-		Author user   `json:"author"`
+		ID      int64  `json:"id"`
+		Path    string `json:"path"`
+		Line    int    `json:"line"`
+		OldLine int    `json:"old_line"`
+		Author  user   `json:"author"`
 	}
-	args := append([]string{"pr", "review", "comments", strconv.Itoa(pr), "--json", "id,path,line,author", "--limit", "1000"}, repoArgs(g.repo)...)
+	args := append([]string{"pr", "review", "comments", strconv.Itoa(pr), "--json", "id,path,line,old_line,author", "--limit", "1000"}, repoArgs(g.repo)...)
 	if err := g.r.json(ctx, &raw, args...); err != nil {
 		return nil, err
 	}
 	out := make([]ReviewComment, len(raw))
 	for i, c := range raw {
-		out[i] = ReviewComment{ID: c.ID, Path: c.Path, Line: c.Line, Author: string(c.Author)}
+		out[i] = ReviewComment{ID: c.ID, Path: c.Path, Line: c.Line, Author: string(c.Author), Old: c.Line == 0 && c.OldLine > 0}
 	}
 	return out, nil
 }
@@ -71,6 +75,7 @@ func (g *GitHub) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, e
 		Line         *int   `json:"line"`
 		OriginalLine *int   `json:"original_line"`
 		InReplyTo    int64  `json:"in_reply_to_id"`
+		Side         string `json:"side"`
 		User         user   `json:"user"`
 	}
 	if err := json.Unmarshal(b, &pages); err != nil {
@@ -89,7 +94,7 @@ func (g *GitHub) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, e
 			if c.InReplyTo != 0 {
 				thread = c.InReplyTo // GitHub replies always point at the thread's first comment
 			}
-			out = append(out, ReviewComment{ID: c.ID, Path: c.Path, Line: line, Author: string(c.User), Thread: thread})
+			out = append(out, ReviewComment{ID: c.ID, Path: c.Path, Line: line, Author: string(c.User), Thread: thread, Old: c.Side == "LEFT"})
 		}
 	}
 	return out, nil

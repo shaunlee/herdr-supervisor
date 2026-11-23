@@ -287,7 +287,8 @@ func TestF28ReplacementReviewerReviewsInFull(t *testing.T) {
 	x.tr.prs[10].HeadSHA = "cccc3333"
 	x.report(t, "tm-dev-1", EvPushed, 10, "more")
 	p := x.h.lastPrompt(it.Reviewer)
-	if strings.Contains(p, "aaaa1111") || strings.Contains(p, "incrementally") {
+	// (the re-review scope rule may name aaaa1111: that limit holds for any reviewer)
+	if strings.Contains(p, "Re-review incrementally") || strings.Contains(p, "you reviewed aaaa1111") {
 		t.Fatalf("replacement told to review incrementally from its predecessor's commit:\n%s", p)
 	}
 	mustContain(t, p, "full review")
@@ -589,7 +590,7 @@ func TestR9QueuedIncrementalRebuiltForNewSession(t *testing.T) {
 	x.h.setStatus("tm-rev-1", "idle")
 	x.poll()
 	all := strings.Join(x.h.allPrompts("tm-rev-1"), "\n---\n")
-	if strings.Contains(all, "git diff aaaa1111") {
+	if strings.Contains(all, "Re-review incrementally") {
 		t.Fatalf("queued incremental prompt delivered to a new session:\n%s", all)
 	}
 	mustContain(t, x.h.lastPrompt("tm-rev-1"), "full review")

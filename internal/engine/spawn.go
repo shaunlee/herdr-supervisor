@@ -398,6 +398,9 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 			it.ReviewSHA = p.head // what this reviewer checked out and may merge
 			it.RoundMoved = false // its round starts here, at that commit
 		}
+		if it := e.St.Items[p.item.ID]; it != nil {
+			it.ScopeBase = scopeBase(&p.item, p.head) // what its prompt said
+		}
 	}
 	a.Ready, a.Status, a.StatusSince = true, "working", now
 	a.Expecting, a.LastPrompt = true, now
@@ -631,6 +634,28 @@ func reReviewText(prev, head string) string {
 		"and run the affected tests. Don't re-read unchanged parts you already reviewed. If %s is not an ancestor of %s "+
 		"(`git merge-base --is-ancestor %s %s` fails: the history was rewritten), run a full review round instead. ",
 		short(prev), prev, head, short(prev), short(head), prev, head)
+}
+
+// scopeBase is the commit a re-review of head is held to: the last finished
+// round's, when there is one and head moved past it. "" = no limit.
+func scopeBase(it *state.Item, head string) string {
+	if it.Rounds == 0 || it.ReviewedSHA == "" || head == "" || it.ReviewedSHA == head {
+		return ""
+	}
+	return it.ReviewedSHA
+}
+
+// scopeText states the re-review limit that inlineCheck enforces. It stays
+// apart from reReviewText, which forReviewer may rewrite.
+func scopeText(base, head string) string {
+	if base == "" {
+		return ""
+	}
+	return fmt.Sprintf("Re-review scope: an earlier round already reviewed the PR at %s. New findings go only on lines changed since then "+
+		"(`git diff %s %s`, including what those changes break elsewhere, anchored on the changed line), plus earlier findings "+
+		"that are still unfixed (reply in their threads). In code unchanged since %s, a [P0] or [P1] you find now is still a finding, fixed in this PR; "+
+		"anything below that goes into a follow-up issue (`Out of scope:`) and does not block the merge. "+
+		"The supervisor rejects new [P2]/[P3] inline threads on unchanged lines. ", short(base), base, head, short(base))
 }
 
 // reviewCommitText pins the commit a review round covers.
@@ -902,7 +927,11 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		if p.head != "" {
 			fmt.Fprintf(&b, ", commit %s. Review exactly that commit, and merge only that commit: pass it to the merge command's head check (see your role)", p.head)
 		}
-		fmt.Fprintf(&b, ".\n"+
+		b.WriteString(".\n")
+		if t := scopeText(scopeBase(&it, p.head), p.head); t != "" {
+			b.WriteString(t + "\n")
+		}
+		fmt.Fprintf(&b, ""+
 			"Follow your role. If you find actionable issues, run `sup report findings --pr %d -m \"...\"`. "+
 			"If there are none, merge the PR, make sure the issue is closed, clean up your resources, and run `sup report merged --pr %d -m \"...\"`.",
 			it.PR, it.PR)

@@ -262,11 +262,14 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		}
 		it.ReviewSHA = head
 		if rv := e.St.Agents[it.Reviewer]; rv != nil && rv.Ready {
-			note := e.handoff(ctx, rv, fmt.Sprintf("[supervisor] The coder pushed fixes to PR #%d (round %d):\n%s\n\n%s%s"+
-				"Then report `findings` or merge and report `merged`.", it.PR, it.Rounds, text, reviewCommitText(it.PR, head), reReviewText(prev, head)))
+			base := scopeBase(it, head)
+			it.ScopeBase = base
+			note := e.handoff(ctx, rv, fmt.Sprintf("[supervisor] The coder pushed fixes to PR #%d (round %d):\n%s\n\n%s%s%s"+
+				"Then report `findings` or merge and report `merged`.", it.PR, it.Rounds, text, reviewCommitText(it.PR, head), reReviewText(prev, head), scopeText(base, head)))
 			return "fixes forwarded to the reviewer" + note + ". End your turn and wait.", nil
 		}
 		it.Phase = state.PhasePROpen
+		it.ScopeBase = "" // the reviewer's spawn sets what its prompt says
 		e.Kick()
 		return "noted; a reviewer will be assigned. End your turn and wait.", nil
 

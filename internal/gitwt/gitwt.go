@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1066,4 +1068,37 @@ func (m *Manager) DeleteRemoteBranch(ctx context.Context, branch, sha string) er
 // Head is the commit the checkout at path is on.
 func (m *Manager) Head(ctx context.Context, path string) (string, error) {
 	return gitIn(ctx, path, "rev-parse", "HEAD")
+}
+
+// hunkRe is a unified diff hunk header; group 1 and 2 are the new side's
+// start and length (length 1 when omitted).
+var hunkRe = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+
+// ChangedLines lists the line ranges of path, as of to, that differ from
+// from: what a re-review covers. It fails when from is not an ancestor of to
+// (rewritten history) or either commit is missing, so callers can skip.
+// A pure deletion counts the lines on both sides of it. Only path is diffed
+// (no rename pairing), so a renamed file reads as new: every line changed.
+func (m *Manager) ChangedLines(ctx context.Context, from, to, path string) ([][2]int, error) {
+	if !m.isAncestor(ctx, from, to) {
+		return nil, fmt.Errorf("%s is not an ancestor of %s (or a commit is missing)", from, to)
+	}
+	out, err := gitRaw(ctx, m.Root, "--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", from, to, "--", path)
+	if err != nil {
+		return nil, err
+	}
+	var rs [][2]int
+	for _, h := range hunkRe.FindAllStringSubmatch(out, -1) {
+		start, _ := strconv.Atoi(h[1])
+		n := 1
+		if h[2] != "" {
+			n, _ = strconv.Atoi(h[2])
+		}
+		if n == 0 { // deletion after line start
+			rs = append(rs, [2]int{start, start + 1})
+			continue
+		}
+		rs = append(rs, [2]int{start, start + n - 1})
+	}
+	return rs, nil
 }

@@ -141,6 +141,11 @@ type Item struct {
 	ReviewedSHA string `json:"reviewed_sha,omitempty"`
 	ReviewedBy  string `json:"reviewed_by,omitempty"`
 	RoundMoved  bool   `json:"round_moved,omitempty"`
+	// ScopeBase: the reviewer of the current round was told that code
+	// unchanged since this commit (a finished round reviewed it) gets no new
+	// findings below P0. Set only with that prompt, so it is enforced only
+	// on a reviewer that was told.
+	ScopeBase string `json:"scope_base,omitempty"`
 	// PendingClose is the comment of an issue close that failed (or could not
 	// be checked); reconcile retries it. A finished item with a pending close
 	// is not "reopened" when its issue shows up open.

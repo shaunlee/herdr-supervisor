@@ -46,3 +46,22 @@ func TestGitHubReviewCommentsThreads(t *testing.T) {
 		}
 	}
 }
+
+// A comment on a removed line is marked Old: GitHub side LEFT, Gitea line 0
+// with old_line set (the shape gt returned on a live Gitea PR).
+func TestReviewCommentsOldSide(t *testing.T) {
+	gh := `[[{"id":1,"path":"a.go","line":4,"side":"RIGHT","user":{"login":"rev"}},
+	         {"id":2,"path":"a.go","line":9,"side":"LEFT","user":{"login":"rev"}}]]`
+	g := &GitHub{r: runner{dir: t.TempDir(), bin: stubCLI(t, gh)}, repo: "o/r"}
+	cs, err := g.ReviewComments(context.Background(), 7)
+	if err != nil || len(cs) != 2 || cs[0].Old || !cs[1].Old {
+		t.Fatalf("github: %+v %v", cs, err)
+	}
+	gt := `[{"id":11,"path":"f.txt","line":11,"old_line":0,"author":"rev"},
+	        {"id":12,"path":"f.txt","line":0,"old_line":15,"author":"rev"}]`
+	ge := &Gitea{r: runner{dir: t.TempDir(), bin: stubCLI(t, gt)}}
+	cs, err = ge.ReviewComments(context.Background(), 1)
+	if err != nil || len(cs) != 2 || cs[0].Old || cs[0].Line != 11 || !cs[1].Old {
+		t.Fatalf("gitea: %+v %v", cs, err)
+	}
+}

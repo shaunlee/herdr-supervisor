@@ -79,6 +79,9 @@ type Worktrees interface {
 	DeleteRemoteBranch(ctx context.Context, branch, sha string) error
 	// HasCommit reports whether a worktree's HEAD contains sha.
 	HasCommit(ctx context.Context, path, sha string) (bool, error)
+	// ChangedLines: line ranges of path at to that differ from from; an
+	// error when from is not an ancestor of to.
+	ChangedLines(ctx context.Context, from, to, path string) ([][2]int, error)
 }
 
 type Engine struct {

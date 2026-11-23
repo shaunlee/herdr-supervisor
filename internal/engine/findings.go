@@ -115,7 +115,7 @@ func Tally(text string) (string, error) {
 	}
 	if total == 0 {
 		return "", fmt.Errorf("no finding has a severity. Start every finding with its level: [P0] blocks merge (security, data loss, broken build/tests, crash), " +
-			"[P1] real bug or missing requirement, [P2] should fix (error handling, missing test, edge case), [P3] minor but actionable. " +
+			"[P1] real bug or missing requirement, [P2] should fix (error handling the change gets wrong, a missing test for changed code, an edge case the issue covers or the change breaks), [P3] minor, in the changed lines. " +
 			"Put the tally (e.g. `P1x3 P2x2`) on the first line, then report again")
 	}
 	var parts []string
@@ -423,7 +423,9 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 	}
 	usedBy := map[string]int{}
 	in, _ := SplitScope(text)
+	levels := parseFindings(in)
 	var bad []string
+	cited := map[int]tracker.ReviewComment{} // finding index -> its thread's comment
 	for i, b := range findingBlocks(in) {
 		why := "no `comment:<id>` given"
 		ok := false
@@ -440,6 +442,7 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 			default:
 				ok = true
 				usedBy[thread(c)] = i + 1
+				cited[i] = c
 			}
 			if ok {
 				break
@@ -450,11 +453,76 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 		}
 	}
 	if len(bad) == 0 {
-		return nil
+		return e.scopeCheck(ctx, it, cs, levels, cited)
 	}
 	return fmt.Errorf("every finding must be an inline review thread on PR #%d with this round's comment in it:\n%s\n"+
 		"Post each new finding inline on the diff (%s). A problem outside the diff goes on the changed line that causes it, naming the real location in the comment. "+
 		"For an unfixed finding from an earlier round, reply in its existing thread. Then cite each thread as `comment:<id>` on its finding line and report again. "+
 		"If the tracker refuses inline comments, report `failed` with the error instead",
 		it.PR, strings.Join(bad, "\n"), tracker.Inline(e.Tracker.Name()).Post)
+}
+
+// scopeCheck holds a re-review to what changed since the round before it
+// (ScopeBase, which the reviewer's prompt named): a new [P2]/[P3] thread must
+// sit on a line changed since then. Replies in earlier threads (unfixed
+// findings) are free. Whatever cannot be told is let through: no base, the
+// head moved during the round, an unknown mark, a comment on a removed line,
+// or a diff git cannot make.
+func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.ReviewComment, fs []finding, cited map[int]tracker.ReviewComment) error {
+	if it.ScopeBase == "" || it.ReviewSHA == "" || it.RoundMoved || it.ReviewMark < 0 {
+		return nil
+	}
+	newThread := func(c tracker.ReviewComment) bool {
+		if c.ID <= it.ReviewMark || (c.Thread != 0 && c.Thread != c.ID) {
+			return false
+		}
+		if c.Thread == 0 { // no reply links: an older comment on that line is the thread
+			for _, x := range cs {
+				if x.ID <= it.ReviewMark && x.Path == c.Path && x.Line == c.Line {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	changed := map[string][][2]int{}
+	failed := map[string]bool{}
+	var bad []string
+	for i, f := range fs {
+		c, ok := cited[i]
+		if !ok || f.level == 0 || f.level == 1 || c.Old || c.Line <= 0 || !newThread(c) || failed[c.Path] {
+			continue
+		}
+		rs, ok := changed[c.Path]
+		if !ok {
+			var err error
+			rs, err = e.WT.ChangedLines(ctx, it.ScopeBase, it.ReviewSHA, c.Path)
+			if err != nil {
+				e.logf("PR #%d: re-review scope of %s not checked: %v", it.PR, c.Path, err)
+				failed[c.Path] = true
+				continue
+			}
+			changed[c.Path] = rs
+		}
+		in := false
+		for _, r := range rs {
+			in = in || (c.Line >= r[0] && c.Line <= r[1])
+		}
+		if !in {
+			bad = append(bad, fmt.Sprintf("- finding %d (%s): new thread %d on %s:%d, a line unchanged since %s",
+				i+1, oneLine(f.line, 90), c.ID, c.Path, c.Line, short(it.ScopeBase)))
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return fmt.Errorf("this re-review raises new findings on code an earlier round already reviewed at %s and nobody changed since:\n%s\n"+
+		"A re-review covers only the lines changed since %s (`git diff %s %s`) and earlier findings still unfixed. "+
+		"For each finding above: if it is an earlier finding that is still unfixed, reply in its original thread instead and cite that thread's id; "+
+		"if it is [P0] or [P1], it is fixed in this PR: label it so and report again; "+
+		"otherwise file a follow-up issue for it, reply in its thread with the issue number and resolve the thread, "+
+		"remove it from the findings, fix the tally (also in your PR review summary), and list the issue under `Out of scope:`. "+
+		"If what is left has no in-scope finding, merge and report `merged`; otherwise report `findings` again. "+
+		"A problem the new changes cause in unchanged code goes on the changed line that causes it",
+		short(it.ScopeBase), strings.Join(bad, "\n"), short(it.ScopeBase), it.ScopeBase, it.ReviewSHA)
 }
