@@ -342,6 +342,7 @@ codex 和 grok 不用 `--dangerously-bypass-approvals-and-sandbox`、`--always-a
 其他 agent 種類沒有內建設定。用之前要在 `[agents.<種類>]` 補上 `args`（跳過確認的參數）、`model_flag`、`effort_flag`，沒補的話 worker 可能停在確認提示，`sup status` 也會出現警告。
 
 **其他說明**
+- 協調者只在你跟它說話、或收到 supervisor 的訊息時才動作，處理完就結束這一輪，不會自己輪詢、等待或巡視 worker。claude 協調者啟動時就拿掉了能讓它自己開始新一輪的功能：背景指令（Bash 的 `run_in_background`）、排程與 `/loop`、workflow、subagent、Monitor、ScheduleWakeup、RemoteTrigger，以及傳訊息給其他 session。這些用 `--disallowedTools` 和 `--settings` 的 env（`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`、`CLAUDE_CODE_DISABLE_CRON`、`CLAUDE_CODE_DISABLE_WORKFLOWS`）關掉，在 claude 2.1.330 上確認過。
 - 協調者不會帶 worker 的跳過確認參數，因為它要讀不可信的 issue 內容。claude 協調者只開放 `sup` 和 tracker 的指令；其他 agent 當協調者時，預設每個指令都要你確認，想放寬就設 `[agents.<種類>] coordinator_args`。
 - 生效時機：新開的 worker 才會用新設定。改完執行 `sup reload` 讓 daemon 重讀設定；協調者要重開（`sup down` 後再 `sup up`）。已經在跑的 agent 不會換。
 - `sup status` 有 CLI、MODEL、THINKING 三欄；`sup roles` 列出每個角色解析後的設定。角色名拼錯、agent 種類 herdr 不認得、或缺少設定時，`sup status` 會出現警告。

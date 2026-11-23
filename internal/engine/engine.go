@@ -154,6 +154,11 @@ type Engine struct {
 	coordKind   string
 	coordHash   string
 	coordStable time.Time // since when the coordinator screen is unchanged
+	// why messages that should wake the coordinator are not going out ("" =
+	// nothing held), since when, and the reason last logged
+	holdWhy     string
+	holdSince   time.Time
+	holdLogged  string
 	spawning    int
 	kick        chan struct{}
 	lastIssues  []tracker.Issue
@@ -511,6 +516,10 @@ type Status struct {
 	GateReason  string            `json:"gate_reason,omitempty"`
 	// CoordRestart: the step of a running coordinator restart
 	CoordRestart string `json:"coordinator_restart,omitempty"`
+	// DeliveryHold: why waiting messages are not reaching the coordinator,
+	// and since when
+	DeliveryHold      string     `json:"delivery_hold,omitempty"`
+	DeliveryHoldSince *time.Time `json:"delivery_hold_since,omitempty"`
 	// OfflineSince is set while the team is offline (`sup offline`)
 	OfflineSince *time.Time `json:"offline_since,omitempty"`
 }
@@ -521,7 +530,11 @@ func (e *Engine) Status() Status {
 	now := e.Now()
 	s := Status{Team: e.Cfg.Team, Tracker: e.Tracker.Name(), TrackerOK: e.trackerOK, Paused: e.St.Paused,
 		Coordinator: e.Cfg.Coordinator, CoordStatus: e.coordStatus, Counts: map[string]int{}, NotifyError: e.notifyErr, GateReason: e.gateReason,
-		ConfigWarn: e.configWarnings(), CoordRestart: e.coordRestart}
+		ConfigWarn: e.configWarnings(), CoordRestart: e.coordRestart, DeliveryHold: e.holdWhy}
+	if e.holdWhy != "" {
+		t := e.holdSince
+		s.DeliveryHoldSince = &t
+	}
 	l := e.Cfg.Limits
 	s.Capacity = capacity.Decide(e.lastSample, capacity.Limits{MaxAgents: l.MaxAgents, MaxLoad: l.MaxLoad, MaxMem: l.MaxMem, AgentMemMB: l.AgentMemMB}, len(e.St.Agents))
 	for _, a := range e.St.SortedAgents() {

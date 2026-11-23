@@ -424,6 +424,9 @@ func cmdStatus(a args) {
 	if s.GateReason != "" {
 		fmt.Printf("last launch postponed by machine-wide check: %s\n", s.GateReason)
 	}
+	if s.DeliveryHold != "" && s.DeliveryHold != "settling" && s.DeliveryHoldSince != nil {
+		fmt.Printf("messages to the coordinator held since %s: %s\n", s.DeliveryHoldSince.Local().Format("15:04:05"), s.DeliveryHold)
+	}
 	fmt.Println()
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "AGENT\tROLE\tCLI\tMODEL\tTHINKING\tSTATUS\tFOR\tITEM\tPANE\tWAITING")

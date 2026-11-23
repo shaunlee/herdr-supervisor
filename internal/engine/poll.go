@@ -394,8 +394,45 @@ func stripVolatile(s string) string { return volatileRe.ReplaceAllString(s, "") 
 // ---- coordinator delivery ----
 
 func (e *Engine) deliver(ctx context.Context, now time.Time) {
-	if e.Cfg.Coordinator == "" {
+	why := e.deliverOnce(ctx, now)
+	e.noteHold(why, now)
+}
+
+// holdLogAfter: a hold this old is logged (shorter ones are the normal
+// settling and batching pauses).
+var holdLogAfter = 2 * time.Minute
+
+// noteHold records why waiting messages did not go out this poll, and logs
+// a hold that lasts, once per reason: every early return of a delivery used
+// to be silent, so a coordinator that never got anything left no trace.
+func (e *Engine) noteHold(why string, now time.Time) {
+	if why == "" {
+		if e.holdLogged != "" {
+			e.logf("coordinator delivery resumed after %s", now.Sub(e.holdSince).Round(time.Second))
+		}
+		e.holdWhy, e.holdLogged = "", ""
 		return
+	}
+	if why != e.holdWhy {
+		if e.holdWhy == "" {
+			e.holdSince = now
+		}
+		e.holdWhy = why
+	}
+	if now.Sub(e.holdSince) >= holdLogAfter && e.holdLogged != why {
+		e.holdLogged = why
+		e.logf("coordinator delivery held for %s: %s (%d open message(s))", now.Sub(e.holdSince).Round(time.Second), why, len(e.St.OpenMessages()))
+	}
+}
+
+// deliverOnce sends due messages to the coordinator. It returns why messages
+// that should go out now did not ("" when sent, or when nothing was due).
+func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
+	if e.Cfg.Coordinator == "" {
+		if len(e.St.OpenMessages()) > 0 {
+			return "no coordinator configured (`sup start` or `sup up`)"
+		}
+		return ""
 	}
 	remind := e.Cfg.Timing.Remind.Duration
 	var fresh, due []*state.Message
@@ -416,10 +453,10 @@ func (e *Engine) deliver(ctx context.Context, now time.Time) {
 	// coordinator, or when the oldest has waited timing.fyi_batch: every
 	// delivery costs the coordinator a full turn over its whole context.
 	if !wake {
-		return
+		return ""
 	}
 	if e.coordRestart != "" {
-		return // the coordinator is being restarted: everything waits for it
+		return "coordinator restart in progress (" + e.coordRestart + ")" // everything waits for it
 	}
 	if !e.coordSeen {
 		if t := e.St.Notices["coord-missing"]; now.Sub(t) > 30*time.Minute {
@@ -427,23 +464,23 @@ func (e *Engine) deliver(ctx context.Context, now time.Time) {
 			_ = e.notify(ctx, "["+e.Cfg.Team+"] coordinator not running",
 				fmt.Sprintf("%d supervisor message(s) waiting. Start the coordinator (sup start) or run `sup inbox`.", len(fresh)+len(due)))
 		}
-		return
+		return fmt.Sprintf("coordinator %q not found in herdr", e.Cfg.Coordinator)
 	}
 	if e.coordStatus != "idle" && e.coordStatus != "done" {
-		return
+		return fmt.Sprintf("coordinator status is %q, waiting for idle", e.coordStatus)
 	}
 	// let the coordinator settle and let bursts of events batch up
 	if now.Sub(e.coordSince) < 5*time.Second || now.Sub(e.St.LastDelivery) < 10*time.Second {
-		return
+		return "settling"
 	}
 	// don't type over the human: wait until the screen is still and the input box empty
-	if !e.coordQuiet(ctx, now) {
-		return
+	if why := e.coordQuiet(ctx, now); why != "" {
+		return why
 	}
 	text := e.composeDigest(fresh, due)
 	if err := e.Herdr.AgentPrompt(ctx, e.Cfg.Coordinator, text); err != nil {
 		e.logf("deliver to coordinator: %v", err)
-		return
+		return "prompting the coordinator failed: " + err.Error()
 	}
 	e.St.LastDelivery = now
 	e.coordStatus = "working" // optimistic until next poll
@@ -457,6 +494,7 @@ func (e *Engine) deliver(ctx context.Context, now time.Time) {
 	for _, m := range due {
 		m.Reminded = now
 	}
+	return ""
 }
 
 // batched reports whether an undelivered message may wait for the next
@@ -466,36 +504,37 @@ func (e *Engine) batched(m *state.Message, now time.Time) bool {
 	return batch > 0 && m.Kind == state.MsgFYI && !m.NeedsReply && !m.Immediate && now.Sub(m.Created) < batch
 }
 
-// coordQuiet reports whether the coordinator pane looks untouched: the screen
-// has not changed for a few seconds and its input box holds no typed text.
+// coordQuiet reports why the coordinator pane does not look untouched ("" =
+// it does): the screen has not changed for a few seconds and its input box
+// holds no typed text.
 // coordStillFor: how long the coordinator's screen must not change before
 // the supervisor types into it.
 var coordStillFor = 4 * time.Second
 
-func (e *Engine) coordQuiet(ctx context.Context, now time.Time) bool {
+func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 	if e.coordPane == "" {
-		return true
+		return ""
 	}
 	screen, err := e.Herdr.PaneVisible(ctx, e.coordPane)
 	if err != nil {
-		return false
+		return "cannot read the coordinator pane: " + err.Error()
 	}
 	h := sha1.Sum([]byte(stripVolatile(screen)))
 	hs := hex.EncodeToString(h[:8])
 	if hs != e.coordHash {
 		e.coordHash, e.coordStable = hs, now
-		return false
+		return "coordinator screen still changing"
 	}
 	if now.Sub(e.coordStable) < coordStillFor {
-		return false
+		return "coordinator screen still changing"
 	}
 	kc := e.Cfg.Agents[e.coordKind]
 	if kc.InputLine == "" {
-		return true
+		return ""
 	}
 	re, err := regexp.Compile(kc.InputLine)
 	if err != nil || re.NumSubexp() < 1 { // no group for the typed text: cannot tell
-		return true
+		return ""
 	}
 	// Dim (SGR 2) text is the agent's ghost suggestion, not human input: drop it.
 	if raw, err := e.Herdr.PaneVisibleANSI(ctx, e.coordPane); err == nil && raw != "" {
@@ -503,22 +542,22 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) bool {
 	}
 	ms := re.FindAllStringSubmatch(screen, -1)
 	if len(ms) == 0 {
-		return true // input box not recognizable: rely on the stillness check
+		return "" // input box not recognizable: rely on the stillness check
 	}
 	typed := strings.TrimSpace(strings.ReplaceAll(ms[len(ms)-1][1], "\u00a0", " "))
 	if typed == "" {
-		return true
+		return ""
 	}
 	if kc.InputPlaceholder != "" {
 		if pre, err := regexp.Compile(kc.InputPlaceholder); err == nil && pre.MatchString(typed) {
-			return true
+			return ""
 		}
 	}
 	if t := e.St.Notices["coord-typing"]; now.Sub(t) > 10*time.Minute && len(e.St.OpenMessages()) > 0 {
 		e.logf("holding delivery: coordinator input box has unsent text")
 		e.St.Notices["coord-typing"] = now
 	}
-	return false
+	return "coordinator input box has unsent text"
 }
 
 func (e *Engine) composeDigest(fresh, due []*state.Message) string {

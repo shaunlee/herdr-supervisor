@@ -322,6 +322,7 @@ func (g *Gitea) Comments(ctx context.Context, kind, key string) ([]Comment, erro
 		repo = g.repo
 	}
 	var all []Comment
+	seen := map[int64]bool{}
 	for page := 1; ; page++ {
 		if page > maxCommentPages {
 			return nil, fmt.Errorf("issue %s: %w (more than %d pages)", key, ErrTruncated, maxCommentPages)
@@ -330,10 +331,19 @@ func (g *Gitea) Comments(ctx context.Context, kind, key string) ([]Comment, erro
 		if err := g.r.json(ctx, &raw, append([]string{"api", fmt.Sprintf("repos/%s/issues/%s/comments?limit=50&page=%d", repo, key, page)}, repoArgs(g.repo)...)...); err != nil {
 			return nil, err
 		}
-		all = append(all, toComments(raw)...)
-		// to the empty page: a server whose MAX_RESPONSE_ITEMS is below the
-		// limit asked for sends shorter pages that are not the last
-		if len(raw) == 0 {
+		// Gitea's issue comment list takes no paging (checked on 28.4: every
+		// page is the whole list), so the end is a page that adds nothing
+		// new; that also covers the empty page of a server that pages, and
+		// its shorter pages (MAX_RESPONSE_ITEMS below the limit) go on
+		added := 0
+		for _, c := range toComments(raw) {
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				all = append(all, c)
+				added++
+			}
+		}
+		if added == 0 {
 			break
 		}
 	}

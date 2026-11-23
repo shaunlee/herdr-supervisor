@@ -170,7 +170,7 @@ func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.coordPane = ag.PaneID
-		return e.coordQuiet(ctx, e.Now())
+		return e.coordQuiet(ctx, e.Now()) == ""
 	}) {
 		stop("waiting for the coordinator to be idle", fmt.Errorf("it stayed busy (or someone was typing to it) for %s", restartIdleWait), true)
 		return

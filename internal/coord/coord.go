@@ -80,10 +80,23 @@ func Allowed(kind, supBase, issueCmd, prCmd string) []string {
 	return allow
 }
 
+// quiet keeps a claude coordinator from giving itself turns: it acts when
+// the human writes or a supervisor prompt arrives, never on its own. Gone are
+// background commands (Bash run_in_background), cron and /loop, workflows,
+// subagents, monitors, wakeups, remote triggers and messages to other
+// sessions. Checked against claude 2.1.330: with these, the tools are not in
+// its context and Bash has no run_in_background. It goes with the claude
+// allow-list (Allowed), so other agent kinds get neither.
+var quiet = []string{
+	"--settings", `{"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1","CLAUDE_CODE_DISABLE_CRON":"1","CLAUDE_CODE_DISABLE_WORKFLOWS":"1"}}`,
+	"--disallowedTools", "Agent", "Task", "Monitor", "ScheduleWakeup", "CronCreate", "RemoteTrigger", "Workflow",
+	"SendMessage", "Skill(loop)", "Skill(schedule)",
+}
+
 // Args is the coordinator's command line. resume (the kind's ResumeArgs with
 // the id filled in) goes first: codex resumes through a subcommand. session
-// (the kind's SessionFlag and a fresh id) goes before --allowedTools, which
-// takes every argument after it.
+// (the kind's SessionFlag and a fresh id) goes before --disallowedTools and
+// --allowedTools, which take the arguments after them.
 func Args(kc config.AgentKind, model, effort, roleFile string, resume, session, allow []string) []string {
 	args := append(append([]string{}, resume...), kc.CoordinatorArgs...) // never the workers' approval bypass
 	if kc.RoleFlag != "" {
@@ -96,7 +109,8 @@ func Args(kc config.AgentKind, model, effort, roleFile string, resume, session, 
 		args = config.SetFlag(args, kc.EffortFlag, kc.EffortValue, effort)
 	}
 	args = append(args, session...)
-	if len(allow) > 0 {
+	if len(allow) > 0 { // claude: no turns of its own, and only these commands
+		args = append(args, quiet...)
 		args = append(append(args, "--allowedTools"), allow...)
 	}
 	return args

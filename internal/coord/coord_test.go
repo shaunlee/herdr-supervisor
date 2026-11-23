@@ -17,8 +17,8 @@ func TestArgs(t *testing.T) {
 	cfg := config.Default(t.TempDir())
 	claude := cfg.Agents["claude"]
 	allow := Allowed("claude", "sup", "gt issue", "gt pr")
-	want := []string{"--append-system-prompt-file", "/r/coord.md", "--model", "claude-sonnet-5-5", "--effort", "high",
-		"--allowedTools", "Bash(sup:*)", "Bash(sup:*)", "Bash(git log:*)", "Bash(git status:*)", "Bash(gt issue:*)", "Bash(gt pr:*)"}
+	want := []string{"--append-system-prompt-file", "/r/coord.md", "--model", "claude-sonnet-5-5", "--effort", "high"}
+	want = append(append(want, quiet...), "--allowedTools", "Bash(sup:*)", "Bash(sup:*)", "Bash(git log:*)", "Bash(git status:*)", "Bash(gt issue:*)", "Bash(gt pr:*)")
 	if got := Args(claude, "claude-sonnet-5-5", "high", "/r/coord.md", nil, nil, allow); !reflect.DeepEqual(got, want) {
 		t.Fatalf("fresh args changed:\n got %q\nwant %q", got, want)
 	}
@@ -31,8 +31,17 @@ func TestArgs(t *testing.T) {
 		if a == "--allowedTools" {
 			tools = i
 		}
+		if a == "--disallowedTools" && tools == 0 {
+			tools = i
+		}
 		if a == "--session-id" && tools != 0 {
-			t.Fatalf("--session-id after --allowedTools (swallowed): %q", got)
+			t.Fatalf("--session-id after --disallowedTools/--allowedTools (swallowed): %q", got)
+		}
+	}
+	// the coordinator cannot wake itself: these must stay denied
+	for _, d := range []string{"Agent", "Monitor", "ScheduleWakeup", "CronCreate", "Workflow", "RemoteTrigger", "SendMessage"} {
+		if !contains(quiet, d) {
+			t.Errorf("%s is not denied to the coordinator", d)
 		}
 	}
 	codex := cfg.Agents["codex"]
@@ -91,4 +100,13 @@ func TestG11LaunchFailsWithoutGuide(t *testing.T) {
 	if _, err := Launch(context.Background(), &fakeH{status: "idle"}, plan()); err != nil {
 		t.Fatalf("good launch: %v", err)
 	}
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }

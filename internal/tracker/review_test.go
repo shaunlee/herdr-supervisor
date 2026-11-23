@@ -65,3 +65,35 @@ func TestReviewCommentsOldSide(t *testing.T) {
 		t.Fatalf("gitea: %+v %v", cs, err)
 	}
 }
+
+// Gitea's issue comment list ignores limit/page (28.4 sends the whole list
+// for every page): reading stops at the first page with nothing new, instead
+// of running to the page cap and failing. A server that does page still gets
+// read to its empty page.
+func TestGiteaCommentsUnpaged(t *testing.T) {
+	all := `[{"id":1,"body":"a","user":{"login":"u"}},{"id":2,"body":"b","user":{"login":"u"}},{"id":3,"body":"c","user":{"login":"u"}}]`
+	g := &Gitea{r: runner{dir: t.TempDir(), bin: stubCLI(t, all)}, repo: "o/r"}
+	cs, err := g.Comments(context.Background(), "issue", "7")
+	if err != nil || len(cs) != 3 {
+		t.Fatalf("unpaged server: %d comments, %v", len(cs), err)
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "cli")
+	sh := `#!/bin/sh
+echo "$@" >> "` + dir + `/calls"
+case "$*" in
+*page=1*) echo '[{"id":1,"body":"a","user":{"login":"u"}},{"id":2,"body":"b","user":{"login":"u"}}]' ;;
+*page=2*) echo '[{"id":3,"body":"c","user":{"login":"u"}}]' ;;
+*) echo '[]' ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g = &Gitea{r: runner{dir: t.TempDir(), bin: bin}, repo: "o/r"}
+	cs, err = g.Comments(context.Background(), "issue", "7")
+	if err != nil || len(cs) != 3 || cs[2].ID != 3 {
+		t.Fatalf("paging server: %+v, %v", cs, err)
+	}
+}
