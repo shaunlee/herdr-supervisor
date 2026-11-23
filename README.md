@@ -1,0 +1,368 @@
+# sup：herdr agent 團隊的 supervisor
+
+每個 repo 配一個協調者 agent，由它跟你溝通。具體工作交給 coder、reviewer、writer、researcher、qa 等 worker 去做，worker 都開在 herdr 的 pane 裡，每種角色一個 tab。`sup` 是中間那一層：它拉 tracker 上的 issue、按 CPU 和記憶體決定開幾個 agent、盯著每個 agent 的狀態，把需要判斷的事交給協調者，直到所有 issue 和 PR 都關掉。
+
+```
+你 ⇄ 協調者 (claude, coordinator tab)
+          ⇅ sup answer / tell / spawn …     ⇅ [supervisor] 訊息摘要
+      sup daemon ── herdr socket ── coder tab: dev-1 dev-2 …
+          │                         reviewer tab: rev-1 …
+          └─ gh / gt / glab / Jira   writer tab, researcher tab …
+```
+
+## 安裝
+
+```sh
+scripts/build.sh                         # 產生 bin/sup，版本號是「日期.當天第幾次 build」，例如 261122.9
+ln -sf "$PWD/bin/sup" ~/.local/bin/sup   # worker 會直接呼叫 `sup`
+```
+
+`scripts/build.sh` 把版本號寫進執行檔，當天的 build 次數記在 `.build-rev`，並用「寫到暫存檔再 rename」的方式換上新檔。直接 `go build` 出來的執行檔版本會顯示成 `dev-<內容雜湊>`。
+
+需要 herdr 0.9.5 以上，以及對應 tracker 的 CLI：GitHub 用 `gh`，Gitea 用 `gt`，GitLab 用 `glab`。Jira 走 REST API，要設定 `JIRA_URL`、`JIRA_EMAIL`、`JIRA_API_TOKEN`。
+
+## 用法
+
+在 herdr 裡打開 repo 的 shell pane：
+
+```sh
+sup init      # 寫 .supervisor/config.toml，tracker 由 git remote 自動判斷
+sup doctor    # 檢查 tracker 輸出、herdr、容量、PATH
+sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab（daemon）
+```
+
+如果你已經在某個 pane 跟 claude 聊著，讓它跑 `sup up`。這會把目前的 pane 設為協調者，啟動 daemon，並印出協調者說明給它讀。daemon 已經在跑時，會直接改用新的協調者 pane，並確認 daemon 真的換過去才回報成功。
+
+之後只需要跟協調者說話，或直接在 tracker 開 issue。
+
+### 重開協調者（例如升級 coding agent）
+
+協調者退出期間，worker 照常工作，開 PR、review、合併、清理都由 daemon 推動。要協調者決定的事會排隊，有訊息在等時會通知你。
+
+- **`sup start` 不會重複啟動。** 協調者還在，就不再開新的；daemon 已經在跑也不再開。每個 repo 只有一個 daemon，靠 socket 和檔案鎖保證。協調者退出後再跑 `sup start`，會回到它原本的 pane 重開，並接回原本的對話，不另開 tab。claude 用 `--resume <session>`，沒有說過話的 session 沒辦法接，會改開新的 session 並告訴你。
+- **手動重開也行。** 在協調者的 pane 退出 claude、升級，再在同一個 pane 打 `claude`，daemon 會認出它，恢復名字並繼續送訊息。supervisor 是用 pane 加 herdr 的 terminal id 認它；pane id 會被重新分配，所以兩個都要對得上，而且只接手還沒有名字、也不是 worker 的 agent。
+- **`sup coordinator restart [--upgrade]`** 交給 daemon 處理。步驟如下：
+  1. 等協調者閒下來，而且輸入框沒有你打到一半的字；
+  2. 送 `exit_command` 讓它退出（claude 是 `/exit`）；
+  3. 加 `--upgrade` 時，在它的 pane 裡跑設定好的 `upgrade_cmd`（claude 預設 `command claude update`），輸出留在畫面上；
+  4. 在同一個 pane 重開，接回對話。
+
+  整個過程中訊息都先暫停送出。這段期間裝了新版 sup 時，daemon 的自動升級會等重開結束才進行，不會在等待期間停止派工。任何一步失敗都會通知你，並說明協調者現在有沒有在跑。升級指令只從設定檔讀，不接受從請求帶進來的指令；worker 也不能執行這個命令。只有 `sup start` 啟動的協調者能這樣重開；用 `sup up` 設定的協調者是你自己啟動的，supervisor 只會在你手動重開後接回它。claude 以外的 agent 沒有預設 `exit_command`，要用時自己在 `[agents.<kind>]` 設定，這部分沒有實測過。
+
+## 一個 issue 的流程
+
+1. 新 issue 進來，按 label 選角色。`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，其他給 coder。
+2. supervisor 為 worker 建一個獨立 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
+3. worker 開 PR 後執行 `sup report pr --pr N`。supervisor 先向 tracker 確認這個 PR 存在、不是 fork 來的、是自己的帳號開的、head 分支就是這個 worker 的分支，而且沒有被其他項目登記過（一個 PR 只能結一個 issue），再開一個 reviewer。daemon 重啟後找回 PR 也一樣：分支名叫 `sup/<項目>` 不算數，一定要是同一個 repo、自己帳號開的 PR 才會接回來，其他的一律當外部 PR。PR 比 issue 先出現、先被當成外部 PR 的，等 issue 出現、通過同樣的核對後，會改接到這個 issue，審查也一起轉過去，不會再派 coder。reviewer 的 worktree 是 PR head 的 detached checkout：先抓 PR 自己的 ref（GitHub、Gitea 是 `refs/pull/N/head`，GitLab 是 `refs/merge-requests/N/head`，fork 的 PR 也拿得到），再找 origin 上的 head 分支，而且 checkout 出來的 commit 必須等於 tracker 回報的 head commit。tracker 沒回報 head commit 時，只接受成功抓到的 PR 專屬 ref，同名的 origin 分支不算。agent 名稱不會重複，所以路徑上已經有 checkout 一定是之前留下的：一律不沿用，照「不會弄丟東西」的規則搬進 attic 再重建（git 不肯搬的就不開始，交給協調者）。要先確定拿得到 PR 的 head commit 才會動既有的 checkout；拿不到時原本的 checkout 照樣留著。tracker 回報的完整 head commit 本地已經有時，直接用，不必等 fetch。拿不到或對不上時，不開 reviewer，交給協調者處理，絕不拿 base 分支或別的 ref 代替。reviewer 的任務會寫明這一輪要審的 commit。
+4. reviewer 把 findings 以 inline comment 貼在 diff 對應的行上，每條開頭標嚴重度 `[P0]`～`[P3]`，review 摘要第一行寫這一輪的統計，例如 `P1x3 P2x2`，摘要裡不放 finding。問題的實際位置不在 diff 裡時（缺測試、改了簽名弄壞的呼叫端、衝突），貼在造成它的那一行改動上，內文寫明實際位置。然後 `sup report findings`，每條 finding 後面附上它的 inline comment id，例如 `1. [P1] a.go:3, …, 怎麼修 (comment:9762)`。supervisor 自己數一次：有 finding 沒標嚴重度、或統計對不上，就退回要 reviewer 補正；接著向 tracker 列出 PR 上的 inline comment 逐條核對，沒附 id、id 不是這個 PR 上的 inline comment、或引用的是上一輪的討論串而這一輪沒在裡面回覆（重審時沒修好的舊 finding 要在原串回覆），也一樣退回。每條 finding 要有自己的討論串，兩條引用同一串也會退回。GitHub 和 Gitea 會檢查；其他 tracker 列不出 inline comment，或 API 出錯時，只記 log 不擋。判斷「同一個討論串」時，GitHub 用回覆連結（`in_reply_to_id`），同一行上的兩個討論串分得開；Gitea 沒有回覆連結，用檔案加行號判斷，同一行上的兩串會被當成一串。通過後把 findings 連同統計轉給 coder，也通知協調者。跟這個 issue 無關的問題（PR 沒動到的既有程式碼、issue 沒要求的東西）不算 finding，也不會擋合併：reviewer 每個都另開一個新 issue，在回報的 `Out of scope:` 段落列出編號。supervisor 逐一確認這些 issue 存在、還開著、不是目前這個 issue，否則退回；通過後通知協調者，新 issue 跟其他 issue 一樣自動派工（設了 `tracker.authors` 的話，要把自己的帳號也列進去）。coder 認為某條 finding 超出範圍時，在那條討論串回覆理由，由 reviewer 確認後開新 issue；coder 實作時發現的無關問題也一樣另開 issue，不擴大 PR。coder 修完後在每條 comment 的討論串裡 inline 回覆，再 `sup report pushed`，reviewer 重審。同一個 reviewer 已經看過整個 PR，所以重審只看上一輪審完的 commit 之後改了什麼（`git diff <上一輪> <新 head>`）、改動碰到的程式碼，以及 coder 在討論串裡的回覆，不再從頭讀一次。這個起點一定是某一輪真正審完（回報了 findings）的 commit，不是只通知過 reviewer 的 commit：reviewer 卡住時 coder 連續推了兩次，第二則通知的起點仍是上一輪審完的那個，不會漏掉中間那段。一輪審查進行中又有新的推送時，不知道 reviewer 看到哪裡，這一輪回報後起點維持不變。上一輪的 commit 不明，或歷史被改寫（上一輪的 commit 不是新 head 的祖先）時，照舊整個重審。增量起點只給審完那一輪的同一個 reviewer 用，以 agent、它的 session，以及 herdr 回報的 CLI session 是否換過來辨識：換了新的 reviewer，或同名 reviewer 的 CLI 重開成新的 session，在它自己審完一整輪之前，每次重審都是整個重審。herdr 回報的 session 跟啟動時不同，或第一次看到就已經不同，都算換了；coder 回報推送時，會先向 herdr 查一次 reviewer 目前的 session，不等下一次輪詢，查不到、或 herdr 這次沒附上它之前回報過的 session，都當作可能換過、整個重審；已經排在待送佇列裡的增量審查通知，送出時 reviewer 若已換過，會改成整個重審（目前 herdr 不回報 claude 的 session，這部分只對會回報的 CLI 有效）。`pushed` 必須是這個項目的 PR，而且 PR head 跟上一輪審過的 commit 不同，沒推新東西就回報會被退回。
+   findings 轉給 coder、重審通知等交接訊息送不出去時（例如 agent 卡在對話框），supervisor 會把它排進那個 agent 的待送佇列，之後自動補送，回報的回覆也會寫明交接延後了。
+5. 沒有 findings 時，reviewer 自己合併、關 issue、清理它建的測試資源，然後 `sup report merged`。合併指令帶著審過的 commit（`gh`、`gt` 用 `--match-head-commit`，`glab` 用 `--sha`），審完之後才推上去的東西不會被一起合進去。supervisor 只認這個項目自己登記的 PR（`--pr` 帶別的編號會被拒絕），向 tracker 確認確實已合併；合併時的 head 若不是審過的那個 commit，合併已經無法撤回，會通知協調者去看多出來的 commit。PR 在流程外被合併時也一樣：合併的 head 跟審過的不同，就通知協調者。reviewer 還在等回報時，合併的 head 若不是審過的那個，不等它；若是，最多等 10 分鐘讓它自己回報 `merged`。issue 若還開著就替它關掉，接著叫 coder 清理資源。關 issue 失敗時會記下來重試，不會因為 issue 還開著就把它當成重開、重新派工。
+6. coder 回報 `sup report cleaned` 後，兩個 pane 關閉（herdr 會把 pane ID 重新分給別的終端，所以每次關 pane 前都會確認裡面還是 agent 啟動時的那個終端；確認不了就不關，只通知一次。daemon 重啟、agent 意外退出、釋放 agent 時也一樣），worktree 和本地分支照下面「不會弄丟東西」的規則移除。關 pane 或刪 worktree 失敗時會記在 state 裡重試，連續失敗三次才通知協調者。刪 worktree 在背景進行，要等這筆紀錄確實寫進磁碟上的 state 才開始刪（存檔失敗時就先不刪），成功才移除紀錄，所以 daemon 在刪到一半時重啟，下次也會再刪一次。還在等刪、正在刪或等重試的 worktree 不會分給新的 agent，派工會延後到刪完為止；別的 agent 正在用的 worktree 也不會被刪。pane 關不掉時，它的 worktree 要等 pane 確實關掉才刪，因為 agent 可能還在裡面工作。重試時若無法確認 pane 裡是誰（見下一句），pane 不關，這筆清理紀錄保留下來，之後每輪安靜地再檢查一次（只通知一次）；在那之前，它的 worktree 和 scratch 都不刪，同一分支要再派工時也不會把這個 checkout 交給新的 worker（每小時提醒一次）。等那個 pane 消失、或確認換成別的終端，清理就照常進行。舊版本留下的同類標記也照樣認得。重試關 pane 時會先確認那個 pane 裡還是原來的終端；herdr 會重複使用 pane ID，換成別人的終端就不關，直接當作已關閉。舊紀錄沒有記下終端時，只有 pane 裡還是那個 agent（名字相同）才關，否則不關，請協調者自己確認。刪 worktree 只碰 `.supervisor/worktrees/` 下一層、而且 git 認得的 worktree。
+   - 遠端分支：supervisor 確認 PR 合併後，會刪掉 origin 上的 `sup/<項目>` 分支（`delete_merged_branches`，預設開）。用 `--force-with-lease` 刪，只在分支還指著合併的那個 commit 時才刪；合併後又有人推了東西就保留。fork 來的 PR、不是 `sup/` 開頭的分支都不碰。
+   - **不會弄丟東西的移除規則**：所有移除都照這套規則，包括正常的 `cleaned`、停放後留下的 worktree、孤兒 worktree，以及 qa、reviewer 路徑上留下的舊 checkout。
+     - 移除時不刪任何東西：用 `git worktree move` 把整個 checkout 搬進 `.supervisor/attic/<名稱>-<時間>`。git 照樣認得它，index、進行到一半的 rebase 或 merge、只存在這裡的 commit、未追蹤和被忽略的檔案，全都原封不動。搬過去之後把 HEAD detach，分支就空出來，接手的 agent 可以照常用。
+     - git 不肯搬的就原地保留：被 `git worktree lock` 鎖住的（通知裡附上鎖定原因，解鎖後下次就會搬），以及有已初始化 submodule 的（git 無法搬動，請自己處理）。
+     - 搬進 attic 後馬上判斷一次（判斷方式見下一條）：完全乾淨、連被忽略的檔案都沒有的，當場刪掉。只剩被忽略檔案的（build 產物，也可能是本地設定），留在 attic 等 `attic_days`；裡面還有其他東西的，一直保留。
+     - 其他的刪除只發生在 attic 的定期清理，而且要在 attic 裡放超過 `attic_days`（預設 14 天）。刪之前會在當下重新判斷一次，不沿用先前的結果。只要有一點不尋常就不刪、一直保留，並通知協調者一次：有改動、刪掉或未追蹤的檔案（用明確指定的參數查，不受 `status.showUntrackedFiles` 等設定影響）、有檔案被 index 標成 assume-unchanged 或 skip-worktree（不管內容或權限有沒有變）、有已初始化的 submodule、有進行到一半的 git 操作、有 worktree 自己的 ref，或 checkout 的 commit 不在任何 ref 上。這裡的 ref 指本地分支或 tag、origin 上現存的分支、origin 列出的任何 ref（包括 PR 的 ref），或搬進 attic 時記下的合併 PR head。判斷不了時（例如連不上 origin）也不刪，下次再判斷。通過的才用 `git worktree remove`（不加 `--force`，git 自己也會再擋一次）。被忽略的檔案（本地設定、資料、build 產物）會跟著 checkout 一起刪。
+     - 搬進 attic 時就看得出裡面有東西（改動、只存在這裡的 commit 等）的，當下就通知協調者，附上 attic 裡的路徑。
+     - 舊版本留下的 attic 內容（只有被忽略檔案的普通目錄）照舊，超過 `attic_days` 就刪；舊版本搬到一半的 `.supervisor/attic/.removing-*` 不會被定期清理刪掉，下次重試這筆清理時會先搬回原位，再照新的規則處理。
+     - 本地分支要確定 commit 已經存在別處，而且沒有任何 checkout 用著它，才刪：分支頂端正好是合併的 PR head（或在它之前），或在另一個本地分支或 tag 上，或在 origin 現存的分支上。origin 現在有哪些分支，以 supervisor 自己抓的一份完整副本為準（`refs/sup/origin/*`，每次判斷前用 `fetch --prune` 更新，不受 `remote.origin.fetch` 的設定影響），不看 `origin/...` 追蹤 ref：refspec 只涵蓋部分分支時，追蹤 ref 可能早已過期卻不會被清掉。其他 remote 的 ref 一律不算。刪分支時會確認分支還指著剛才檢查過的 commit，檢查之後又有新 commit 就保留。否則保留分支，通知協調者。連不上 origin、本地又沒有 ref 保住這個 commit 時，不做判斷，留到下次重試。
+   - 停放時留下的 worktree：項目結束時（正常完成、在流程外被合併或關掉、被收掉），一起照上面的規則移除。
+   - 暫存檔：每個 agent 有自己的暫存目錄 `$SUP_SCRATCH`（`.supervisor/run/scratch/<agent>/`，在 worktree 外面），回報檔、PR 和 issue 內文等暫存檔都寫在這裡，不寫 `/tmp`。agent 被釋放時 supervisor 會刪掉這個目錄，reviewer 回報 `merged` 後馬上被收掉、來不及自己清也沒關係。pane 關不掉時（agent 可能還在跑），目錄保留到 pane 確實關掉才刪。啟動時目錄一定是空的；啟動失敗或 daemon 當掉留下的，由下面每小時的掃描刪掉，但要目錄裡所有檔案 24 小時都沒有變動（只改寫既有檔案也算變動），而且沒有還關不掉、或無法確認身分的 pane 可能還在用它，才會刪。
+   - 孤兒 worktree：每小時掃一次 `.supervisor/worktrees/`。沒有任何 agent 或進行中的項目在用的 worktree 先記下來，24 小時後仍沒人用，才照上面同樣的規則刪掉，例如舊版本漏掉的、或 daemon 當掉留下的。因為有改動而原地保留的，之後不再自動碰，留給你決定。
+
+   `sup/<項目>` 分支是 supervisor 替每個項目開的工作分支，有三個用途：每個 coder 在自己的分支上做事，彼此不會互踩；daemon 重啟後，靠這個分支名找回項目原本的 PR（還要核對是同一個 repo、自己帳號開的）；清理時只動 `sup/` 開頭的分支，你自己的分支不會被誤刪。
+
+coder 和 writer 走 PR 流程，不能用 `sup report done` 直接結掉 issue；只有 researcher 這類不開 PR 的角色，以及用 `-m` 指派、不需要改 repo 的任務可以。修既有 PR 的 coder 一定拿到那支 PR 的分支、而且包含 PR head commit；查不到 PR、或 PR 來自 fork（從這裡推不到 fork 的分支）時，項目會暫停並告訴協調者原因。
+
+**測試範圍與覆蓋率**
+- 預設只跑增量測試：新增和改到的測試、改到的套件和直接依賴它的套件、改到的流程的 e2e。全量測試可能要跑幾個小時，還會佔住其他 agent 要用的資源，所以 worker 不會自己決定跑。
+- 要跑全量的情況：階段性任務收尾（例如 milestone 的最後一個 issue、發版），或有人明確要求。有兩種方式：
+  - 在 issue 加上 `[policy] full_test_labels` 裡的 label，預設是 `full-test`、`release`、`milestone`。
+  - 由協調者執行 `sup tests <item> full "原因"`；`sup tests <item> incremental` 強制增量（即使有全量 label）；`sup tests <item> auto` 取消手動設定，回到看 label。
+- supervisor 會把測試範圍寫進每個任務。工作進行到一半範圍改了，也會馬上通知正在做的 coder 和 reviewer；對方卡在對話框時，通知會排隊稍後補送。label 和手動設定分開保存，手動設定優先，label 加上或拿掉都不會蓋掉它。超出列表上限、用 `sup spawn` 指定的 issue，也會讀它的 label。
+- 覆蓋率：新增和改到的程式碼，單元測試的行覆蓋率至少要 `[policy] coverage_target`（預設 90%），新的分支和錯誤路徑都要測到。每個新增或改到、使用者看得到的流程，都要有 e2e 測試，正常情況和主要的失敗情況都要涵蓋。
+- coder 在 PR 描述裡寫明跑了哪些測試、改動部分的覆蓋率。reviewer 自己量一次，沒達標、新分支沒測到、或改到的流程沒有 e2e，都算 finding（`[P2]`；安全、資料、金流、並行這類風險高的地方算 `[P1]`）。
+
+agent 數量分兩層控制：
+
+- `max_agents` 是每個 repo 的上限，只用來限制開新 issue。reviewer 和替補 worker 不受這個數字限制，否則等 review 的 worker 會佔住名額，reviewer 永遠開不出來，整個 team 卡死。新 PR 開出來時，reviewer 排在新 issue 前面，先把在做的事做完、釋放資源。
+- 全機器的 `max_agents_total` 是數量上限。設得很小（例如 1）時，等 review 的 coder 會佔住唯一的名額，reviewer 開不出來。這時 supervisor 會「停放」這個項目閒著的那個 agent：reviewer 被總數擋下時，先關掉等 review 的 coder；修正輪的 coder 被擋下時，先關掉等修正的 reviewer。分支 worktree 會保留，輪到它時再開一個新的接手。被停放的 coder 後面的工作仍歸它：PR 合併（或在流程外被合併、項目被收掉）後，項目會進入清理階段，再開一個 coder 接手同一個 worktree 清理資源，而不是直接標成完成。補派因名額不足延後時，這個標記會保留，直到新的 coder 真正啟動；coder 啟動途中 PR 就被合併的話，它的第一則任務就是清理（送出前會重新讀項目當下的階段）；第一則已經送出後才合併，會再補一則改做清理的指示。只有總數上限會觸發這個機制，CPU、記憶體不夠時照常等待。
+- 機器資源對所有 agent 都有效，reviewer 也一樣。每次開 agent 前，會先拿一把整台機器所有 sup 共用的鎖（`~/.local/state/sup/capacity.json`），重新取樣 CPU 和記憶體。最近 90 秒內任何 sup 開出的 agent，都按預估成本扣掉（每個 `agent_mem_mb`、0.5 load），因為剛啟動的 agent 還沒長到實際的用量。超過 `max_load` 或 `max_mem` 就延後，下一輪再試，項目不會被暫停。等太久時，看門狗會通知協調者，`sup status` 也會顯示被擋的原因。
+
+## 驗收（qa）
+
+`qa` 角色做驗收。它看的是已經合併的結果，不是單一 PR：在 `origin/<base>` 的 detached checkout 裡，逐一核對 issue 的要求，跑全量測試和 e2e，實際操作產品跑過每個流程，也核對文件和實際行為是否一致。checkout 前一定要成功 fetch，fetch 失敗就不開始、稍後重試，不會拿本地可能過時的副本來驗收。base 分支取自 origin 現在的分支（supervisor 自己抓的 `refs/sup/origin/*`，不受 `remote.origin.fetch` 影響）；同名的 checkout 已經存在時，必須是 supervisor 登記過的 worktree（主 checkout 底下的普通目錄一律不碰），而且不沿用：照「不會弄丟東西」的規則搬進 attic，再重新建立。受保護的路徑（可能還有 agent 在用、或正在清理）在準備 checkout 之前就先擋下，不會先動到它；origin 上已經沒有這個分支時（例如預設分支改名後刪掉了 `main`），也不會退回本地的同名分支，而是不開始並說明原因，請你設定 `base_branch` 或執行 `git remote set-head origin --auto`。qa 不修東西，每個問題各開一個新 issue（標題開頭 `QA: `），交給團隊照常處理。驗收分兩種：
+
+- **階段性驗收**：一個 milestone 的 issue 全部完成時自動開始，範圍是這個 milestone 的所有 issue。要擋住驗收的問題，qa 會開進同一個 milestone，所以這些 issue 修完、milestone 再次完成時，會自動開下一輪。下一輪會先重驗上一輪沒過的項目和受影響的流程。
+- **完整驗收**：repo 裡已經沒有任何開著的 issue（不在團隊處理範圍內的也算）、也沒有進行中的項目時自動開始。開著的 issue 由 tracker 另外計算整個 repo，不依賴派工用的 issue 清單，因為那份清單可能被查詢條件（Jira 的 `jira_jql`）篩過或被筆數上限截斷。Jira 的「整個專案」只認 `tracker.jira_project`（多個專案用逗號分隔，例如 `"APP, WEB"`），不會從 `jira_jql` 或看過的 issue 去猜，因為篩選條件之外的專案可能有從未出現過的 issue。沒設 `jira_project` 時，完整驗收不會自動開始，並通知協調者一次（可用 `sup spawn qa --all` 手動開）。milestone 驗收在 Jira 上也一樣算整個專案，不受 `jira_jql` 篩選。範圍是 repo 的全部 issue（包括已關閉的）。同樣在 qa 開的 issue 修完之後再驗一輪。全部 issue 完成時，會先做 milestone 的驗收，再做完整驗收；完整驗收通過之後，才會發出「全部完成」的通知。
+
+手動開始：`sup spawn qa --milestone <title>`、`sup spawn qa --all`，可以加 `-m "…"` 附上額外說明。
+
+規則：
+- **觸發條件**：只有 sup 在執行期間看過還有未完成 issue 的 milestone 才會觸發。第一次啟動時就已經完成的 milestone 不會補做。
+- **確認完成**：milestone 是否真的完成，會另外向 tracker 查這個 milestone 還有沒有開著的 issue，查詢失敗就不算完成。另外，這個 milestone 的項目必須都已結束，例如 PR 合併後還在清理的項目也要等。
+- **回報格式**：qa 用 `sup report done` 回報，內容要有 `Result: PASS` 或 `Result: FAIL`，並在 `Issues:` 下列出它開的 issue。supervisor 會核對：
+  - FAIL 至少要有一個 issue；
+  - 每個 issue 都存在、開著，而且在團隊的處理範圍內（不會被 `authors`、label 過濾掉）；
+  - milestone 驗收的 FAIL issue 必須在這個 milestone 裡。
+  
+  PASS 可以附非阻擋的後續 issue，但不能開在這個 milestone 裡。不符合規則的回報會被退回。結果、驗收時的 commit 和報告會轉給協調者；完整報告寫在 `.supervisor/run/<agent>-acceptance.md`。
+- **輪數上限**：連續 `qa_max_rounds` 輪（預設 3）都還在開 issue，下一輪會暫停，等協調者決定（`sup unhold`）。只要有一輪 PASS 而且沒開任何 issue，計數就歸零。
+- **多台機器**：team 模式下，或有別的 supervisor 在這個 repo 上工作（看到別人的認領）時，不會自動開始驗收，只通知協調者在其中一台機器上手動開始。否則每台機器都會各開一個 qa，各自開出重複的 issue。
+- **暫停和離線**：暫停或離線時不會開始驗收，恢復後才開始。
+- **設定**：`[policy] qa_milestones`、`qa_full`（預設都開）、`qa_max_rounds`。
+- **tracker 支援**：milestone 用 tracker 的 milestone 欄位，Jira 用第一個 fix version。
+
+## 什麼時候會找協調者，什麼時候找你
+
+supervisor 能自己處理的就不往上報：
+- 已知的對話框（例如 claude 的資料夾信任）直接按掉。同一個對話框按了兩次還沒消失，就不再按，改成通知協調者。
+- agent 停下來卻沒回報，先催兩次。
+- worker 意外退出，自動補一個，沿用同一個 worktree。agent 自己路徑上已經有 checkout 時，只有 git 確認它就在這個項目的分支上才會用；在別的分支上（或查不出分支）就不用也不動，啟動失敗並通知協調者。
+- 還不知道自己在 code host 上的帳號（身分查詢失敗）時，如果某個 issue 的 `sup/<項目>` 分支上已經有開著的 PR，supervisor 既不認領也不派 coder，因為那可能是自己的 PR，重做會浪費。它會通知協調者，每分鐘重查身分。確認之後才認領，或當成外部 PR 處理。coder 開工後才認領到它的 PR 時，會告訴 coder 沿用那個 PR。
+- 本地的 base 分支（通常是 `main`）會自動跟上 origin（`sync_base`，預設開）。worktree 都是從 `origin/<base>` 建的，本地 `main` 落後不影響 agent 的工作；會受影響的是你的主 checkout（檔案是舊的），以及拿本地 `main` 做比較的指令。例如 `git diff main...HEAD` 會把別人已經合併的 commit 也算進這個 PR，所以角色說明一律改用 `origin/<base>`。每次合併之後和每 5 分鐘，supervisor 會 fetch 一次，並且只做 fast-forward：主 checkout 停在 `main` 上而且沒有改動時，執行 `git merge --ff-only`；`main` 沒被 checkout 時，只移動分支指標。下列情況一律不碰，只記在 log：有沒提交的改動；更新會寫到主 checkout 裡沒被 git 追蹤的檔案（包括被 ignore 的檔案，git 平常會直接蓋掉這種檔案）；`main` 在別的 checkout 上；本地有還沒推的 commit。base 分支不明時也不同步，例如沒設 `base_branch`、也沒有 `origin/HEAD`；否則可能把目前的開發分支當成 base 去移動。本地和 origin 分岔時，通知協調者手動處理，一天最多一次。不想讓它動，設 `sync_base = false`。
+
+以下情況要協調者決定，supervisor 會把它們合併成一則 `[supervisor]` 訊息送過去：
+- worker 用 `sup ask` 提問
+- 不認得的對話框
+- agent 卡住或停擺
+- review 超過 `max_review_rounds` 輪
+- PR 被關掉但沒合併
+- 不是 supervisor 管的外部 PR
+
+協調者用 `sup answer`、`tell`、`keys`、`release`、`spawn` 處理。
+
+開了 PR、合併了、review 退回幾項這類 FYI 不需要協調者做什麼，所以不會單獨叫醒它：每叫醒一次，協調者就要帶著它整段越來越長的對話跑一輪。FYI 先留著，等下一則需要決定的訊息一起送，或最舊的一則等滿 `timing.fyi_batch`（預設 30 分鐘）才整批送出。需要協調者動手的 FYI 立刻送，例如全部完成、協調者重開、驗收沒有自動開始、兩個 worker 搶同一個 PR。只有 FYI 的那批訊息會註明不必回覆，也不必跑 `sup ack` 或 `sup status`。還沒送出的 FYI 在 `sup inbox` 看得到。設 `fyi_batch = "0"` 會回到每則 FYI 都立刻送的舊行為。
+
+會主動通知你的只有以下幾種情況，都透過 herdr 通知：
+- 協調者執行了 `sup escalate`。這類事情包括需要憑證、會花錢、做不可逆的正式環境操作、牽涉產品方向。被 escalate 的項目會暫停，其他工作照常進行。
+- 有決策滯留超過 30 分鐘。
+- 協調者卡在核准框。
+- 協調者不在了。
+
+這些通知會每 15 分鐘重發一次，直到處理完。
+
+另外，如果有工作沒做完、卻沒有任何 agent 在跑，或某個項目超過幾分鐘沒有進展，supervisor 會提醒協調者。
+
+**herdr 預設不顯示通知**（`[ui.toast] delivery = "off"`）。要收到通知，請在 `~/.config/herdr/config.toml` 加上：
+
+```toml
+[ui.toast]
+delivery = "system"   # 或 "herdr"（在 herdr 視窗內顯示）
+```
+
+通知發不出去時，`sup status` 會顯示警告，`sup escalate` 也會提醒協調者直接在對話裡告訴你。
+
+只有在協調者閒置、畫面幾秒內沒有變化、輸入框也是空的時候，才會送出訊息，避免打斷你打到一半的字。claude 輸入框裡的灰色建議文字（ANSI dim）不算你打的字。
+
+## 指令
+
+協調者：`sup status`、`inbox`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent>`、`spawn <role> --issue N | --pr N | -m "task"`、`assign <N> <role>`、`hold`/`unhold <item>`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`。
+
+`sup pause` 只停止派新項目，進行中的工作照常。
+
+**離線：`sup offline` / `sup online`**。筆電要離開網路（或闔上螢幕帶走）之前執行 `sup offline`，回到有網路的地方再執行 `sup online`。兩個指令預設作用在這台機器上你所有正在跑的 team，`--repo DIR` 只作用在一個。
+- 離線期間，需要網路的事情都停下來，包括讀 tracker、認領和心跳、同步 base 分支、查身分、刪遠端分支、派新工作（包括優先項目和替補 worker）。
+- 也不打擾任何人：不催 agent、不發卡住警報、不提醒「項目沒在動」、不把訊息送給協調者，因為 agent 和協調者也都連不上網路。訊息照樣記下來，`sup inbox` 看得到。
+- 需要 tracker 的回報（`pr`、`pushed`、`findings`、`merged`，以及要關 issue 的 `done`）會被退回，請 agent 保留內容、恢復上線後再回報。要轉給其他 agent 的指示先排進待送佇列，不馬上送。
+- 本地的事情照做：追蹤 agent 狀態、自動按掉已知的對話框、關 pane。刪 worktree 可能要查 origin，所以先排著，恢復上線後再做；開啟 claims 時，`cleaned` 也要等上線（結束項目要釋放 tracker 上的認領）。啟動到一半的 agent 會停下來，恢復上線後再派。agent 不會被中斷，只跑本地測試或 build 的 agent 可以繼續做。
+- 離線狀態寫在 state 裡，daemon 重啟或熱升級之後仍然是離線。`sup status` 顯示 `[OFFLINE since …]`，`sup ls` 顯示 `(offline)`。
+- `sup online` 依序做這些事：
+  1. 先確認讀得到 tracker。讀不到就維持離線、說明原因；確定要恢復的話用 `sup online --force`。
+  2. 離線期間累積的計時一律歸零，不會一回來就把幾個小時的閒置算成卡住、連催好幾次，或通知你。
+  3. 重查身分，核對每個項目的認領。離線期間別台機器可能已經接手，被接手的項目會釋放這邊的 agent，不叫它繼續。
+  4. 更新心跳。這段期間 daemon 自己的例行核對和心跳會先停著，確保順序不亂。
+  5. 從第 2 步存下「已上線」的那一刻起，所有還有 agent 在跑、所有權還沒確認的項目都先標成等待核對；daemon 在核對完成前重啟，也不會先送出待送訊息。核對期間項目的 agent 有變動、結果作廢時，等待標記保留，下一次例行核對再判斷。等待期間，這些項目的 worker 主動送來的 `pr`、`pushed`、`findings`、`merged`、`done`、`cleaned` 回報也一律退回（請它稍後再送），不會關 issue 或推進項目。supervisor 自己也一樣：等待期間在 tracker 上看到這些項目的 PR 已合併或 issue 已關閉，不會替它關 issue、進入清理或收掉項目，之前關 issue 失敗、等著重試的也先不重試，也不會為它開替補的 worker 或 reviewer，不會把同分支上的 PR 接到它身上，不會續寫它的認領心跳，正在啟動的 worker 也不會收到任務（啟動取消，確認後重新派工）。這些判斷在每次寫入 tracker 的前一刻再確認一次（指派、認領留言、每一筆心跳），所以批次進行到一半才進入等待（或已經結案）的項目，也不會被寫入；被跳過的心跳不算數，確認後的下一輪就會補寫。新 agent 的第一則任務也是在組好之後、送出之前再確認一次。等所有權確認後才處理。項目的 agent 都已經離開時，例行核對照樣會檢查它，等待不會卡住。
+     被斷線打斷的 agent（還在等它回報、而且已經停下來的），各送一則「網路恢復了，失敗的指令或推送重試一次，然後繼續」。還在忙的、卡在對話框的，以及在等協調者回答的，都不送。所有權核對不了的項目也不送，例如讀不到認領，或用 `--force` 時 tracker 還連不上；這些交給之後的例行核對，結果訊息會列出有幾個沒送。在例行核對確認所有權之前，這些項目的 agent（包括還在忙、不需要通知的）都不會收到待送訊息，也不會被催；這個標記存在 state 裡，daemon 重啟後仍然有效；`sup status` 會把它們標成 `owner check`。
+  6. 恢復派工，並把累積的訊息送給協調者。
+- `sup online` 還在等 tracker 時執行 `sup offline`，這次上線會取消，維持離線。
+- 離線的 team 不會為了等待中的工作佔住全機器的名額，優先級再高也一樣；它已經在跑的 agent 照樣算在總數裡。
+- `sup resume` 也會讓這個 repo 恢復上線。
+
+worker：`sup report <pr|pushed|findings|merged|cleaned|done|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
+
+## 認領、單人與多人開發
+
+每個 issue 和 PR 都會被明確認領，這一步由 supervisor 在開 agent 前用程式完成，不靠 agent 自己記得：
+
+- **issue（coder）**：開 coder 之前，先把 issue assign 給目前登入的帳號（`@me`），再留一則認領留言。assign 失敗就不開 coder，延後重試，solo 模式也一樣。留言看得到的部分只有角色、session id 和 agent 用的模型；主機、team、instance 等判斷用的資訊放在隱藏的 `<!-- sup-claim {...} -->` 標記裡，給其他 sup 讀取。模型一開始取自啟動設定（`--model`、`ANTHROPIC_MODEL`、claude 的 settings，都沒設就寫 `default`），agent 回應過之後，心跳和 PR 認領會改成 session 紀錄裡的實際模型 ID。
+- **PR（reviewer）**：開 reviewer 之前，先把 PR assign 給自己，再留一則認領留言，附上實作者的 session。assign 或留言失敗就不開 reviewer，延後重試。coder 回報 `report pr` 時不會 assign PR，PR 由 reviewer 認領。
+- **結束**：項目完成後留一則釋放留言。
+
+claude 啟動時帶 `--session-id`，session id 由 supervisor 事先決定，所以認領留言寫的就是 agent 的真實 session。其他種類的 agent 改用 herdr 回報的 session。
+
+**reviewer 一定是不同的 session**：帳號可以相同，但每個 agent 都是全新的 session。帶 `--resume`、`--continue` 這類參數會直接被拒絕。reviewer 回報 `findings` 或 `merged` 時，supervisor 會核對它的 session 不在這個項目的實作者 session 清單裡。
+
+兩台機器同時認領同一個 issue 時，以最先留下的認領為準，晚到的那台會留言放手。設定 `[policy] mode`：
+
+| 情況 | `solo`（預設：一個人，可能有多台機器） | `team`（多人） |
+|---|---|---|
+| issue assign 給別人 | 不碰，通知協調者 | 不碰，通知協調者 |
+| issue assign 給自己、但沒有 sup 認領 | 照常派工 | 照常派工 |
+| 別的 sup 已認領 | 不碰 | 不碰 |
+
+**認領對帳**：每則認領留言在寫入當下都會先對照本地狀態確認一次，但寫入和網路之間總有空隙，例如 issue 在留言送出途中被關掉、released 晚於 active 才落地、tracker 暫時拒絕寫入。所以送出 active 認領之前，supervisor 會先把這個 issue 記進 state。之後每次 reconcile（tracker 讀得到、而且在線上），只要這個 issue 已經不是這台機器正在做的項目（已結束、被收掉、已關閉，或已經是別人的），就去讀它的認領留言；這台機器最新的那則認領若還是 active，就補一則 released，下一輪再讀一次確認。確認不是 active 了，才把它從清單移除。正在做的項目不碰，由它自己的心跳和結束流程處理；離線時什麼都不寫。
+
+**心跳**：認領 issue 的 sup 只要還在跑，就會每 10 分鐘（`timing.heartbeat`）**改寫**自己那則認領留言，寫入時間和狀態：working、held 或 waiting。改寫不會產生新留言，也不會發通知。別台機器靠心跳判斷對方是否還活著，所以不論任務跑多久，只要心跳還在，就不會被當成放棄。
+
+**換人**：issue 已被認領、卻沒有 agent 在做時，supervisor 依證據處理：
+
+- 認領的 sup 在本機、程序已經不在（登記表裡沒有它的紀錄）、認領是自己帳號的，而且沒有新鮮的 working 心跳：自動接手。新的認領留言會標明取代舊的認領，並通知協調者。登記表裡還有紀錄、只是很久沒更新（例如 daemon 正在等很慢的 tracker 呼叫），代表程序還在，改看心跳判斷，不會自動接手。同一台機器上別的 OS 帳號的 sup 看不到它的登記表，所以只要不是自己帳號的認領，一律不自動接手。
+- 心跳仍在、狀態是 working：不處理。對方跑幾小時的全量測試也一樣。
+- 心跳仍在，但狀態是 held 或 waiting，且超過 `timing.stale_claim`（預設 6 小時）：交給協調者決定。
+- 心跳停了，超過 `timing.heartbeat_timeout`（預設 45 分鐘）沒更新：代表那台機器或它的 sup 多半已經停了，附上證據交給協調者。team 模式下若是別人的認領，會提醒先跟對方確認。
+- 舊版 sup 留下、沒有心跳的認領：看認領時間和 issue 更新時間，超過 `stale_claim` 才交給協調者。
+
+別台機器的認領一律不會自動接手。
+
+**哪些認領算數**：任何人都能在 issue 下貼一段 `sup-claim` 標記，所以 supervisor 只採信這幾種帳號留下的認領：自己目前登入的帳號、issue 目前的 assignee（能 assign 代表有寫入權限），以及 `[tracker] claim_authors` 列出的帳號。其他人貼的標記一律忽略，冒用本機 instance、或冒用別人 instance 的標記也一樣。查不到自己的登入帳號時（`whoami` 失敗），只採信 `claim_authors`，而且暫停認領新 issue、也不判斷別人的認領，等查到帳號再繼續。心跳改寫留言時會保留「取代哪個認領」的資訊，接手不會在下一次心跳後被撤銷。
+
+派工前會再核對一次 assignee：排隊之後才被 assign 給別人的 issue，不會自動派出去（`sup spawn`、`sup takeover` 這類明確指令除外）。認領留言要讀完整，留言太多、讀不完時當成這一輪無法判斷，不會只看前幾頁就下結論。留言貼出去之後，要重新讀回、確認自己贏得認領並拿到留言 id（心跳靠它），才會開 agent；讀不回來就延後，solo 模式也一樣。
+
+協調者用 `sup takeover <item> "原因"` 接手，assign 給別人的 issue 也可以這樣接過來。被接手的那台 sup 每 `timing.owner_check`（預設 5 分鐘）會重新核對一次認領。發現已被取代時，它會釋放手上的 agent，分支保留。
+
+## 升級 sup（熱升級）
+
+重新 build 之後，所有在跑的 sup 會自動換成新版：
+
+1. daemon 每 2 秒檢查一次自己的執行檔。
+2. 檔案變了，且穩定 3 秒以上，就先執行 `sup version` 確認新版能跑，並問新版支援哪些交接功能。
+3. 新版支援的話，先用新版執行 `sup daemon --check`：載入這個 repo 的設定、角色檔（含樣板）、tracker 和狀態，什麼都不啟動。檢查不過就不換，繼續跑舊版，並通知協調者原因。
+4. 停止開新 agent，等正在開的 agent 開完，存好狀態。
+5. 用 exec 原地換成新版，PID 和 herdr pane 都不變。新版支援的話，單一實例的檔案鎖會跨過 exec 直接交給新版，中間沒有空檔讓第二個 daemon 擠進來；換成不支援的舊版（降版）時，照舊由新程序重新拿鎖。新版啟動後讀回狀態，繼續管原本在跑的 worker。
+
+新版不能執行時會略過，繼續跑舊版，並寫進 log。
+
+**部署新版一定要用「寫到暫存檔再 rename」**，例如 `scripts/build.sh`，或 `cp sup ~/.local/bin/sup.new && mv -f ~/.local/bin/sup.new ~/.local/bin/sup`。在 macOS 上，如果舊版正在跑的時候用 `cp` 直接覆蓋原檔，之後執行這個檔案都會被系統直接 kill（shell 顯示 `killed`，exit 137）。daemon 的自動升級也會因此失敗，只在 log 留下 `new sup binary rejected: ... signal: killed`，繼續跑舊版。遇到時用 rename 的方式重新安裝一次，再執行 `sup upgrade` 即可。
+
+- `sup version`：顯示這個執行檔的版本號，例如 `sup 261122.9`。
+- `sup upgrade`：手動要求所有 repo 的 sup 換成新版，輸出像 `ledger  261122.8 -> 261122.9`。是不是同一版，看的是執行檔內容的雜湊，不是版本號字串。
+- `sup reload`：重載這個 repo 的設定與角色檔。
+
+想自己控制升級時機，設定 `auto_upgrade = false`。
+
+本機 agent 的「卡住」判斷也會考慮長時間任務：畫面超過 `timing.stall`（預設 45 分鐘）沒變時，會先檢查這個 pane 底下整棵行程樹的 CPU 時間是否還在增加。還在增加就代表測試或建置仍在跑，不算卡住。
+
+已經在跑的 agent 會沿用啟動時的角色說明，之後新開的 agent 才會拿到新版的角色說明。協調者也一樣，要重開才會讀到新的說明。
+
+## 多個 repo：全機器設定與 `sup ls`
+
+每個 repo 只會有一個 sup daemon：daemon 一啟動就先拿 repo 專屬的檔案鎖，拿不到就直接結束，不會去動另一個 daemon 的狀態或登記。不同 repo 的 sup 彼此透過兩樣東西協調：
+
+- **全機器設定** `~/.config/sup/config.toml`：用 `sup init --global` 產生。載入順序是內建預設 → 全機器設定 → repo 的 `.supervisor/config.toml`。`[machine]` 只認全機器設定，repo 裡寫了也不算。
+
+  ```toml
+  [machine]
+  max_agents_total = 10          # 所有 repo 加起來最多幾個 agent（0 表示不設總上限）
+  [machine.priority]
+  "ledger" = 10                  # 資源緊張時優先開 agent；鍵可用 team 名或 repo 絕對路徑
+  [limits]
+  max_mem = 0.85                 # 資源門檻寫在這裡，所有 repo 一起適用
+  ```
+
+- **team 登記表** `~/.local/state/sup/teams/`：每個 daemon 每隔幾秒寫入自己的狀態，包括 agent 數、在等的 agent 數、開著的項目，以及要協調者決定和要人決定的事項數。開任何 agent 前的全機器檢查會讀這份登記表：總數到了 `max_agents_total` 就不開；剩下的名額不夠分給優先級更高、還在等的 team 時，低優先級的 team 會讓位。daemon 結束時會刪掉自己那一筆，程序意外死掉留下的那一筆，`sup ls` 讀到時會順手清掉。
+
+`sup ls` 不必在 repo 裡執行，它會列出這台機器上所有 team，最後一行是全機器的 agent 總數、負載、記憶體，以及最近 90 秒開了幾個 agent：
+
+```
+TEAM    PRIO  AGENTS  WAITING  OPEN ITEMS  DECIDE  COORDINATOR  TRACKER  REPO
+ledger  10    3       1        4           1       idle         gitea    /Users/me/devel/ledger
+blog    0     1       0        1           0       working      github   /Users/me/devel/blog
+
+machine: 4 agent(s) (max_agents_total 10) · load 3.20/12 cpu · mem 78% used, 7100 MB free · 1 launch(es) in the last 90s
+```
+
+改了全機器設定之後，要對每個 repo 執行 `sup down`，再執行 `sup up` 或 `sup start`，新設定才會生效。
+
+## 設定
+
+`.supervisor/config.toml` 只寫跟預設不同的值，完整預設值用 `sup init --print-defaults` 查看。常用的幾項：
+
+```toml
+[tracker]
+authors = ["your-login"]        # 公開 repo 一定要設：worker 是 bypass 權限
+claim_authors = ["teammate"]    # 除了自己和 assignee，也採信這些帳號的認領留言
+include_labels = ["agent"]      # 只派有這些 label 的 issue
+
+[limits]
+max_agents = 4
+max_mem = 0.85
+
+[roles.default]                 # 所有 agent，包含協調者
+agent = "claude"
+model = "sonnet"
+effort = "high"
+
+[roles.coder]
+agent = "codex"
+model = "gpt-6.2-sol"
+
+[roles.reviewer]
+model = "opus"
+effort = "max"
+```
+
+### Coding agent、模型和 thinking level
+
+`[roles.<角色>]` 指定每個角色用哪個 coding agent、哪個模型、多高的 thinking level。`[roles.default]` 套用到所有 agent，包含協調者；`[roles.coordinator]` 和各角色名（`coder`、`reviewer`、`writer`、`researcher`，或你自己加的角色）覆蓋它。
+
+- `agent`：herdr 能啟動的 agent 種類，例如 `claude`、`codex`、`pi`、`agy`、`grok`、`gemini`、`opencode`、`amp`、`copilot` 等等（完整清單見 `herdr agent start --help`）。
+- `model`：傳給那個 CLI 的模型名稱，格式依 CLI 而定。pi 在多個 provider 都有同名模型時要寫 `anthropic/claude-haiku-5-5` 這種形式。
+- `effort`：thinking level，例如 `low`、`medium`、`high`、`xhigh`、`max`，能用哪些值依 CLI 而定。
+- `args`：額外加給 worker 的 CLI 參數，接在 agent 種類的 `args` 和角色檔的 `args` 後面。只用在 worker，協調者用的是 `[agents.<種類>] coordinator_args`。跟 `model` 一樣，只有 agent 跟 default 相同時才繼承 `[roles.default]` 的 `args`；角色自己寫了 `args` 就整組取代 default 的，寫 `args = []` 等於不加。帶有接回舊對話的參數（`--resume`、`--continue` 等）時，worker 不會啟動。
+
+**省 token**：每個 claude worker 開場都會帶上你所有的 skill 清單。worker 用不到時，可以在全機器設定加：
+
+```toml
+[roles.default]
+args = ["--disable-slash-commands"]   # worker 不載入 skill 和指令，協調者不受影響
+```
+
+在 suptest 用同樣 3 個 issue 實測（全部 sonnet，有約 50 個使用者 skill）：每次呼叫的開場內容從約 40K 降到約 35K token，每個 worker 第一次呼叫要寫進快取的量從約 24K 降到約 13K。代價是 worker 用不到 skill；某個角色需要時，給它自己的 `args`（例如 `[roles.coder] args = []`）。
+
+**繼承規則**
+- `agent`：角色自己的設定 → 角色檔 front matter 的 `kind` → `[roles.default]` → `claude`。
+- `model` 和 `effort`：角色自己的設定 → 角色檔 `args` 裡的參數 → `[roles.default]`。只有 agent 跟 default 相同時才會繼承 default 的模型和 thinking level，因為模型名稱是各家專用的（codex 不認得 `sonnet`）。
+- 全機器設定 `~/.config/sup/config.toml` 也可以寫 `[roles.*]`，repo 的設定逐欄覆蓋它，例如 repo 只寫 `effort`，就沿用全機器設定的 agent 和模型。
+
+**內建支援、已實測的 agent**
+
+| agent | 跳過確認 | 角色說明 | session id | 模型 | thinking |
+|---|---|---|---|---|---|
+| claude | `--dangerously-skip-permissions` | `--append-system-prompt-file` | `--session-id` | `--model` | `--effort` |
+| codex | `-c approval_policy=never -c sandbox_mode=danger-full-access` | 跟第一則訊息一起送 | herdr 回報 | `--model` | `-c model_reasoning_effort=` |
+| pi | 不需要 | `--append-system-prompt` | `--session-id` | `--model` | `--thinking` |
+| agy | `--dangerously-skip-permissions` | 跟第一則訊息一起送 | herdr 回報 | `--model` | `--effort` |
+| grok | `--permission-mode bypassPermissions` | 跟第一則訊息一起送 | `--session-id` | `--model` | `--reasoning-effort` |
+
+codex 和 grok 不用 `--dangerously-bypass-approvals-and-sandbox`、`--always-approve`，是因為這兩個 CLI 不接受同一個參數出現兩次，而很多人會在 shell 設定裡包一層 function 自動加上它們。herdr 是在互動式 shell 裡輸入指令，這些 function 會生效。codex 和 agy 首次進入一個資料夾時會問是否信任，supervisor 會自動確認。
+
+其他 agent 種類沒有內建設定。用之前要在 `[agents.<種類>]` 補上 `args`（跳過確認的參數）、`model_flag`、`effort_flag`，沒補的話 worker 可能停在確認提示，`sup status` 也會出現警告。
+
+**其他說明**
+- 協調者不會帶 worker 的跳過確認參數，因為它要讀不可信的 issue 內容。claude 協調者只開放 `sup` 和 tracker 的指令；其他 agent 當協調者時，預設每個指令都要你確認，想放寬就設 `[agents.<種類>] coordinator_args`。
+- 生效時機：新開的 worker 才會用新設定。改完執行 `sup reload` 讓 daemon 重讀設定；協調者要重開（`sup down` 後再 `sup up`）。已經在跑的 agent 不會換。
+- `sup status` 有 CLI、MODEL、THINKING 三欄；`sup roles` 列出每個角色解析後的設定。角色名拼錯、agent 種類 herdr 不認得、或缺少設定時，`sup status` 會出現警告。
+- agent 啟動後馬上結束（參數錯、沒登入、模型名稱有歧義），supervisor 會在幾秒內判定失敗，把畫面內容附在訊息裡交給協調者，不會等滿啟動逾時。
+- 認領留言會寫出 agent、模型和 thinking level；claude 的模型在 agent 回應過之後，會換成實際的模型 ID。
+
+角色說明在 `internal/roles/defaults/*.md`。執行 `sup roles export` 會把它們複製到 `.supervisor/roles/`，改那裡的版本就會覆蓋內建的。角色的 front matter 可以設定 `kind`（沒寫就照 `[roles.*]`）、`args`、`tab` 和 `worktree`。`worktree` 有四種值：`branch` 開新分支，`pr` 用 PR head，`base` 用 base 分支的 detached checkout，`repo` 直接用主 checkout，不建議使用。沒寫時預設 `base`，也就是每個 agent 都有自己的 checkout。
+
+## 已知限制
+
+- Gitea（`gt`）完整實測過。GitHub 只驗證過讀取的解析（`SUP_LIVE_GITHUB=cli/cli go test ./internal/tracker -run Live`），關 issue、merge 等寫入操作還沒實測。GitLab 和 Jira 只寫好介面，完全沒測。認領的信任判斷要靠留言作者、`whoami` 和 assignee 三者的帳號字串一致，這點只在 Gitea 和 GitHub 上確認過；Jira 的 issue 只能有一個 assignee，兩個帳號同時認領時，雙方都可能以為自己贏了。
+- 判斷輸入框是否為空，目前只針對 claude 的畫面調整過。其他 agent 只靠「畫面停住」來判斷。
+- agent 狀態每 3 秒輪詢一次 `agent.list`，沒有用事件訂閱。
+- 一次只啟動一個 agent，每個約 5 秒。
+- daemon 跑在 supervisor tab 的 pane 裡，那個 pane 被關掉就停了，沒有自動重啟。重新執行 `sup start` 或 `sup up` 即可；狀態存在 `.supervisor/state.json`，正在跑的 worker 會被重新接上。
+- tracker 每次最多讀 500 個 issue 和 300 個 PR，超過的部分要等前面的關掉才會被看到。
+- 只用 fake 測過、沒有實跑的路徑：轉發不認得的對話框、自動回答按兩次仍沒關掉對話框時改為通知、催促沒回報的 agent、worker 死掉後補人、review 輪數上限、GitLab 和 Jira 的留言分頁與欄位、Jira 和 GitLab 先關 issue 再留言、Jira 的 code host 帳號比對、herdr 把 pane ID 分給別的終端時不關它（真的 herdr 上只驗證過一般情況下 pane 會照常關掉）、熱升級後從輪詢補記 agent 的終端。
+- 有已初始化 submodule 的 agent 工作目錄不會自動清掉：git 無法搬動含 submodule 的 worktree，所以它會一直留在原處（通知你一次），要自己處理。
+- 只剩被忽略檔案（例如 `__pycache__`、build 產物）的工作目錄會在 `.supervisor/attic/` 放 `attic_days`（預設 14 天）才刪，這段期間會佔磁碟空間；repo 大或項目多時可以調低 `attic_days`。完全乾淨的當場刪掉，裡面還有東西的一直保留。
+- Jira 的 issue 作者和 assignee 是 Jira 的 account id，所以用 Jira 時 `tracker.authors` 要寫 account id。PR 作者則跟 code host（GitHub、Gitea、GitLab）的登入帳號比對。
+- 身分檢查：每個 worker 的 pane 有自己的 `SUP_TOKEN`，`sup report` 和 `sup ask` 要帶對 token 才算數，worker 也不能執行協調者的指令。這是防止 agent 誤用別人的身分，不是安全邊界：同一個 OS 帳號下的程式讀得到 `.supervisor/state.json`，也能改掉自己的環境變數。升級前就在跑的 worker 沒有 token，照舊接受。
+- `.supervisor/`、狀態檔、daemon log 和角色說明檔只有自己能讀（目錄 0700、檔案 0600），舊版留下的檔案會在 daemon 啟動時改權限。
+- 狀態存檔失敗（磁碟滿、權限錯）時，supervisor 會通知協調者和你，之後每次存檔都重試；這段期間改狀態的指令會回報失敗，說明「已套用但還沒存檔，不要重送」。
+- 設定值會在載入時檢查：`timing.poll`、`timing.reconcile` 必須大於 0，`input_line` 要能編譯、而且要有一個 capture group，`auto_keys` 的 `match` 要能編譯。
+- 協調者若不是 bypass 模式，`sup start` 會把 `sup` 以及 tracker 的 issue/PR 指令加進 claude 的 `--allowedTools`。其他指令仍會跳出核准框；協調者卡在核准框時，supervisor 會通知你。

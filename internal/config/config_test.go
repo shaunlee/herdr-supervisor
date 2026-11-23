@@ -1,0 +1,228 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTemplateLoadsAndSetTopLevel(t *testing.T) {
+	t.Setenv("SUP_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	if _, err := WriteTemplate(root, "myrepo", "gitea"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTopLevel(root, map[string]string{"coordinator": "w1:p2", "workspace": "w1"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Team != "myrepo" || c.Coordinator != "w1:p2" || c.Workspace != "w1" || c.Tracker.Kind != "gitea" {
+		t.Fatalf("bad config: %+v", c)
+	}
+	// defaults survive: they were never written into the file
+	if c.Limits.MaxAgents != 6 || c.Agents["claude"].InputLine == "" || len(c.Agents["claude"].AutoKeys) == 0 {
+		t.Fatalf("defaults lost: %+v", c.Limits)
+	}
+	b, _ := os.ReadFile(Path(root))
+	if n := len(regexp.MustCompile(`(?m)^coordinator =`).FindAllString(string(b), -1)); n != 1 || !strings.Contains(string(b), "# [roles.coordinator]") {
+		t.Fatalf("duplicate keys:\n%s", b)
+	}
+}
+
+func TestTeamName(t *testing.T) {
+	for in, want := range map[string]string{"My Repo!": "my-repo", "123abc": "t123abc", "a-very-long-repository-name": "a-very-long-re"} {
+		if got := TeamName(in); got != want {
+			t.Errorf("TeamName(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestGlobalLayering(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`team = "ignored"
+[machine]
+max_agents_total = 9
+[machine.priority]
+"repo-a" = 10
+[limits]
+max_mem = 0.7
+max_agents = 3
+[agents.claude]
+args = ["--model", "sonnet"]
+`), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-a")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte(`[limits]
+max_agents = 5
+[machine]
+max_agents_total = 99
+`), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Team != "repo-a" {
+		t.Fatalf("global must not set team: %q", c.Team)
+	}
+	if c.Limits.MaxMem != 0.7 || c.Limits.MaxAgents != 5 {
+		t.Fatalf("layering: %+v", c.Limits)
+	}
+	if c.Machine.MaxAgentsTotal != 9 {
+		t.Fatalf("repo must not override [machine]: %d", c.Machine.MaxAgentsTotal)
+	}
+	if c.Priority() != 10 {
+		t.Fatalf("priority by team name: %d", c.Priority())
+	}
+	k := c.Agents["claude"]
+	if len(k.Args) != 2 || k.RoleFlag == "" {
+		t.Fatalf("global agent override: %+v", k)
+	}
+	gc, err := LoadGlobal()
+	if err != nil || gc.Machine.MaxAgentsTotal != 9 {
+		t.Fatalf("LoadGlobal: %+v %v", gc, err)
+	}
+}
+
+// #10: a repo's [machine.priority] must not leak into the global map.
+func TestRepoCannotOverrideMachinePriority(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte("[machine.priority]\n\"repo-a\" = 3\n"), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-a")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte("[machine.priority]\n\"repo-a\" = 8\n\"other\" = 1\n"), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Priority(); p != 3 {
+		t.Fatalf("repo overrode machine priority: %d", p)
+	}
+	if _, ok := c.Machine.Priority["other"]; ok {
+		t.Fatalf("repo added a machine priority: %v", c.Machine.Priority)
+	}
+}
+
+func TestRolesLayeringAndResolve(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`
+[roles.default]
+agent = "claude"
+model = "sonnet"
+effort = "high"
+[roles.coder]
+agent = "codex"
+model = "gpt-5.5"
+[roles.reviewer]
+model = "opus"
+`), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-m")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte(`
+[roles.coder]
+effort = "xhigh"          # keeps the global agent and model
+[roles.reviewer]
+effort = "max"
+`), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		role, roleKind       string
+		agent, model, effort string
+	}{
+		{"coder", "", "codex", "gpt-5.5", "xhigh"}, // field-wise merge across files
+		{"reviewer", "", "claude", "opus", "max"},
+		{"writer", "", "claude", "sonnet", "high"},      // all from default
+		{"coordinator", "", "claude", "sonnet", "high"}, // default covers the coordinator
+		{"researcher", "pi", "pi", "", ""},              // role file kind; default model is claude's: not inherited
+	}
+	for _, x := range cases {
+		p := c.Resolve(x.role, x.roleKind)
+		if p.Agent != x.agent || p.Model != x.model || p.Effort != x.effort {
+			t.Errorf("%s: %+v want %s/%s/%s", x.role, p, x.agent, x.model, x.effort)
+		}
+	}
+	if p := Default(root).Resolve("coder", ""); p.Agent != "claude" || p.Model != "" || p.Effort != "" {
+		t.Fatalf("defaults: %+v", p)
+	}
+	for _, k := range []string{"claude", "codex", "pi", "agy", "grok"} {
+		if c.Agents[k].ModelFlag == "" || c.Agents[k].EffortFlag == "" {
+			t.Errorf("%s: missing model/effort flag: %+v", k, c.Agents[k])
+		}
+	}
+}
+
+// F12: values that would crash the daemon are rejected at load.
+func TestF12ValidateAtLoad(t *testing.T) {
+	for _, conf := range []string{
+		"[timing]\npoll = \"0s\"\n",
+		"[timing]\nreconcile = \"-5s\"\n",
+		"[agents.claude]\ninput_line = '(?m)^>'\n",
+		"[agents.claude]\ninput_line = '(unclosed'\n",
+		"[agents.claude]\nauto_keys = [{match = '(x', keys = ['enter']}]\n",
+	} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Join(root, ".supervisor"), 0o755)
+		os.WriteFile(filepath.Join(root, ".supervisor", "config.toml"), []byte(conf), 0o644)
+		if _, err := Load(root); err == nil {
+			t.Errorf("accepted:\n%s", conf)
+		}
+	}
+	if _, err := Load(t.TempDir()); err != nil {
+		t.Fatalf("defaults rejected: %v", err)
+	}
+}
+
+// [roles.*] args layer like model/effort: inherited from [roles.default] on
+// the same agent, replaced by a role's own list (an empty one drops them).
+func TestRoleArgsLayering(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`
+[roles.default]
+args = ["--disable-slash-commands"]
+[roles.coder]
+agent = "codex"
+[timing]
+fyi_batch = "10m"
+`), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-a")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte(`
+[roles.reviewer]
+args = ["--strict-mcp-config"]
+[roles.writer]
+args = []
+`), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"researcher": "--disable-slash-commands", // inherited
+		"reviewer":   "--strict-mcp-config",      // own list replaces the default
+		"writer":     "",                         // empty list drops it
+		"coder":      "",                         // another agent: not inherited
+	}
+	for role, want := range cases {
+		if got := strings.Join(c.Resolve(role, "").Args, " "); got != want {
+			t.Errorf("%s: args %q, want %q", role, got, want)
+		}
+	}
+	if c.Timing.FYIBatch.Duration != 10*time.Minute {
+		t.Errorf("fyi_batch %v", c.Timing.FYIBatch.Duration)
+	}
+	if d := Default(root).Timing.FYIBatch.Duration; d != 30*time.Minute {
+		t.Errorf("default fyi_batch %v", d)
+	}
+}
