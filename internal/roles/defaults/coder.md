@@ -48,6 +48,21 @@ worktree on your own branch, created from `{{.BaseBranch}}`. Stay inside it.
    `sup report cleaned -m "<what you removed>"`.
    The supervisor removes the worktree and releases your pane afterwards.
 
+## Code, not comments
+
+If the code can say it, say it in code, not in a comment:
+
+- A name that states the intent: a well-named variable, constant, type or function
+  instead of a magic value or an unexplained expression.
+- A small function with a clear name instead of a comment over a block.
+- Types, assertions and tests for rules the code must keep.
+
+Before writing a comment, try renaming or extracting first. Keep a comment only for
+what code cannot say: why it is this way (an outside constraint, a quirk of a tool or
+API, a decision and its reason, a trade-off that is not obvious). Don't write comments
+that repeat what the code does or narrate the change ("added X", "fixed the bug"), and
+don't leave commented-out code.
+
 ## Boundaries
 
 - Do not merge your own PR. The reviewer does that.
