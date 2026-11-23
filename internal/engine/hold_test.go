@@ -64,3 +64,44 @@ func TestDeliveryHoldIsVisible(t *testing.T) {
 		t.Fatalf("resumption not logged:\n%s", buf.String())
 	}
 }
+
+// herdr lists the coordinator idle but refuses prompts to its name: the
+// name is re-bound to the agent in its pane (same terminal) and the digest
+// goes out; in a pane that now holds another terminal it is not.
+func TestCoordinatorNameReboundWhenPromptRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, term string
+		rebound    bool
+	}{{"same terminal", "term-c", true}, {"pane reused", "term-other", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHarness(t, nil)
+			var buf bytes.Buffer
+			x.e.Log = log.New(&buf, "", 0)
+			x.h.mu.Lock()
+			x.h.agents["tm-coord"].TerminalID = "term-c"
+			if x.h.panes == nil {
+				x.h.panes = map[string]herdr.Pane{}
+			}
+			x.h.panes["w1:p0"] = herdr.Pane{PaneID: "w1:p0", TerminalID: tc.term}
+			if x.h.notReady == nil {
+				x.h.notReady = map[string]int{}
+			}
+			x.h.notReady["tm-coord"] = 1 // "not an active named agent"
+			x.h.mu.Unlock()
+			x.e.mu.Lock()
+			x.e.msg(state.MsgQuestion, "tm-dev-1", "", "which db?", true)
+			x.e.mu.Unlock()
+			for i := 0; i < 6 && x.h.promptCount("tm-coord") == 0; i++ {
+				x.c.add(10 * time.Second)
+				x.poll()
+			}
+			got := x.h.promptCount("tm-coord") > 0 && strings.Contains(buf.String(), "re-bound")
+			if got != tc.rebound {
+				t.Fatalf("rebound=%v, want %v; prompts %d\n%s", got, tc.rebound, x.h.promptCount("tm-coord"), buf.String())
+			}
+			if !tc.rebound && !strings.Contains(buf.String(), "not re-binding") {
+				t.Fatalf("refusal not logged:\n%s", buf.String())
+			}
+		})
+	}
+}

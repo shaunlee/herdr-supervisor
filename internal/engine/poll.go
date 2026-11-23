@@ -478,7 +478,11 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 		return why
 	}
 	text := e.composeDigest(fresh, due)
-	if err := e.Herdr.AgentPrompt(ctx, e.Cfg.Coordinator, text); err != nil {
+	err := e.Herdr.AgentPrompt(ctx, e.Cfg.Coordinator, text)
+	if (herdr.IsCode(err, "agent_not_ready") || herdr.IsCode(err, "agent_not_found")) && e.rebindCoordinator(ctx, now) {
+		err = e.Herdr.AgentPrompt(ctx, e.Cfg.Coordinator, text)
+	}
+	if err != nil {
 		e.logf("deliver to coordinator: %v", err)
 		return "prompting the coordinator failed: " + err.Error()
 	}
@@ -495,6 +499,44 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 		m.Reminded = now
 	}
 	return ""
+}
+
+// rebindCoordinator puts the coordinator's name back on the agent in its
+// pane after herdr refused a prompt to that name although it lists it idle
+// ("not an active named agent", seen with a pi coordinator: `agent get`
+// did not find the name, while the pane still ran it). Only in the recorded
+// pane, only while that pane still holds the recorded terminal (pane ids are
+// handed out again), never in a worker's pane, and at most once a minute.
+// Caller holds e.mu.
+func (e *Engine) rebindCoordinator(ctx context.Context, now time.Time) bool {
+	pane, want := e.coordPane, e.St.Coord.Terminal
+	if pane == "" {
+		pane = e.St.Coord.Pane
+	}
+	if pane == "" || want == "" {
+		return false
+	}
+	if t := e.St.Notices["coord-rebind"]; now.Sub(t) < time.Minute {
+		return false
+	}
+	e.St.Notices["coord-rebind"] = now
+	for _, a := range e.St.Agents {
+		if a.PaneID == pane {
+			return false
+		}
+	}
+	pn, err := e.Herdr.PaneGet(ctx, pane)
+	if err != nil || pn.TerminalID != want {
+		e.logf("coordinator %s: herdr refuses prompts to it, and pane %s cannot be confirmed as its own (terminal %q, recorded %q, %v); not re-binding",
+			e.Cfg.Coordinator, pane, pn.TerminalID, want, err)
+		return false
+	}
+	if err := e.Herdr.AgentRename(ctx, pane, e.Cfg.Coordinator); err != nil {
+		e.logf("coordinator %s: re-binding its name in pane %s: %v", e.Cfg.Coordinator, pane, err)
+		return false
+	}
+	e.logf("coordinator %s: herdr refused prompts to its name; re-bound it to the agent in pane %s", e.Cfg.Coordinator, pane)
+	return true
 }
 
 // batched reports whether an undelivered message may wait for the next
