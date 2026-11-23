@@ -49,7 +49,7 @@ func TestReReviewNewFindingOnUnchangedLineRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("new finding on an unchanged line accepted")
 	}
-	mustContainAll(t, err.Error(), "finding 2", "a.go:20", "unchanged since aaaa1111", "follow-up issue", "Out of scope:", "reply in its original thread", "[P0] or [P1], it is fixed in this PR")
+	mustContainAll(t, err.Error(), "finding 2", "a.go:20", "has not changed since aaaa1111", "follow-up issue", "Out of scope:", "reply in its original thread", "[P0] or [P1], it is fixed in this PR")
 	if strings.Contains(err.Error(), "finding 1") || strings.Contains(err.Error(), "finding 3") {
 		t.Fatalf("flagged a finding that is allowed:\n%v", err)
 	}
@@ -159,5 +159,25 @@ func mustContainAll(t *testing.T, s string, subs ...string) {
 	t.Helper()
 	for _, sub := range subs {
 		mustContain(t, s, sub)
+	}
+}
+
+// After the coder merged the base in, the base's own changes are in the
+// diff since the last round, but they are not this PR's: no new [P2]/[P3]
+// threads there either.
+func TestReReviewScopeIgnoresMergedBase(t *testing.T) {
+	x, it2, _ := scopeRound2(t)
+	x.wt.mergeBase = "mmmm0000"
+	x.wt.changed = map[string][][2]int{"a.go": {{10, 30}}}                              // since aaaa1111, base merge included
+	x.wt.changedFrom = map[string]map[string][][2]int{"mmmm0000": {"a.go": {{10, 12}}}} // the PR's own
+	it2.post(9, "a.go", 20)
+	err := findings(x, "P2x1\n1. [P2] a.go:20, x (comment:9)")
+	if err == nil {
+		t.Fatal("a new finding on a line only the merged base changed was accepted")
+	}
+	mustContain(t, err.Error(), "base branch merged in does not count")
+	it2.post(10, "a.go", 11)
+	if err := findings(x, "P2x1\n1. [P2] a.go:11, x (comment:10)"); err != nil {
+		t.Fatal(err)
 	}
 }

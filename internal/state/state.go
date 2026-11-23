@@ -146,6 +146,13 @@ type Item struct {
 	// findings below P0. Set only with that prompt, so it is enforced only
 	// on a reviewer that was told.
 	ScopeBase string `json:"scope_base,omitempty"`
+	// Merge check of the PR head against the base branch: ConflictSeen is
+	// the "<base>..<head>" pair last checked, Conflicts the files that
+	// conflicted there (none: clean), ConflictTold the pair the coder was
+	// sent back for. A new pair is checked, and told, again.
+	ConflictSeen string   `json:"conflict_seen,omitempty"`
+	Conflicts    []string `json:"conflicts,omitempty"`
+	ConflictTold string   `json:"conflict_told,omitempty"`
 	// PendingClose is the comment of an issue close that failed (or could not
 	// be checked); reconcile retries it. A finished item with a pending close
 	// is not "reopened" when its issue shows up open.

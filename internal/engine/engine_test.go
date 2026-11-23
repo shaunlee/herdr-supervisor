@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -571,7 +572,59 @@ type fakeWT struct {
 	changed   map[string][][2]int // ChangedLines result by path (missing: none changed)
 	changeErr error               // ChangedLines fails with it
 	diffs     []string            // ChangedLines calls: "from to path"
+	// changedFrom overrides changed for diffs from that commit
+	changedFrom map[string]map[string][][2]int
+	// merge checks: mergeBase ("" fails), conflicts by PR head, the base
+	// commit FetchBase returns and that origin/main resolves to
+	mergeBase   string
+	conflicts   map[string][]string
+	conflictErr error
+	base        string
+	fetchErr    error
+	checks      []string // Conflicts calls: "base head"
+	fetches     int      // FetchBase calls
 }
+
+func (w *fakeWT) MergeBase(_ context.Context, a, b string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.mergeBase == "" {
+		return "", errors.New("no merge base")
+	}
+	return w.mergeBase, nil
+}
+
+func (w *fakeWT) Conflicts(_ context.Context, base, head string) (string, []string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.checks = append(w.checks, base+" "+head)
+	if w.conflictErr != nil {
+		return "", nil, w.conflictErr
+	}
+	b := w.base
+	if b == "" {
+		b = "base0001"
+	}
+	if base != "origin/main" {
+		b = base
+	}
+	return b, w.conflicts[head], nil
+}
+
+func (w *fakeWT) FetchBase(context.Context) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.fetches++
+	if w.fetchErr != nil {
+		return "", w.fetchErr
+	}
+	if w.base == "" {
+		return "base0001", nil
+	}
+	return w.base, nil
+}
+
+func (w *fakeWT) PRCommit(_ context.Context, _ int, _, sha string) (string, error) { return sha, nil }
 
 func (w *fakeWT) ChangedLines(_ context.Context, from, to, path string) ([][2]int, error) {
 	w.mu.Lock()
@@ -579,6 +632,9 @@ func (w *fakeWT) ChangedLines(_ context.Context, from, to, path string) ([][2]in
 	w.diffs = append(w.diffs, from+" "+to+" "+path)
 	if w.changeErr != nil {
 		return nil, w.changeErr
+	}
+	if byPath, ok := w.changedFrom[from]; ok {
+		return byPath[path], nil
 	}
 	return w.changed[path], nil
 }

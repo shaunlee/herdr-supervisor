@@ -82,6 +82,15 @@ type Worktrees interface {
 	// ChangedLines: line ranges of path at to that differ from from; an
 	// error when from is not an ancestor of to.
 	ChangedLines(ctx context.Context, from, to, path string) ([][2]int, error)
+	// MergeBase: the best common ancestor of a and b.
+	MergeBase(ctx context.Context, a, b string) (string, error)
+	// Conflicts merges head into base in memory: the files that conflict
+	// (none: clean) and base's commit; an error when it cannot be told.
+	Conflicts(ctx context.Context, base, head string) (baseSHA string, files []string, err error)
+	// FetchBase updates origin's base branch and returns its commit.
+	FetchBase(ctx context.Context) (string, error)
+	// PRCommit makes PR number's head commit (verified against sha) present.
+	PRCommit(ctx context.Context, number int, headRef, sha string) (string, error)
 }
 
 type Engine struct {
@@ -104,6 +113,14 @@ type Engine struct {
 	baseSyncDue bool
 	baseSyncing bool // a sync runs in the background
 	baseSkip    string
+	// merge checks of open PRs against the base (conflict.go): due after a
+	// merge, one scan at a time in the background; conflictLog: the last
+	// "cannot tell" logged per item
+	conflictDue      bool
+	conflictScanning bool
+	lastConflictScan time.Time
+	conflictLog      map[string]string
+	conflictTried    map[string]string // item -> PR head a scan last took up
 
 	Cfg     *config.Config
 	St      *state.State
@@ -194,6 +211,7 @@ func New(cfg *config.Config, st *state.State, rs map[string]*roles.Role, tr trac
 		Cfg: cfg, St: st, Roles: rs, Tracker: tr, Herdr: hd, WT: wt,
 		Sample: capacity.Now, Now: time.Now, Log: log.New(os.Stderr, "", log.LstdFlags),
 		kick: make(chan struct{}, 1), screenCheck: map[string]time.Time{}, CPU: proc.TreeCPU,
+		conflictLog: map[string]string{}, conflictTried: map[string]string{},
 	}
 }
 

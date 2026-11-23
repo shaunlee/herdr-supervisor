@@ -71,6 +71,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.retryCloses(ctx)
 		e.settleClaims(ctx)
 		e.qaTriggers(ctx, issues)
+		e.startConflictScan(ctx, now)
 	}
 	e.retryLeftovers(ctx)
 	e.dispatch(ctx, sample)
@@ -478,7 +479,7 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 					"Review them (`git log -p %s..%s`) and fix forward or revert.", it.PR, short(p.HeadSHA), short(it.ReviewSHA),
 					short(it.ReviewSHA), short(p.HeadSHA), it.ReviewSHA, p.HeadSHA), true)
 			}
-			e.baseSyncDue = true
+			e.baseSyncDue, e.conflictDue = true, true
 			it.Merged, it.MergedSHA = true, p.HeadSHA
 			e.deleteMergedBranch(p)
 			closeNote := e.closeIssue(ctx, it, fmt.Sprintf("Resolved by PR #%d (closed by supervisor).", it.PR))

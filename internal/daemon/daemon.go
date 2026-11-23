@@ -147,6 +147,13 @@ func Run(ctx context.Context, root string) error {
 	if e.Cfg.Coordinator == "" {
 		e.Log.Printf("WARNING: no coordinator configured; messages queue until `sup up` / `sup start` sets one")
 	}
+	if wt, ok := e.WT.(*gitwt.Manager); ok && e.Cfg.Policy.Rerere {
+		if on, err := wt.EnableRerere(ctx); err != nil {
+			e.Log.Printf("rerere not turned on: %v", err)
+		} else if on {
+			e.Log.Printf("git rerere turned on for this repository (rerere.enabled=true): a conflict resolved once is reused; set rerere = false in [policy], or rerere.enabled yourself, to keep it off")
+		}
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

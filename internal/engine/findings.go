@@ -487,6 +487,12 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 	}
 	changed := map[string][][2]int{}
 	failed := map[string]bool{}
+	// a base merged in since ScopeBase shows up in its diff: what is in
+	// scope also has to be the PR's own change against the base
+	own := ""
+	if mb, err := e.WT.MergeBase(ctx, e.WT.BaseRef(), it.ReviewSHA); err == nil {
+		own = mb
+	}
 	var bad []string
 	for i, f := range fs {
 		c, ok := cited[i]
@@ -502,6 +508,11 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 				failed[c.Path] = true
 				continue
 			}
+			if own != "" && own != it.ScopeBase {
+				if prs, err := e.WT.ChangedLines(ctx, own, it.ReviewSHA, c.Path); err == nil {
+					rs = overlap(rs, prs)
+				}
+			}
 			changed[c.Path] = rs
 		}
 		in := false
@@ -509,14 +520,15 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 			in = in || (c.Line >= r[0] && c.Line <= r[1])
 		}
 		if !in {
-			bad = append(bad, fmt.Sprintf("- finding %d (%s): new thread %d on %s:%d, a line unchanged since %s",
+			bad = append(bad, fmt.Sprintf("- finding %d (%s): new thread %d on %s:%d, a line this PR has not changed since %s",
 				i+1, oneLine(f.line, 90), c.ID, c.Path, c.Line, short(it.ScopeBase)))
 		}
 	}
 	if len(bad) == 0 {
 		return nil
 	}
-	return fmt.Errorf("this re-review raises new findings on code an earlier round already reviewed at %s and nobody changed since:\n%s\n"+
+	return fmt.Errorf("this re-review raises new findings on code an earlier round already reviewed at %s and this PR has not changed since "+
+		"(the base branch merged in does not count):\n%s\n"+
 		"A re-review covers only the lines changed since %s (`git diff %s %s`) and earlier findings still unfixed. "+
 		"For each finding above: if it is an earlier finding that is still unfixed, reply in its original thread instead and cite that thread's id; "+
 		"if it is [P0] or [P1], it is fixed in this PR: label it so and report again; "+
@@ -525,4 +537,17 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 		"If what is left has no in-scope finding, merge and report `merged`; otherwise report `findings` again. "+
 		"A problem the new changes cause in unchanged code goes on the changed line that causes it",
 		short(it.ScopeBase), strings.Join(bad, "\n"), short(it.ScopeBase), it.ScopeBase, it.ReviewSHA)
+}
+
+// overlap: the parts of the line ranges a that are also in b.
+func overlap(a, b [][2]int) [][2]int {
+	var out [][2]int
+	for _, x := range a {
+		for _, y := range b {
+			if lo, hi := max(x[0], y[0]), min(x[1], y[1]); lo <= hi {
+				out = append(out, [2]int{lo, hi})
+			}
+		}
+	}
+	return out
 }

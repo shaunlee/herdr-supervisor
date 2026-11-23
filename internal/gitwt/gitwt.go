@@ -43,6 +43,16 @@ func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
 // gitRaw returns git's output as is: NUL-separated lists (-z) must keep the
 // leading and trailing blanks of their file names.
 func gitRaw(ctx context.Context, dir string, args ...string) (string, error) {
+	out, _, err := gitCode(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// gitCode is gitRaw that also hands back the exit status. A non-zero exit
+// is still an error; out holds what git printed before it.
+func gitCode(ctx context.Context, dir string, args ...string) (string, int, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		d := gitTimeout
 		if len(args) > 0 && args[0] == "fetch" {
@@ -60,12 +70,17 @@ func gitRaw(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		code := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
 		if ctx.Err() != nil {
 			err = fmt.Errorf("%v (%v)", err, ctx.Err())
 		}
-		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return string(out), code, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return string(out), nil
+	return string(out), 0, nil
 }
 
 func (m *Manager) hasRemote(ctx context.Context) bool {

@@ -123,6 +123,14 @@ supervisor 能自己處理的就不往上報：
 - worker 意外退出，自動補一個，沿用同一個 worktree。agent 自己路徑上已經有 checkout 時，只有 git 確認它就在這個項目的分支上才會用；在別的分支上（或查不出分支）就不用也不動，啟動失敗並通知協調者。
 - 還不知道自己在 code host 上的帳號（身分查詢失敗）時，如果某個 issue 的 `sup/<項目>` 分支上已經有開著的 PR，supervisor 既不認領也不派 coder，因為那可能是自己的 PR，重做會浪費。它會通知協調者，每分鐘重查身分。確認之後才認領，或當成外部 PR 處理。coder 開工後才認領到它的 PR 時，會告訴 coder 沿用那個 PR。
 - 本地的 base 分支（通常是 `main`）會自動跟上 origin（`sync_base`，預設開）。worktree 都是從 `origin/<base>` 建的，本地 `main` 落後不影響 agent 的工作；會受影響的是你的主 checkout（檔案是舊的），以及拿本地 `main` 做比較的指令。例如 `git diff main...HEAD` 會把別人已經合併的 commit 也算進這個 PR，所以角色說明一律改用 `origin/<base>`。每次合併之後和每 5 分鐘，supervisor 會 fetch 一次，並且只做 fast-forward：主 checkout 停在 `main` 上而且沒有改動時，執行 `git merge --ff-only`；`main` 沒被 checkout 時，只移動分支指標。下列情況一律不碰，只記在 log：有沒提交的改動；更新會寫到主 checkout 裡沒被 git 追蹤的檔案（包括被 ignore 的檔案，git 平常會直接蓋掉這種檔案）；`main` 在別的 checkout 上；本地有還沒推的 commit。base 分支不明時也不同步，例如沒設 `base_branch`、也沒有 `origin/HEAD`；否則可能把目前的開發分支當成 base 去移動。本地和 origin 分岔時，通知協調者手動處理，一天最多一次。不想讓它動，設 `sync_base = false`。
+- PR 和 base 的衝突提早處理。每次合併之後和每 5 分鐘，supervisor 會 fetch `origin/<base>`，用 `git merge-tree` 把每個還沒合併的 PR 在記憶體裡合一次，不碰任何 checkout。
+  - 等 review 的 PR 合不進去，就退回 coder，附上衝突的檔案，解完才派 reviewer。coder 已經退出時，補上的 coder 也會收到這些檔案。
+  - coder 正在修 finding 時，supervisor 會補一則訊息，請它推之前先把 base 合進來。
+  - 正在 review 的那一輪不打斷，衝突跟這一輪的 finding 一起交給 coder。
+  - coder 開 PR（`sup report pr`）或推修正（`sup report pushed`）時，supervisor 先在本機檢查。還有衝突的 PR 不送 review：`pr` 照樣登記，但直接退回 coder；`pushed` 直接拒收。
+  - 同一個 PR head 只通知一次。檢查不了的情況（commit 不在本機、git 早於 2.38）不擋流程，只記在 log。
+  - 還沒有 review 過的 PR，rebase 或 merge 都行。review 過一輪之後只能 merge `origin/<base>`：rebase 會改寫 reviewer 已經看過的 commit，重審就沒辦法只看增量。merge 進來的 base 改動不算這個 PR 的，重審時也不能在那些行上開新的 `[P2]`／`[P3]`。
+  - daemon 啟動時，如果各層 git 設定都沒設過 `rerere.enabled`，會為這個 repo 打開 git rerere，同一種衝突解過一次之後就會自動套用。不要的話，設 `rerere = false`，或自己設定 `rerere.enabled`。
 
 以下情況要協調者決定，supervisor 會把它們合併成一則 `[supervisor]` 訊息送過去：
 - worker 用 `sup ask` 提問

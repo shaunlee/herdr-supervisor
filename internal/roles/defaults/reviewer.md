@@ -130,7 +130,10 @@ finding.
      a. approve and merge the PR, pinned to the commit you reviewed:
         {{.MergeCmd}}. If the merge is refused because the head moved, the
         coder pushed after your review: don't merge anything else, wait for the
-        next `[supervisor]` prompt (or `sup report failed` if none comes)
+        next `[supervisor]` prompt (or `sup report failed` if none comes). If it
+        is refused because the PR conflicts with the base (the base moved during
+        your round), report the conflict as a `[P0]` finding instead, on a
+        changed line of a conflicting file
      b. make sure the linked issue is closed. Close it with a comment referencing
         the PR if the merge did not close it automatically
      c. clean up every test resource **you** created during review (containers,

@@ -103,6 +103,9 @@ type Policy struct {
 	// SyncBase: keep the local base branch (e.g. main) fast-forwarded to
 	// origin's as PRs merge, where that cannot lose work.
 	SyncBase bool `toml:"sync_base"`
+	// Rerere: turn on git's rerere (reuse of recorded conflict resolutions)
+	// for the repository when rerere.enabled is not set anywhere.
+	Rerere bool `toml:"rerere"`
 	// DeleteMergedBranches: after a verified merge, delete the PR's remote
 	// sup/* branch (only while it is still at the merged commit).
 	DeleteMergedBranches bool `toml:"delete_merged_branches"`
@@ -237,6 +240,7 @@ func Default(root string) *Config {
 			Claims:               true,
 			AutoUpgrade:          true,
 			SyncBase:             true,
+			Rerere:               true,
 			DeleteMergedBranches: true,
 			QAMilestones:         true,
 			QAFull:               true,
@@ -636,6 +640,7 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # claims = true          # assign + claim-comment what workers take
 # auto_upgrade = true    # re-exec the daemon when the sup binary is rebuilt
 # sync_base = true       # fast-forward the local base branch (main) to origin after merges, only when that loses nothing
+# rerere = true          # turn on git rerere (reuse conflict resolutions) unless rerere.enabled is set already
 # delete_merged_branches = true  # delete a merged PR's remote sup/* branch (only while it is at the merged commit)
 # qa_milestones = true   # acceptance (role qa) when every issue of a milestone is done
 # qa_full = true         # full acceptance when every issue is done

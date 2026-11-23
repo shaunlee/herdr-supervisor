@@ -625,15 +625,17 @@ func short(sha string) string {
 // reReviewText scopes a re-review for the reviewer that did the last round:
 // it already knows the rest of the PR, so it starts from what changed since
 // the commit it reviewed. Without both commits it reviews in full.
-func reReviewText(prev, head string) string {
+func reReviewText(prev, head, baseRef string) string {
 	if prev == "" || head == "" || prev == head {
 		return "Run a full review round again. "
 	}
 	return fmt.Sprintf("Re-review incrementally: you reviewed %s last round. Review what changed since then (`git diff %s %s`) "+
 		"and the coder's replies in your threads: verify each fix, check the new changes and the code they touch (callers, tests), "+
-		"and run the affected tests. Don't re-read unchanged parts you already reviewed. If %s is not an ancestor of %s "+
+		"and run the affected tests. Don't re-read unchanged parts you already reviewed. If the coder merged the base branch in since then, "+
+		"that diff also shows the base's own changes: they are not this PR's, so leave them out (the PR's own changes are `git diff %s...HEAD`). "+
+		"If %s is not an ancestor of %s "+
 		"(`git merge-base --is-ancestor %s %s` fails: the history was rewritten), run a full review round instead. ",
-		short(prev), prev, head, short(prev), short(head), prev, head)
+		short(prev), prev, head, baseRef, short(prev), short(head), prev, head)
 }
 
 // scopeBase is the commit a re-review of head is held to: the last finished
@@ -653,7 +655,7 @@ func scopeText(base, head string) string {
 	}
 	return fmt.Sprintf("Re-review scope: an earlier round already reviewed the PR at %s. New findings go only on lines changed since then "+
 		"(`git diff %s %s`, including what those changes break elsewhere, anchored on the changed line), plus earlier findings "+
-		"that are still unfixed (reply in their threads). In code unchanged since %s, a [P0] or [P1] you find now is still a finding, fixed in this PR; "+
+		"that are still unfixed (reply in their threads). Lines only the base branch changed (merged in since then) do not count as changed. In code unchanged since %s, a [P0] or [P1] you find now is still a finding, fixed in this PR; "+
 		"anything below that goes into a follow-up issue (`Out of scope:`) and does not block the merge. "+
 		"The supervisor rejects new [P2]/[P3] inline threads on unchanged lines. ", short(base), base, head, short(base))
 }
@@ -938,6 +940,9 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 	case it.Phase == state.PhaseCleanup:
 		fmt.Fprintf(&b, "PR #%d for %s is merged. The previous worker exited before cleaning up. Find and remove every resource created for this work "+
 			"(containers, databases, servers, temp data), and leave the worktree with no uncommitted changes or untracked files. Then run `sup report cleaned -m \"...\"`.", it.PR, ref)
+	case it.Phase == state.PhaseFixing && it.Findings == "" && it.ConflictTold != "":
+		// sent back before review: only the conflict with the base
+		fmt.Fprintf(&b, "PR #%d (branch %s, your worktree %s): %s", it.PR, branch, wt, e.conflictText(&it, true))
 	case it.Phase == state.PhaseFixing:
 		tally := ""
 		if it.Tally != "" {
@@ -945,6 +950,9 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		}
 		fmt.Fprintf(&b, "PR #%d (branch %s, your worktree %s) has review findings to fix%s:\n\n%s\n\n"+
 			"Fix them, run the tests, push to the same branch, then run `sup report pushed --pr %d -m \"...\"`.", it.PR, branch, wt, tally, it.Findings, it.PR)
+		if len(it.Conflicts) > 0 && it.ConflictTold != "" && headOf(it.ConflictTold) == headOf(it.ConflictSeen) {
+			b.WriteString("\n\nAlso: " + e.conflictText(&it, false))
+		}
 	case e.prFlow(p.role):
 		if it.Kind == state.KindTask {
 			fmt.Fprintf(&b, "Your assignment (%s):\n%s\n\n", it.ID, it.Task)

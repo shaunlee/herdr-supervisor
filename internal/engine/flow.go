@@ -50,7 +50,7 @@ func (e *Engine) forReviewer(a *state.Agent, text string) string {
 	if it == nil || it.Reviewer != a.Name || (it.ReviewedBy == reviewerID(a) && a.SeenSession != sessionUnknown) {
 		return text
 	}
-	return incrementalRe.ReplaceAllString(text, reReviewText("", ""))
+	return incrementalRe.ReplaceAllString(text, reReviewText("", "", ""))
 }
 
 // eventPhases lists the item phases in which each workflow event is valid.
@@ -201,12 +201,14 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		it.Updated = now
 		// the PR is claimed (assigned) by its reviewer, before the review starts
 		e.msg(state.MsgFYI, agent, it.ID, fmt.Sprintf("PR #%d opened for %s: %s", pr, e.itemLabel(it), oneLine(text, 400)), false)
-		if e.Cfg.Policy.AutoReview {
-			e.Kick()
-			return fmt.Sprintf("PR #%d registered; a reviewer will be assigned. End your turn and wait.", pr), nil
+		if err == nil && e.mergeCheck(ctx, it, p, p.HeadSHA) {
+			// registered (so it is not adopted again), but not reviewed until it merges
+			it.ConflictTold = it.ConflictSeen
+			it.Phase, it.Findings, it.Tally = state.PhaseFixing, "", ""
+			a.Expecting, a.LastPrompt = true, now // it goes on working: nudged if it stops
+			return fmt.Sprintf("PR #%d registered, but it does not merge yet. %s", pr, e.conflictText(it, true)), nil
 		}
-		e.msg(state.MsgQuestion, "supervisor", it.ID, fmt.Sprintf("PR #%d is ready for review. Start a reviewer with `sup spawn reviewer --pr %d` (auto_review is off).", pr, pr), true)
-		return fmt.Sprintf("PR #%d registered. End your turn and wait.", pr), nil
+		return fmt.Sprintf("PR #%d registered; %s. End your turn and wait.", pr, e.awaitReview(it)), nil
 
 	case EvPushed:
 		if it.PR <= 0 {
@@ -218,8 +220,10 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			return "", fmt.Errorf("PR #%d is not the PR of %s (that is #%d). Push to #%d's branch and report `pushed --pr %d`", pr, it.ID, it.PR, it.PR, it.PR)
 		}
 		head := ""
+		var pushed tracker.PR
 		if e.Tracker.Name() != "none" {
 			p, err := e.Tracker.GetPR(ctx, it.PR)
+			pushed = p
 			if err != nil {
 				a.Expecting = true
 				return "", fmt.Errorf("could not verify PR #%d: %v. Try again shortly", it.PR, err)
@@ -234,6 +238,14 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			}
 			head = p.HeadSHA
 		}
+		chk := *it // a rejected report changes nothing
+		if e.mergeCheck(ctx, &chk, pushed, head) {
+			a.Expecting = true
+			return "", fmt.Errorf("PR #%d at %s does not merge into %s: these files conflict: %s. Not sent to review. %s",
+				it.PR, short(head), e.WT.BaseRef(), strings.Join(chk.Conflicts, ", "), e.conflictText(&chk, true))
+		}
+		it.ConflictSeen, it.Conflicts = chk.ConflictSeen, chk.Conflicts
+		it.ConflictTold = "" // a new head: an earlier send-back is over (the scan tells again if needed)
 		// a push while a round is open (its prompt may not even be out yet)
 		// moves that round's target: the reviewer may cover only part of it
 		it.RoundMoved = it.Phase == state.PhaseReviewing
@@ -265,13 +277,12 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			base := scopeBase(it, head)
 			it.ScopeBase = base
 			note := e.handoff(ctx, rv, fmt.Sprintf("[supervisor] The coder pushed fixes to PR #%d (round %d):\n%s\n\n%s%s%s"+
-				"Then report `findings` or merge and report `merged`.", it.PR, it.Rounds, text, reviewCommitText(it.PR, head), reReviewText(prev, head), scopeText(base, head)))
+				"Then report `findings` or merge and report `merged`.", it.PR, it.Rounds, text, reviewCommitText(it.PR, head), reReviewText(prev, head, e.WT.BaseRef()), scopeText(base, head)))
 			return "fixes forwarded to the reviewer" + note + ". End your turn and wait.", nil
 		}
 		it.Phase = state.PhasePROpen
 		it.ScopeBase = "" // the reviewer's spawn sets what its prompt says
-		e.Kick()
-		return "noted; a reviewer will be assigned. End your turn and wait.", nil
+		return "noted; " + e.awaitReview(it) + ". End your turn and wait.", nil
 
 	case EvFindings:
 		tally, err := Tally(text)
@@ -308,10 +319,16 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 				it.PR, it.Rounds, max, tally, text, it.Worker, agent, it.ID), true)
 			return "findings recorded; the coordinator will rule on this loop. End your turn and wait.", nil
 		}
+		conflict := ""
+		if conflictFor(it, it.ReviewSHA) {
+			// found while the round ran: it goes back with the findings
+			it.ConflictTold = it.ConflictSeen
+			conflict = "\n\nAlso: the base branch moved during the review. " + e.conflictText(it, false)
+		}
 		if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready {
-			note := e.handoff(ctx, cd, fmt.Sprintf("[supervisor] Review round %d on PR #%d found issues to fix (%s):\n\n%s\n\n"+
+			note := e.handoff(ctx, cd, fmt.Sprintf("[supervisor] Review round %d on PR #%d found issues to fix (%s):\n\n%s%s\n\n"+
 				"Fix all of them (or rebut one in a PR comment with reasons), run the tests, push to the same branch, then run "+
-				"`sup report pushed --pr %d -m \"<what changed>\"`.", it.Rounds, it.PR, tally, text, it.PR))
+				"`sup report pushed --pr %d -m \"<what changed>\"`.", it.Rounds, it.PR, tally, text, conflict, it.PR))
 			e.msg(state.MsgFYI, agent, it.ID, fmt.Sprintf("Review round %d on PR #%d: %s, sent back to %s%s.", it.Rounds, it.PR, tally, it.Worker, note), false)
 			return fmt.Sprintf("findings recorded (%s) and forwarded to %s%s. Make sure your PR review summary starts with `%s`. End your turn and wait for the re-review request.", tally, it.Worker, note, tally), nil
 		}
@@ -361,6 +378,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		}
 		closeNote := e.closeIssue(ctx, it, fmt.Sprintf("Resolved by PR #%d (closed by supervisor).", prn))
 		e.baseSyncDue = true // the next reconcile brings the local base branch up to date
+		e.conflictDue = true // and checks the other open PRs against it
 		it.Merged, it.MergedSHA = true, mergedPR.HeadSHA
 		e.deleteMergedBranch(mergedPR)
 		it.Summary = text
@@ -422,6 +440,18 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 	}
 	a.Expecting = true
 	return "", fmt.Errorf("unknown event %q (want pr|pushed|findings|merged|cleaned|done|progress|failed)", event)
+}
+
+// awaitReview puts a PR that waits for a reviewer to whoever starts one:
+// dispatch (needs), or with auto_review off the coordinator. It returns what
+// the worker is told.
+func (e *Engine) awaitReview(it *state.Item) string {
+	if e.Cfg.Policy.AutoReview || it.Priority {
+		e.Kick()
+		return "a reviewer will be assigned"
+	}
+	e.msg(state.MsgQuestion, "supervisor", it.ID, fmt.Sprintf("PR #%d is ready for review. Start a reviewer with `sup spawn reviewer --pr %d` (auto_review is off).", it.PR, it.PR), true)
+	return "the coordinator decides when it is reviewed (auto_review is off)"
 }
 
 func (e *Engine) finish(ctx context.Context, it *state.Item) {

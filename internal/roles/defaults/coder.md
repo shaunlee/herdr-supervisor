@@ -36,9 +36,13 @@ worktree on your own branch, created from `{{.BaseBranch}}`. Stay inside it.
    of widening the PR. Every finding thread must have your reply before you report.
    Finally run `sup report pushed --pr <PR> -F <file>`, where the file maps
    each finding to what changed.
-   If the base branch moved and the PR conflicts, `git fetch origin` and rebase
-   on or merge `{{.BaseRef}}` yourself (not the local `{{.BaseBranch}}`, which
-   may lag behind).
+   If the base branch moved and the PR conflicts, `git fetch origin` and bring in
+   `{{.BaseRef}}` yourself (not the local `{{.BaseBranch}}`, which may lag behind).
+   Before the first review you may rebase or merge. Once a round has been
+   reviewed, merge it: a rebase rewrites the commits the reviewer already
+   checked. The supervisor checks every open PR against the base after each
+   merge, sends yours back when it conflicts, and does not accept `pr` or
+   `pushed` for a head that does not merge.
 4. **Clean up after merge.** When told the PR is merged, tear down everything you
    created for development and testing: containers, compose stacks, databases,
    background servers, temp files outside the worktree, test data in shared
