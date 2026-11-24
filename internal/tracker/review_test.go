@@ -24,7 +24,7 @@ func stubCLI(t *testing.T, out string) string {
 
 func TestGitHubReviewCommentsThreads(t *testing.T) {
 	// two pages (--slurp); a reply, and an outdated comment with only original_line
-	out := `[[{"id":1,"path":"a.go","line":3,"user":{"login":"rev"}},
+	out := `[[{"id":1,"path":"a.go","line":3,"user":{"login":"rev"},"body":"[P1] x"},
 	          {"id":2,"path":"a.go","line":3,"user":{"login":"rev"}}],
 	         [{"id":5,"path":"a.go","line":null,"original_line":3,"in_reply_to_id":1,"user":{"login":"dev"}}]]`
 	g := &GitHub{r: runner{dir: t.TempDir(), bin: stubCLI(t, out)}, repo: "o/r"}
@@ -36,7 +36,7 @@ func TestGitHubReviewCommentsThreads(t *testing.T) {
 		t.Fatalf("%+v", cs)
 	}
 	want := []ReviewComment{
-		{ID: 1, Path: "a.go", Line: 3, Author: "rev", Thread: 1},
+		{ID: 1, Path: "a.go", Line: 3, Author: "rev", Thread: 1, Body: "[P1] x"},
 		{ID: 2, Path: "a.go", Line: 3, Author: "rev", Thread: 2},
 		{ID: 5, Path: "a.go", Line: 3, Author: "dev", Thread: 1},
 	}
@@ -57,11 +57,11 @@ func TestReviewCommentsOldSide(t *testing.T) {
 	if err != nil || len(cs) != 2 || cs[0].Old || !cs[1].Old {
 		t.Fatalf("github: %+v %v", cs, err)
 	}
-	gt := `[{"id":11,"path":"f.txt","line":11,"old_line":0,"author":"rev"},
+	gt := `[{"id":11,"path":"f.txt","line":11,"old_line":0,"author":"rev","body":"[P2] y"},
 	        {"id":12,"path":"f.txt","line":0,"old_line":15,"author":"rev"}]`
 	ge := &Gitea{r: runner{dir: t.TempDir(), bin: stubCLI(t, gt)}}
 	cs, err = ge.ReviewComments(context.Background(), 1)
-	if err != nil || len(cs) != 2 || cs[0].Old || cs[0].Line != 11 || !cs[1].Old {
+	if err != nil || len(cs) != 2 || cs[0].Old || cs[0].Line != 11 || cs[0].Body != "[P2] y" || !cs[1].Old {
 		t.Fatalf("gitea: %+v %v", cs, err)
 	}
 }

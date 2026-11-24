@@ -127,7 +127,7 @@ func Tally(text string) (string, error) {
 	got := strings.Join(parts, " ")
 	if m := tallyRe.FindStringSubmatch(text); m != nil {
 		if stated := strings.Join(strings.Fields(m[1]), " "); stated != got {
-			return "", fmt.Errorf("the tally line says %q, but the findings listed count %q. Fix the tally (also in your PR review summary) and report again", stated, got)
+			return "", fmt.Errorf("the tally line says %q, but the findings listed count %q. Fix the tally and report again", stated, got)
 		}
 	}
 	return got, nil
@@ -358,6 +358,62 @@ func (e *Engine) inlineMark(ctx context.Context, pr int) int64 {
 	return m
 }
 
+// postTally puts the round's count on the PR, as the supervisor checked it
+// (the reviewer's summary carries none: a number written before the check
+// could not be taken back, Gitea reviews cannot be edited). A failure is
+// logged, not fatal.
+func (e *Engine) postTally(ctx context.Context, it *state.Item, tally, text string, cited map[int]tracker.ReviewComment) {
+	c, ok := e.Tracker.(interface {
+		Comment(ctx context.Context, kind, key, body string) error
+	})
+	if !ok || it.PR <= 0 {
+		return
+	}
+	in, _ := SplitScope(text)
+	var lines []string
+	for i, f := range parseFindings(in) {
+		where := "not checked against inline comments"
+		if cm, ok := cited[i]; ok {
+			where = fmt.Sprintf("%s:%d, comment %d", cm.Path, cm.Line, cm.ID)
+		}
+		lines = append(lines, fmt.Sprintf("%d. [P%d] %s", i+1, f.level, where))
+	}
+	body := fmt.Sprintf("Review round %d: %s\n\nCounted by the supervisor from the findings of this round, each checked against its inline comment:\n%s",
+		it.Rounds, tally, strings.Join(lines, "\n"))
+	if err := c.Comment(ctx, "pr", strconv.Itoa(it.PR), body); err != nil {
+		e.logf("PR #%d: posting the review count: %v", it.PR, err)
+	}
+}
+
+// commentLevelRe: the level an inline comment starts with ([P1], **P1**, P1: …).
+var commentLevelRe = regexp.MustCompile(`^[ \t]*(?:\*\*)?[\[(]?P([0-3])[\])]?(?:\*\*)?(?:[:：\s]|$)`)
+
+// levelMismatch says why finding level lvl disagrees with its inline
+// comments ("" when it agrees): the level is the first one stated in order.
+// c is the comment the finding cites; a body the tracker did not give is
+// not checked.
+func levelMismatch(lvl int, c tracker.ReviewComment, order []tracker.ReviewComment) string {
+	if c.Body == "" || lvl < 0 {
+		return ""
+	}
+	var src tracker.ReviewComment
+	var m []string
+	for _, x := range order {
+		if m = commentLevelRe.FindStringSubmatch(x.Body); m != nil {
+			src = x
+			break
+		}
+	}
+	if m == nil {
+		return fmt.Sprintf("inline comment %d does not start with its level ([P0]…[P3]); edit it to start with [P%d], or cite the comment that states the level", c.ID, lvl)
+	}
+	if got := int(m[1][0] - '0'); got != lvl {
+		return fmt.Sprintf("the finding is [P%d], but inline comment %d says [P%d]; the coder sees the comment, so make the two agree (and the tally) and report again. "+
+			"To change an unfixed finding's level, start this round's reply in its thread with the new level and cite that reply", lvl, src.ID, got)
+	}
+	return ""
+}
+
 // findingBlocks splits the in-scope part of a report into one text per finding.
 func findingBlocks(in string) []string {
 	fs := parseFindings(in)
@@ -376,19 +432,20 @@ func findingBlocks(in string) []string {
 // on the PR with something posted this round: a new inline comment, or a new
 // reply in an existing thread (an unfixed finding from an earlier round). The
 // report cites each thread as comment:<id>. Trackers that cannot list inline
-// comments are not checked.
-func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) error {
+// comments are not checked. It returns the comment each finding cites, by
+// finding index (none when not checked).
+func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) (map[int]tracker.ReviewComment, error) {
 	rc, ok := e.Tracker.(tracker.ReviewCommenter)
 	if !ok || it.PR <= 0 {
-		return nil
+		return nil, nil
 	}
 	cs, err := rc.ReviewComments(ctx, it.PR)
 	if errors.Is(err, tracker.ErrNoInline) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
 		e.logf("PR #%d: cannot verify inline findings: %v (accepting the report)", it.PR, err)
-		return nil
+		return nil, nil
 	}
 	byID := map[int64]tracker.ReviewComment{}
 	for _, c := range cs {
@@ -396,66 +453,129 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 			byID[c.ID] = c
 		}
 	}
-	fresh := func(c tracker.ReviewComment) bool {
-		if it.ReviewMark < 0 || c.ID > it.ReviewMark {
-			return true
-		}
-		for _, x := range cs {
-			if x.ID <= it.ReviewMark {
-				continue
-			}
-			if c.Thread != 0 && x.Thread == c.Thread {
-				return true // a reply in that thread this round
-			}
-			if c.Thread == 0 && x.Thread == 0 && x.Path == c.Path && x.Line == c.Line {
-				return true // no reply links: same path and line is the same thread
-			}
-		}
-		return false
-	}
-	// one thread per finding: GitHub links replies to their thread; Gitea
-	// does not, so there a comment is its own thread
-	thread := func(c tracker.ReviewComment) string {
+	// a thread: GitHub links replies to it; Gitea does not, and shows the
+	// comments on one line as one conversation
+	threadOf := func(c tracker.ReviewComment) string {
 		if c.Thread != 0 {
 			return "t" + strconv.FormatInt(c.Thread, 10)
 		}
-		return "c" + strconv.FormatInt(c.ID, 10)
+		return fmt.Sprintf("a%s:%d:%v", c.Path, c.Line, c.Old)
 	}
-	usedBy := map[string]int{}
+	thisRound := map[string][]int64{} // thread -> its comments posted this round
+	first := map[string]tracker.ReviewComment{}
+	for _, c := range cs {
+		if c.Path == "" {
+			continue
+		}
+		k := threadOf(c)
+		if f, ok := first[k]; !ok || c.ID < f.ID {
+			first[k] = c
+		}
+		if it.ReviewMark < 0 || c.ID > it.ReviewMark {
+			thisRound[k] = append(thisRound[k], c.ID)
+		}
+	}
+	isNew := func(c tracker.ReviewComment) bool { return it.ReviewMark < 0 || c.ID > it.ReviewMark }
 	in, _ := SplitScope(text)
 	levels := parseFindings(in)
-	var bad []string
-	cited := map[int]tracker.ReviewComment{} // finding index -> its thread's comment
-	for i, b := range findingBlocks(in) {
+	blocks := findingBlocks(in)
+	type backed struct {
+		cited, backing tracker.ReviewComment
+		why            string
+	}
+	res := make([]backed, len(blocks))
+	// what each finding cites: one comment per finding, and with reply links
+	// one thread per finding
+	citedBy := map[int64]int{}
+	linked := map[string]int{}
+	for i, b := range blocks {
 		why := "no `comment:<id>` given"
-		ok := false
 		for _, r := range threadRefRe.FindAllStringSubmatch(b, -1) {
 			id, _ := strconv.ParseInt(r[1], 10, 64)
 			c, exists := byID[id]
 			switch {
 			case !exists:
 				why = fmt.Sprintf("comment %d is not an inline review comment on PR #%d", id, it.PR)
-			case !fresh(c):
-				why = fmt.Sprintf("thread %d (%s:%d) got nothing new this round", id, c.Path, c.Line)
-			case usedBy[thread(c)] != 0:
-				why = fmt.Sprintf("comment %d is the thread of finding %d already; every finding needs its own inline thread", id, usedBy[thread(c)])
-			default:
-				ok = true
-				usedBy[thread(c)] = i + 1
-				cited[i] = c
+				continue
+			case citedBy[id] != 0:
+				why = fmt.Sprintf("comment %d is cited by finding %d already; every finding needs its own inline comment", id, citedBy[id])
+				continue
+			case c.Thread != 0 && linked[threadOf(c)] != 0:
+				why = fmt.Sprintf("comment %d is the thread of finding %d already; every finding needs its own inline thread", id, linked[threadOf(c)])
+				continue
 			}
-			if ok {
-				break
+			citedBy[id] = i + 1
+			if c.Thread != 0 {
+				linked[threadOf(c)] = i + 1
+			}
+			res[i].cited, why = c, ""
+			break
+		}
+		res[i].why = why
+	}
+	// what backs each finding, a comment posted this round: first the ones
+	// it cites directly, then, for one citing an earlier thread, a comment
+	// of that thread posted this round that no finding cites (the order the
+	// comments were posted in does not matter)
+	backs := map[int64]int{}
+	for i := range res {
+		if c := res[i].cited; res[i].why == "" && isNew(c) {
+			res[i].backing, backs[c.ID] = c, i+1
+		}
+	}
+	borrowers := map[string]int{}
+	for i := range res {
+		c := res[i].cited
+		if res[i].why != "" || isNew(c) {
+			continue
+		}
+		k := threadOf(c)
+		var taken []string
+		for _, id := range thisRound[k] {
+			if f := backs[id]; f != 0 {
+				taken = append(taken, strconv.Itoa(f))
+				continue
+			}
+			res[i].backing, backs[id] = byID[id], i+1
+			borrowers[k]++
+			break
+		}
+		switch {
+		case res[i].backing.ID != 0:
+		case len(taken) == 0:
+			res[i].why = fmt.Sprintf("thread %d (%s:%d) got nothing new this round", c.ID, c.Path, c.Line)
+		default:
+			res[i].why = fmt.Sprintf("the comments posted this round on %s:%d back finding %s already; every finding needs its own inline comment this round", c.Path, c.Line, strings.Join(taken, ", "))
+		}
+	}
+	var bad []string
+	cited := map[int]tracker.ReviewComment{} // finding index -> the comment it cites
+	for i, b := range blocks {
+		r := res[i]
+		if r.why == "" {
+			k := threadOf(r.cited)
+			// the level a borrowed reply states is this finding's only
+			// when no other finding borrows from that thread
+			order := []tracker.ReviewComment{r.cited, first[k]}
+			if r.backing.ID != r.cited.ID && borrowers[k] == 1 {
+				order = append([]tracker.ReviewComment{r.backing}, order...)
+			}
+			r.why = levelMismatch(levels[i].level, r.cited, order)
+			if r.why != "" && order[0].ID == r.backing.ID && r.backing.ID != r.cited.ID && commentLevelRe.MatchString(r.backing.Body) {
+				r.why += fmt.Sprintf(". If comment %d (posted this round on %s:%d) is a finding of its own, list it in the report too, and reply in this finding's thread: "+
+					"comment %d then backs that finding, and your reply this one", r.backing.ID, r.backing.Path, r.backing.Line, r.backing.ID)
 			}
 		}
-		if !ok {
-			bad = append(bad, fmt.Sprintf("- finding %d (%s): %s", i+1, oneLine(strings.TrimSpace(b), 90), why))
+		if r.why != "" {
+			bad = append(bad, fmt.Sprintf("- finding %d (%s): %s", i+1, oneLine(strings.TrimSpace(b), 90), r.why))
+			continue
 		}
+		cited[i] = r.cited
 	}
 	if len(bad) == 0 {
-		return e.scopeCheck(ctx, it, cs, levels, cited)
+		return cited, e.scopeCheck(ctx, it, cs, levels, cited)
 	}
-	return fmt.Errorf("every finding must be an inline review thread on PR #%d with this round's comment in it:\n%s\n"+
+	return nil, fmt.Errorf("every finding must be an inline review thread on PR #%d with this round's comment in it:\n%s\n"+
 		"Post each new finding inline on the diff (%s). A problem outside the diff goes on the changed line that causes it, naming the real location in the comment. "+
 		"For an unfixed finding from an earlier round, reply in its existing thread. Then cite each thread as `comment:<id>` on its finding line and report again. "+
 		"If the tracker refuses inline comments, report `failed` with the error instead",
@@ -533,7 +653,7 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 		"For each finding above: if it is an earlier finding that is still unfixed, reply in its original thread instead and cite that thread's id; "+
 		"if it is [P0] or [P1], it is fixed in this PR: label it so and report again; "+
 		"otherwise file a follow-up issue for it, reply in its thread with the issue number and resolve the thread, "+
-		"remove it from the findings, fix the tally (also in your PR review summary), and list the issue under `Out of scope:`. "+
+		"remove it from the findings, fix the tally, and list the issue under `Out of scope:`. "+
 		"If what is left has no in-scope finding, merge and report `merged`; otherwise report `findings` again. "+
 		"A problem the new changes cause in unchanged code goes on the changed line that causes it",
 		short(it.ScopeBase), strings.Join(bad, "\n"), short(it.ScopeBase), it.ScopeBase, it.ReviewSHA)

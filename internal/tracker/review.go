@@ -18,6 +18,7 @@ type ReviewComment struct {
 	Path   string `json:"path"`
 	Line   int    `json:"line"`
 	Author string `json:"author"`
+	Body   string `json:"body,omitempty"`
 	// Thread is the id of the thread's first comment when the tracker reports
 	// reply links (GitHub in_reply_to_id); 0 when it does not (Gitea), and
 	// then a thread is identified by path and line.
@@ -48,14 +49,15 @@ func (g *Gitea) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, er
 		Line    int    `json:"line"`
 		OldLine int    `json:"old_line"`
 		Author  user   `json:"author"`
+		Body    string `json:"body"`
 	}
-	args := append([]string{"pr", "review", "comments", strconv.Itoa(pr), "--json", "id,path,line,old_line,author", "--limit", "1000"}, repoArgs(g.repo)...)
+	args := append([]string{"pr", "review", "comments", strconv.Itoa(pr), "--json", "id,path,line,old_line,author,body", "--limit", "1000"}, repoArgs(g.repo)...)
 	if err := g.r.json(ctx, &raw, args...); err != nil {
 		return nil, err
 	}
 	out := make([]ReviewComment, len(raw))
 	for i, c := range raw {
-		out[i] = ReviewComment{ID: c.ID, Path: c.Path, Line: c.Line, Author: string(c.Author), Old: c.Line == 0 && c.OldLine > 0}
+		out[i] = ReviewComment{ID: c.ID, Path: c.Path, Line: c.Line, Author: string(c.Author), Body: c.Body, Old: c.Line == 0 && c.OldLine > 0}
 	}
 	return out, nil
 }
@@ -77,6 +79,7 @@ func (g *GitHub) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, e
 		InReplyTo    int64  `json:"in_reply_to_id"`
 		Side         string `json:"side"`
 		User         user   `json:"user"`
+		Body         string `json:"body"`
 	}
 	if err := json.Unmarshal(b, &pages); err != nil {
 		return nil, fmt.Errorf("pull comments: %w", err)
@@ -94,7 +97,7 @@ func (g *GitHub) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, e
 			if c.InReplyTo != 0 {
 				thread = c.InReplyTo // GitHub replies always point at the thread's first comment
 			}
-			out = append(out, ReviewComment{ID: c.ID, Path: c.Path, Line: line, Author: string(c.User), Thread: thread, Old: c.Side == "LEFT"})
+			out = append(out, ReviewComment{ID: c.ID, Path: c.Path, Line: line, Author: string(c.User), Body: c.Body, Thread: thread, Old: c.Side == "LEFT"})
 		}
 	}
 	return out, nil

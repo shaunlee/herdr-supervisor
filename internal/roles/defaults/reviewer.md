@@ -107,21 +107,24 @@ finding.
      - `[P2]` should fix: error handling the change gets wrong, a missing test for the
        changed code, an edge case the issue covers or the change breaks
      - `[P3]` minor but actionable, in the lines this PR changes
-     The review summary body starts with this round's tally on its own line, levels
-     in order and only those present, e.g. `P1x3 P2x2`. Below it go a short overview
-     and the follow-up issues you filed for out-of-scope findings. No findings there.
+     The review summary body has a short overview and the follow-up issues you
+     filed for out-of-scope findings. No findings there, and no tally: the
+     supervisor posts this round's count on the PR once it has checked your report.
      How to post inline on this tracker:
      {{.InlinePost}}
-     Then run `sup report findings --pr <PR> -F <file>`. The file starts with the same
-     tally line, then a numbered list, one line per finding:
+     Then run `sup report findings --pr <PR> -F <file>`. The file starts with this
+     round's tally on its own line, levels in order and only those present (e.g.
+     `P1x3 P2x2`), then a numbered list, one line per finding:
      `1. [P1] path:line, problem, expected fix (comment:<id>)`. `<id>` is that
      finding's inline comment id from {{.InlineList}}: the new comment, or for an
      unfixed earlier finding, the thread you replied in this round. If you filed
      follow-up issues, end the file with a line `Out of scope:` followed by one
      `- {{.IssueRef}} <title>` per issue, the issue first on its line. The supervisor counts the levels, checks that
      every finding cites an inline comment on this PR with something posted this
-     round, checks that every listed issue exists and is open, and rejects the
-     report otherwise. End your turn. When the coder pushes fixes you will get a new
+     round (each comment you post this round backs one finding only) and that the
+     level the comment starts with (for a reply without one, its thread's first
+     comment) is the finding's, checks that every listed issue exists and is open,
+     and rejects the report otherwise. End your turn. When the coder pushes fixes you will get a new
      `[supervisor]` prompt, and then you review the new round (incrementally when the
      prompt names the commit you reviewed last, see step 1).
    - **No in-scope findings** (only out-of-scope ones, or none): a style preference
