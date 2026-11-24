@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -60,5 +61,49 @@ func TestF26Probe(t *testing.T) {
 	os.WriteFile(bad, []byte("#!/bin/sh\nexit 3\n"), 0o755)
 	if _, _, err := Probe(bad); err == nil {
 		t.Fatal("broken binary accepted")
+	}
+}
+
+// A plain `go build` has no stamp: its version is still YYMMDD.N, from the
+// git repository the binary sits in (through a symlink too): the day it was
+// written and the revision count then; commits made after it do not count.
+func TestStampOfUnstamped(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	built := time.Now().Add(-time.Hour)
+	for i, when := range []time.Time{built.Add(-2 * time.Minute), built.Add(-time.Minute), built.Add(time.Minute)} {
+		t.Setenv("GIT_COMMITTER_DATE", when.Format(time.RFC3339))
+		git("commit", "-q", "--allow-empty", "-m", string(rune('a'+i)))
+	}
+	os.MkdirAll(filepath.Join(repo, "bin"), 0o755)
+	bin := filepath.Join(repo, "bin", "sup")
+	os.WriteFile(bin, []byte("x"), 0o755)
+	os.Chtimes(bin, built, built)
+	link := filepath.Join(t.TempDir(), "sup")
+	os.Symlink(bin, link)
+
+	defer func(s string) { Stamp = s }(Stamp)
+	Stamp = "dev"
+	want := built.Format("060102") + ".2"
+	if got := StampOf(link); got != want {
+		t.Fatalf("unstamped in a repo: %q, want %q", got, want)
+	}
+	Stamp = "261124.11"
+	if got := StampOf(link); got != "261124.11" {
+		t.Fatalf("stamped: %q", got)
+	}
+	Stamp = "dev"
+	outside := filepath.Join(t.TempDir(), "sup")
+	os.WriteFile(outside, []byte("x"), 0o755)
+	if got := Label(StampOf(outside), "abc123"); got != "dev-abc123" {
+		t.Fatalf("outside a repo: %q", got)
 	}
 }

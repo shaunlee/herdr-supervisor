@@ -40,6 +40,32 @@ func Stat(path string) (Fingerprint, error) {
 // plain `go build` leaves "dev".
 var Stamp = "dev"
 
+// StampOf is the version of the binary at path: its build stamp, or for a
+// plain `go build` (no stamp) the same YYMMDD.N worked out from the git
+// repository the binary sits in: the day the file was written and the
+// revision count at that time. "dev" when neither can be told.
+func StampOf(path string) string {
+	if Stamp != "" && Stamp != "dev" {
+		return Stamp
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "dev"
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return "dev"
+	}
+	at := st.ModTime()
+	out, err := exec.Command("git", "-C", filepath.Dir(real), "rev-list", "--count",
+		fmt.Sprintf("--before=@%d", at.Unix()), "HEAD").Output()
+	n := strings.TrimSpace(string(out))
+	if err != nil || n == "" || n == "0" {
+		return "dev"
+	}
+	return at.Format("060102") + "." + n
+}
+
 // Label is how a build is shown: its stamp, or "dev-<hash>" when unstamped.
 // The content hash (Version) stays the identity hot upgrades compare.
 func Label(stamp, hash string) string {

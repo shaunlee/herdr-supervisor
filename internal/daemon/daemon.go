@@ -159,7 +159,7 @@ func Run(ctx context.Context, root string) error {
 	defer cancel()
 	self := upgrade.SelfPath()
 	reexec := make(chan string, 1) // reason
-	e.Log.Printf("sup %s (%s, build %s)", upgrade.Label(upgrade.Stamp, runningVersion()), self, runningVersion())
+	e.Log.Printf("sup %s (%s, build %s)", runningLabel(), self, runningVersion())
 	if ipc.Inherited() {
 		e.Log.Printf("lock: adopted from the previous image (fd %d), no gap for a second daemon", lock.Fd())
 	}
@@ -272,6 +272,12 @@ func Run(ctx context.Context, root string) error {
 // already running, and `sup upgrade` would skip this daemon.
 var runningVersion = sync.OnceValue(func() string { return upgrade.Version(upgrade.SelfPath()) })
 
+// runningLabel is how this process's build is shown, worked out once at
+// startup (the binary on disk may be rebuilt meanwhile).
+var runningLabel = sync.OnceValue(func() string {
+	return upgrade.Label(upgrade.StampOf(upgrade.SelfPath()), runningVersion())
+})
+
 // privateDirs creates dirs (owner-only) and tightens existing ones.
 func privateDirs(dirs ...string) error {
 	for _, d := range dirs {
@@ -353,7 +359,7 @@ func handler(e *engine.Engine, shutdown func(), reexec chan<- string) ipc.Handle
 		case "version":
 			// "<label> <hash>": the label for people, the hash for comparing.
 			// Older daemons answer the bare hash.
-			return ok(upgrade.Label(upgrade.Stamp, runningVersion()) + " " + runningVersion())
+			return ok(runningLabel() + " " + runningVersion())
 		case "reexec":
 			select {
 			case reexec <- firstNonEmpty(r.Text, "requested"):

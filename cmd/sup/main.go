@@ -241,7 +241,7 @@ func main() {
 		printText(a, ipc.Request{Cmd: "shutdown"})
 	case "version":
 		p := upgrade.SelfPath()
-		fmt.Printf("sup %s %s%s\n", upgrade.Label(upgrade.Stamp, upgrade.Version(p)), p, buildTag)
+		fmt.Printf("sup %s %s%s\n", upgrade.Label(upgrade.StampOf(p), upgrade.Version(p)), p, buildTag)
 		if os.Getenv("SUP_PRINT_CAPS") == "1" {
 			fmt.Println("caps " + strings.Join(upgrade.Caps, " "))
 		}
@@ -972,7 +972,7 @@ func cmdUpgrade(a args, cmd string) {
 		return
 	}
 	want := upgrade.Version(upgrade.SelfPath())
-	wantLabel := upgrade.Label(upgrade.Stamp, want)
+	wantLabel := upgrade.Label(upgrade.StampOf(upgrade.SelfPath()), want)
 	for _, t := range teams {
 		cur, curLabel := "?", "?"
 		if r, err := ipc.Call(t.Socket, ipc.Request{Cmd: "version"}, 5*time.Second); err == nil {
