@@ -1,4 +1,3 @@
 bin/
 .supervisor/
-.build-rev
 *.swp

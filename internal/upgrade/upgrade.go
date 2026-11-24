@@ -36,8 +36,8 @@ func Stat(path string) (Fingerprint, error) {
 }
 
 // Stamp is the release version, set at build time by scripts/build.sh:
-// YYMMDD.N, N counting that day's builds (e.g. 261122.9). A plain `go build`
-// leaves "dev".
+// YYMMDD.N, the build date and the git revision count (e.g. 261124.11). A
+// plain `go build` leaves "dev".
 var Stamp = "dev"
 
 // Label is how a build is shown: its stamp, or "dev-<hash>" when unstamped.

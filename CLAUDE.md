@@ -4,7 +4,7 @@
 
 ## 建置與部署
 
-- 一律用 `scripts/build.sh` 建置：它會寫入版本號 `YYMMDD.N`（N 是當天第幾次建置，記在 `.build-rev`），再把新的 binary 一次換上去。
+- 一律用 `scripts/build.sh` 建置：它會寫入版本號 `YYMMDD.N`（建置日期加上 git revision 數 `git rev-list --count HEAD`，例如 261124.11），再把新的 binary 一次換上去。
 - 不要用 `go build -o bin/sup` 直接覆寫：在 macOS 上原地覆寫正在執行的 binary，之後啟動它的行程會被系統殺掉，而且沒有版本號。
 - `~/.local/bin/sup` 是指向 `bin/sup` 的 symlink，建置完就是部署完。開了 `auto_upgrade` 的 daemon 會自己熱升級。
 - 改程式後檢查：`gofmt -l internal cmd`、`go vet ./...`、`go test ./...`，並發相關的再跑 `go test -race ./internal/engine ./internal/gitwt ./internal/tracker ./internal/daemon`。
