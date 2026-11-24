@@ -245,28 +245,21 @@ func TestInlineLevelMustMatch(t *testing.T) {
 	}
 }
 
-// The count on the PR is the supervisor's, posted once it accepted the
-// report: a rejected report posts nothing, so no wrong number stays there.
-func TestTallyPostedOnPR(t *testing.T) {
+// The count on the PR is the reviewer's own: an accepted report posts
+// nothing there.
+func TestFindingsPostNothingOnPR(t *testing.T) {
 	x := newHarness(t, nil)
 	tr := &inlineTracker{fakeTracker: x.tr}
 	x.e.Tracker = tr
 	toReview(t, x)
 	tr.say(1, "a.go", 3, "[P1] nil deref")
 	tr.say(2, "a.go", 7, "[P2] missing test")
-	if err := findings(x, "P1x2\n1. [P1] a.go:3, a (comment:1)\n2. [P1] a.go:7, b (comment:2)"); err == nil {
-		t.Fatal("level mismatch accepted")
-	}
-	if len(tr.posted) != 0 {
-		t.Fatalf("a rejected report posted: %q", tr.posted)
-	}
 	if err := findings(x, "P1x1 P2x1\n1. [P1] a.go:3, a (comment:1)\n2. [P2] a.go:7, b (comment:2)"); err != nil {
 		t.Fatal(err)
 	}
-	if len(tr.posted) != 1 || !strings.HasPrefix(tr.posted[0], "pr/10: ") {
-		t.Fatalf("posted %q", tr.posted)
+	if len(tr.posted) != 0 {
+		t.Fatalf("posted on the PR: %q", tr.posted)
 	}
-	mustContainAll(t, tr.posted[0], "Review round 1: P1x1 P2x1", "comment 1", "comment 2")
 }
 
 // A re-review may change an unfixed finding's level: the reply posted this

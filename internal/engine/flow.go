@@ -298,8 +298,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			a.Expecting = true
 			return "", err
 		}
-		cited, err := e.inlineCheck(ctx, it, text)
-		if err != nil {
+		if err := e.inlineCheck(ctx, it, text); err != nil {
 			a.Expecting = true
 			return "", err
 		}
@@ -312,7 +311,6 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		it.Findings, it.Tally = text, tally
 		it.Updated = now
 		it.Phase = state.PhaseFixing
-		e.postTally(ctx, it, tally, text, cited)
 		if max := e.Cfg.Limits.MaxReviewRounds; max > 0 && it.Rounds > max {
 			it.Held, it.HeldWhy = true, fmt.Sprintf("review loop: %d rounds", it.Rounds)
 			e.msg(state.MsgLoop, agent, it.ID, fmt.Sprintf(
@@ -332,10 +330,10 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 				"Fix all of them (or rebut one in a PR comment with reasons), run the tests, push to the same branch, then run "+
 				"`sup report pushed --pr %d -m \"<what changed>\"`.", it.Rounds, it.PR, tally, text, conflict, it.PR))
 			e.msg(state.MsgFYI, agent, it.ID, fmt.Sprintf("Review round %d on PR #%d: %s, sent back to %s%s.", it.Rounds, it.PR, tally, it.Worker, note), false)
-			return fmt.Sprintf("findings recorded (%s) and forwarded to %s%s. The count is posted on the PR. End your turn and wait for the re-review request.", tally, it.Worker, note), nil
+			return fmt.Sprintf("findings recorded (%s) and forwarded to %s%s. End your turn and wait for the re-review request.", tally, it.Worker, note), nil
 		}
 		e.Kick() // no coder (external PR or died): ensureWorkers spawns one
-		return fmt.Sprintf("findings recorded (%s); a coder will be assigned. The count is posted on the PR. End your turn and wait.", tally), nil
+		return fmt.Sprintf("findings recorded (%s); a coder will be assigned. End your turn and wait.", tally), nil
 
 	case EvMerged:
 		// Only the item's own PR counts: --pr is an optional cross-check, never

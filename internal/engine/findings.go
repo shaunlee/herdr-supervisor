@@ -358,33 +358,6 @@ func (e *Engine) inlineMark(ctx context.Context, pr int) int64 {
 	return m
 }
 
-// postTally puts the round's count on the PR, as the supervisor checked it
-// (the reviewer's summary carries none: a number written before the check
-// could not be taken back, Gitea reviews cannot be edited). A failure is
-// logged, not fatal.
-func (e *Engine) postTally(ctx context.Context, it *state.Item, tally, text string, cited map[int]tracker.ReviewComment) {
-	c, ok := e.Tracker.(interface {
-		Comment(ctx context.Context, kind, key, body string) error
-	})
-	if !ok || it.PR <= 0 {
-		return
-	}
-	in, _ := SplitScope(text)
-	var lines []string
-	for i, f := range parseFindings(in) {
-		where := "not checked against inline comments"
-		if cm, ok := cited[i]; ok {
-			where = fmt.Sprintf("%s:%d, comment %d", cm.Path, cm.Line, cm.ID)
-		}
-		lines = append(lines, fmt.Sprintf("%d. [P%d] %s", i+1, f.level, where))
-	}
-	body := fmt.Sprintf("Review round %d: %s\n\nCounted by the supervisor from the findings of this round, each checked against its inline comment:\n%s",
-		it.Rounds, tally, strings.Join(lines, "\n"))
-	if err := c.Comment(ctx, "pr", strconv.Itoa(it.PR), body); err != nil {
-		e.logf("PR #%d: posting the review count: %v", it.PR, err)
-	}
-}
-
 // commentLevelRe: the level an inline comment starts with ([P1], **P1**, P1: …).
 var commentLevelRe = regexp.MustCompile(`^[ \t]*(?:\*\*)?[\[(]?P([0-3])[\])]?(?:\*\*)?(?:[:：\s]|$)`)
 
@@ -432,20 +405,19 @@ func findingBlocks(in string) []string {
 // on the PR with something posted this round: a new inline comment, or a new
 // reply in an existing thread (an unfixed finding from an earlier round). The
 // report cites each thread as comment:<id>. Trackers that cannot list inline
-// comments are not checked. It returns the comment each finding cites, by
-// finding index (none when not checked).
-func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) (map[int]tracker.ReviewComment, error) {
+// comments are not checked.
+func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) error {
 	rc, ok := e.Tracker.(tracker.ReviewCommenter)
 	if !ok || it.PR <= 0 {
-		return nil, nil
+		return nil
 	}
 	cs, err := rc.ReviewComments(ctx, it.PR)
 	if errors.Is(err, tracker.ErrNoInline) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
 		e.logf("PR #%d: cannot verify inline findings: %v (accepting the report)", it.PR, err)
-		return nil, nil
+		return nil
 	}
 	byID := map[int64]tracker.ReviewComment{}
 	for _, c := range cs {
@@ -573,9 +545,9 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) (
 		cited[i] = r.cited
 	}
 	if len(bad) == 0 {
-		return cited, e.scopeCheck(ctx, it, cs, levels, cited)
+		return e.scopeCheck(ctx, it, cs, levels, cited)
 	}
-	return nil, fmt.Errorf("every finding must be an inline review thread on PR #%d with this round's comment in it:\n%s\n"+
+	return fmt.Errorf("every finding must be an inline review thread on PR #%d with this round's comment in it:\n%s\n"+
 		"Post each new finding inline on the diff (%s). A problem outside the diff goes on the changed line that causes it, naming the real location in the comment. "+
 		"For an unfixed finding from an earlier round, reply in its existing thread. Then cite each thread as `comment:<id>` on its finding line and report again. "+
 		"If the tracker refuses inline comments, report `failed` with the error instead",
