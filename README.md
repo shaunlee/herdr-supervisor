@@ -63,10 +63,10 @@ sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab
    - **不會弄丟東西的移除規則**：所有移除都照這套規則，包括正常的 `cleaned`、停放後留下的 worktree、孤兒 worktree，以及 qa、reviewer 路徑上留下的舊 checkout。
      - 移除時不刪任何東西：用 `git worktree move` 把整個 checkout 搬進 `.supervisor/attic/<名稱>-<時間>`。git 照樣認得它，index、進行到一半的 rebase 或 merge、只存在這裡的 commit、未追蹤和被忽略的檔案，全都原封不動。搬過去之後把 HEAD detach，分支就空出來，接手的 agent 可以照常用。
      - git 不肯搬的就原地保留：被 `git worktree lock` 鎖住的（通知裡附上鎖定原因，解鎖後下次就會搬），以及有已初始化 submodule 的（git 無法搬動，請自己處理）。
-     - 搬進 attic 後馬上判斷一次（判斷方式見下一條）：完全乾淨、連被忽略的檔案都沒有的，當場刪掉。只剩被忽略檔案的（build 產物，也可能是本地設定），留在 attic 等 `attic_days`；裡面還有其他東西的，一直保留。
-     - 其他的刪除只發生在 attic 的定期清理，而且要在 attic 裡放超過 `attic_days`（預設 14 天）。刪之前會在當下重新判斷一次，不沿用先前的結果。只要有一點不尋常就不刪、一直保留，並通知協調者一次：有改動、刪掉或未追蹤的檔案（用明確指定的參數查，不受 `status.showUntrackedFiles` 等設定影響）、有檔案被 index 標成 assume-unchanged 或 skip-worktree（不管內容或權限有沒有變）、有已初始化的 submodule、有進行到一半的 git 操作、有 worktree 自己的 ref，或 checkout 的 commit 不在任何 ref 上。這裡的 ref 指本地分支或 tag、origin 上現存的分支、origin 列出的任何 ref（包括 PR 的 ref），或搬進 attic 時記下的合併 PR head。判斷不了時（例如連不上 origin）也不刪，下次再判斷。通過的才用 `git worktree remove`（不加 `--force`，git 自己也會再擋一次）。被忽略的檔案（本地設定、資料、build 產物）會跟著 checkout 一起刪。
+     - 搬進 attic 後馬上判斷一次（判斷方式見下一條）：除了被忽略的檔案（build 產物、`node_modules`、快取、`.env` 等）什麼都沒有的，當場連同這些檔案一起刪掉；裡面還有其他東西的，一直保留。這些目錄都是 supervisor 替 agent 建的，被忽略的檔案是 agent 和測試自己產生、可以重建的東西。
+     - 其他的刪除只發生在 attic 的定期清理（每小時一次），刪之前會在當下重新判斷一次，不沿用先前的結果。只要有一點不尋常就不刪、一直保留，並通知協調者一次：有改動、刪掉或未追蹤的檔案（用明確指定的參數查，不受 `status.showUntrackedFiles` 等設定影響）、有檔案被 index 標成 assume-unchanged 或 skip-worktree（不管內容或權限有沒有變）、有已初始化的 submodule、有進行到一半的 git 操作、有 worktree 自己的 ref，或 checkout 的 commit 不在任何 ref 上。這裡的 ref 指本地分支或 tag、origin 上現存的分支、origin 列出的任何 ref（包括 PR 的 ref），或搬進 attic 時記下的合併 PR head。判斷不了時（例如連不上 origin）也不刪，下次再判斷。通過的才用 `git worktree remove`（不加 `--force`，git 自己也會再擋一次）。被忽略的檔案（本地設定、資料、build 產物）會跟著 checkout 一起刪。
      - 搬進 attic 時就看得出裡面有東西（改動、只存在這裡的 commit 等）的，當下就通知協調者，附上 attic 裡的路徑。
-     - 舊版本留下的 attic 內容（只有被忽略檔案的普通目錄）照舊，超過 `attic_days` 就刪；舊版本搬到一半的 `.supervisor/attic/.removing-*` 不會被定期清理刪掉，下次重試這筆清理時會先搬回原位，再照新的規則處理。
+     - 舊版本留下的 attic 內容（只有被忽略檔案的普通目錄）在下一次定期清理時刪掉；舊版本搬到一半的 `.supervisor/attic/.removing-*` 不會被定期清理刪掉，下次重試這筆清理時會先搬回原位，再照新的規則處理。
      - 本地分支要確定 commit 已經存在別處，而且沒有任何 checkout 用著它，才刪：分支頂端正好是合併的 PR head（或在它之前），或在另一個本地分支或 tag 上，或在 origin 現存的分支上。origin 現在有哪些分支，以 supervisor 自己抓的一份完整副本為準（`refs/sup/origin/*`，每次判斷前用 `fetch --prune` 更新，不受 `remote.origin.fetch` 的設定影響），不看 `origin/...` 追蹤 ref：refspec 只涵蓋部分分支時，追蹤 ref 可能早已過期卻不會被清掉。其他 remote 的 ref 一律不算。刪分支時會確認分支還指著剛才檢查過的 commit，檢查之後又有新 commit 就保留。否則保留分支，通知協調者。連不上 origin、本地又沒有 ref 保住這個 commit 時，不做判斷，留到下次重試。
    - 停放時留下的 worktree：項目結束時（正常完成、在流程外被合併或關掉、被收掉），一起照上面的規則移除。
    - 暫存檔：每個 agent 有自己的暫存目錄 `$SUP_SCRATCH`（`.supervisor/run/scratch/<agent>/`，在 worktree 外面），回報檔、PR 和 issue 內文等暫存檔都寫在這裡，不寫 `/tmp`。agent 被釋放時 supervisor 會刪掉這個目錄，reviewer 回報 `merged` 後馬上被收掉、來不及自己清也沒關係。pane 關不掉時（agent 可能還在跑），目錄保留到 pane 確實關掉才刪。啟動時目錄一定是空的；啟動失敗或 daemon 當掉留下的，由下面每小時的掃描刪掉，但要目錄裡所有檔案 24 小時都沒有變動（只改寫既有檔案也算變動），而且沒有還關不掉、或無法確認身分的 pane 可能還在用它，才會刪。
@@ -369,7 +369,7 @@ codex 和 grok 不用 `--dangerously-bypass-approvals-and-sandbox`、`--always-a
 - tracker 每次最多讀 500 個 issue 和 300 個 PR，超過的部分要等前面的關掉才會被看到。
 - 只用 fake 測過、沒有實跑的路徑：轉發不認得的對話框、自動回答按兩次仍沒關掉對話框時改為通知、催促沒回報的 agent、worker 死掉後補人、review 輪數上限、GitLab 和 Jira 的留言分頁與欄位、Jira 和 GitLab 先關 issue 再留言、Jira 的 code host 帳號比對、herdr 把 pane ID 分給別的終端時不關它（真的 herdr 上只驗證過一般情況下 pane 會照常關掉）、熱升級後從輪詢補記 agent 的終端。
 - 有已初始化 submodule 的 agent 工作目錄不會自動清掉：git 無法搬動含 submodule 的 worktree，所以它會一直留在原處（通知你一次），要自己處理。
-- 只剩被忽略檔案（例如 `__pycache__`、build 產物）的工作目錄會在 `.supervisor/attic/` 放 `attic_days`（預設 14 天）才刪，這段期間會佔磁碟空間；repo 大或項目多時可以調低 `attic_days`。完全乾淨的當場刪掉，裡面還有東西的一直保留。
+- 只剩被忽略檔案（例如 `__pycache__`、build 產物）的工作目錄當場刪掉；裡面還有東西的（改動、未追蹤的檔案、只存在那裡的 commit）留在 `.supervisor/attic/`，一直保留到你看過、自己刪掉，supervisor 會通知協調者一次。
 - Jira 的 issue 作者和 assignee 是 Jira 的 account id，所以用 Jira 時 `tracker.authors` 要寫 account id。PR 作者則跟 code host（GitHub、Gitea、GitLab）的登入帳號比對。
 - 身分檢查：每個 worker 的 pane 有自己的 `SUP_TOKEN`，`sup report` 和 `sup ask` 要帶對 token 才算數，worker 也不能執行協調者的指令。這是防止 agent 誤用別人的身分，不是安全邊界：同一個 OS 帳號下的程式讀得到 `.supervisor/state.json`，也能改掉自己的環境變數。升級前就在跑的 worker 沒有 token，照舊接受。
 - `.supervisor/`、狀態檔、daemon log 和角色說明檔只有自己能讀（目錄 0700、檔案 0600），舊版留下的檔案會在 daemon 啟動時改權限。

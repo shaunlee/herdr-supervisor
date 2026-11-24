@@ -42,7 +42,7 @@
 這些是多輪 review 一直在同一處找到新邊界情況之後，重新設計得到的結論。改到相關程式時請守住，不要退回「逐項判斷」的寫法。
 
 - **清理工作目錄只搬不刪**（`internal/gitwt`）：`RemoveSafely` 用 `git worktree move` 把 checkout 搬進 `.supervisor/attic/`，再 detach HEAD 讓分支空出來。
-  - 只有兩個地方會真的刪：搬完當下「完全乾淨、連被忽略的檔案都沒有」的，以及 `PurgeAttic` 在 `attic_days` 之後清的。
+  - 只有兩個地方會真的刪：搬完當下通過 `purgeGate` 的（被忽略的檔案是可重建的 build 產物，跟著一起刪），以及 `PurgeAttic` 定期重新判斷後通過的。不設等待天數：attic 裡留下的都是真的有東西、一直保留的。
   - 兩者都要先通過 `purgeGate`，在刪除當下重新判斷，不沿用之前的結果。
   - `purgeGate` 遇到任何不尋常的狀態就拒絕刪除，不去評估那個狀態安不安全：改動、未追蹤檔案、index 的 assume-unchanged／skip-worktree 標記、submodule、進行中的 git 操作、worktree 自己的 ref、沒有其他 ref 保住的 commit。
   - 不要依賴 `git worktree remove` 自己的檢查，它會受 `status.showUntrackedFiles` 影響。

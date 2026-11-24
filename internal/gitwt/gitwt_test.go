@@ -626,30 +626,22 @@ func TestRemoveSafelyNarrowRefspecStaleRef(t *testing.T) {
 	}
 }
 
-// 25 (round 6): an ignored file written after the checks goes to the attic,
-// not away.
-func TestRemoveSafelyIgnoredWrittenAfterCheck(t *testing.T) {
+// 25 (round 6): a file written after the checks, right before the move,
+// is judged in the attic: an untracked one keeps the checkout there.
+func TestRemoveSafelyFileWrittenAfterCheck(t *testing.T) {
 	m := newRepo(t)
-	os.WriteFile(filepath.Join(m.Root, ".gitignore"), []byte("*.cfg\n"), 0o644)
-	run(t, m.Root, "add", ".")
-	run(t, m.Root, "commit", "-qm", "ignore cfg")
-	run(t, m.Root, "push", "-q", "origin", "HEAD:main")
 	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	run(t, p, "push", "-q", "origin", "sup/issue-1")
 	afterRemoveChecks = func(path string) {
-		os.WriteFile(filepath.Join(path, "late.cfg"), []byte("secret\n"), 0o644)
+		os.WriteFile(filepath.Join(path, "late.txt"), []byte("mine\n"), 0o644)
 	}
 	defer func() { afterRemoveChecks = nil }()
 	r, err := m.RemoveSafely(ctx, p, "sup/issue-1", true, "")
-	if err != nil || r.Attic == "" {
-		t.Fatalf("not moved to the attic: %+v %v", r, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(r.Attic, "late.cfg")); err != nil || string(b) != "secret\n" {
-		t.Fatalf("late ignored file lost: %v", err)
-	}
+	dir := mustKeep(t, m, r, err, p, "late.txt")
+	mustRead(t, filepath.Join(dir, "late.txt"), "mine\n")
 }
 
 // 26 (round 6): with remote.origin.fetch not covering main, the fetch works

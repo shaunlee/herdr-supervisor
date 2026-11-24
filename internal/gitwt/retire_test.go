@@ -1,6 +1,7 @@
 package gitwt
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func mustKeep(t *testing.T, m *Manager, r Removal, err error, path, why string) 
 	if !m.registered(ctx, dir) {
 		t.Fatalf("%s is not a worktree git knows", dir)
 	}
-	gone, kept, perr := m.PurgeAttic(ctx, 0)
+	gone, kept, perr := m.PurgeAttic(ctx)
 	if perr != nil {
 		t.Fatal(perr)
 	}
@@ -62,7 +63,7 @@ func mustRead(t *testing.T, path, want string) {
 
 func mustPurge(t *testing.T, m *Manager, dir string) {
 	t.Helper()
-	gone, kept, err := m.PurgeAttic(ctx, 0)
+	gone, kept, err := m.PurgeAttic(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func atticWorktrees(t *testing.T, m *Manager) []string {
 
 // Untracked and ignored files go to the attic with the checkout, whatever
 // status.showUntrackedFiles says; the untracked one keeps it there, the
-// ignored one does not.
+// ignored one does not: once the untracked one is gone, the purge deletes it.
 func TestRemoveSafelyKeepsIgnoredAndUntracked(t *testing.T) {
 	m := newRepo(t)
 	run(t, m.Root, "config", "status.showUntrackedFiles", "no")
@@ -111,10 +112,7 @@ func TestRemoveSafelyKeepsIgnoredAndUntracked(t *testing.T) {
 		t.Fatalf("the attic copy still has branch %s", cur)
 	}
 	os.Remove(filepath.Join(dir, "notes.txt"))
-	if gone, _, _ := m.PurgeAttic(ctx, time.Hour); len(gone) != 0 {
-		t.Fatal("fresh attic entry purged")
-	}
-	mustPurge(t, m, dir) // ignored files only: it goes once old enough
+	mustPurge(t, m, dir)
 }
 
 // A detached checkout's commit that nothing else holds keeps it.
@@ -199,7 +197,7 @@ func TestRemoveSafelyOriginUnreachable(t *testing.T) {
 	if err != nil || r.Attic == "" {
 		t.Fatalf("%+v %v", r, err)
 	}
-	gone, _, _ := m.PurgeAttic(ctx, 0)
+	gone, _, _ := m.PurgeAttic(ctx)
 	if len(gone) != 0 {
 		t.Fatalf("purged although origin could not be asked: %v", gone)
 	}
@@ -284,9 +282,7 @@ func TestRemoveSafelyInterruptedAfterMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(stage, "notes.txt"), []byte("mine\n"), 0o644)
-	old := time.Now().Add(-48 * time.Hour)
-	os.Chtimes(stage, old, old)
-	if gone, _, err := m.PurgeAttic(ctx, time.Hour); err != nil || len(gone) != 0 {
+	if gone, _, err := m.PurgeAttic(ctx); err != nil || len(gone) != 0 {
 		t.Fatalf("purge took an interrupted removal: %v %v", gone, err)
 	}
 	r, err := m.RemoveSafely(ctx, p, "sup/issue-1", true, "")
@@ -336,6 +332,8 @@ func TestDetachedExistingCheckoutReplaced(t *testing.T) {
 	}
 	// changes, an ignored file, a local-only commit, a hidden change, a
 	// branch, a paused rebase: each time a new checkout, the old one kept
+	// (an ignored file only, or merely being on a branch that keeps its
+	// commit, loses nothing: deleted at once)
 	steps := []func(dir string){
 		func(dir string) { os.WriteFile(filepath.Join(dir, "scratch.txt"), []byte("x\n"), 0o644) },
 		func(dir string) { os.WriteFile(filepath.Join(dir, "local.cfg"), []byte("secret\n"), 0o644) },
@@ -360,7 +358,7 @@ func TestDetachedExistingCheckoutReplaced(t *testing.T) {
 		step(p)
 		push("newer" + string(rune('a'+i)) + ".txt")
 		before := len(atticWorktrees(t, m))
-		clean := i == 4 // merely on a branch (which keeps its commit): deleted at once
+		clean := i == 1 || i == 4
 		p2, err := m.Detached(ctx, "tm-qa-1", "main")
 		if err != nil || evalDir(p2) != evalDir(p) {
 			t.Fatalf("step %d: %s %v", i, p2, err)
@@ -389,7 +387,6 @@ func TestDetachedExistingCheckoutReplaced(t *testing.T) {
 		t.Fatalf("%s lost", what)
 	}
 	has("scratch.txt", func(d string) bool { _, err := os.Stat(filepath.Join(d, "scratch.txt")); return err == nil })
-	has("local.cfg", func(d string) bool { _, err := os.Stat(filepath.Join(d, "local.cfg")); return err == nil })
 	has("the local-only commit", func(d string) bool { s, _ := gitIn(ctx, d, "log", "-1", "--format=%s"); return s == "only here" })
 	has("the hidden change", func(d string) bool {
 		b, _ := os.ReadFile(filepath.Join(d, "a.txt"))
@@ -399,9 +396,9 @@ func TestDetachedExistingCheckoutReplaced(t *testing.T) {
 	if !m.refExists(ctx, "refs/heads/mine") {
 		t.Fatal("branch mine lost")
 	}
-	// and the purge keeps all of these but the one with an ignored file only
-	gone, kept, _ := m.PurgeAttic(ctx, 0)
-	if len(gone) != 1 || len(kept) != len(found)-1 || !m.refExists(ctx, "refs/heads/mine") {
+	// and the purge keeps all of these
+	gone, kept, _ := m.PurgeAttic(ctx)
+	if len(gone) != 0 || len(kept) != len(found) || !m.refExists(ctx, "refs/heads/mine") {
 		t.Fatalf("purge: gone %v kept %v", gone, kept)
 	}
 }
@@ -416,20 +413,17 @@ func TestPurgeJudgesAgain(t *testing.T) {
 	}
 	run(t, p, "commit", "-q", "--allow-empty", "-m", "held by a branch")
 	sha := run(t, p, "rev-parse", "HEAD")
-	// an ignored file, so it waits in the attic instead of going at once
-	os.WriteFile(filepath.Join(m.Root, ".git", "info", "exclude"), []byte("*.cfg\n"), 0o644)
-	os.WriteFile(filepath.Join(p, "local.cfg"), []byte("x\n"), 0o644)
 	run(t, m.Root, "branch", "keep", sha)
-	r, err := m.RemoveSafely(ctx, p, "", false, "")
-	if err != nil || r.Kept != "" || r.Attic == "" {
-		t.Fatalf("saved by a branch: %+v %v", r, err)
+	dir, err := m.retire(ctx, p, "") // in the attic while the branch saved it
+	if err != nil {
+		t.Fatal(err)
 	}
 	run(t, m.Root, "branch", "-D", "keep")
-	gone, kept, _ := m.PurgeAttic(ctx, 0)
-	if len(gone) != 0 || !strings.Contains(kept[r.Attic], "on no branch") {
+	gone, kept, _ := m.PurgeAttic(ctx)
+	if len(gone) != 0 || !strings.Contains(kept[dir], "on no branch") {
 		t.Fatalf("purged after its only ref went: gone %v kept %v", gone, kept)
 	}
-	if got := run(t, r.Attic, "rev-parse", "HEAD"); got != sha {
+	if got := run(t, dir, "rev-parse", "HEAD"); got != sha {
 		t.Fatal("commit lost")
 	}
 }
@@ -537,4 +531,76 @@ func TestPRHeadLocalCommitNoFetch(t *testing.T) {
 		t.Fatalf("at %s, want %s", got, sha)
 	}
 	// a short sha is not trusted that way: it waits for the PR's own ref
+}
+
+// Ignored files (build output, caches) are not work: a checkout with only
+// those goes at once, merged or not, with nothing waiting in the attic.
+func TestRemoveSafelyIgnoredOnlyGoesAtOnce(t *testing.T) {
+	m := newRepo(t)
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, p, "commit", "-q", "--allow-empty", "-m", "not merged")
+	run(t, p, "push", "-q", "origin", "sup/issue-1")
+	os.WriteFile(filepath.Join(m.Root, ".git", "info", "exclude"), []byte("target/\n.env\n"), 0o644)
+	os.MkdirAll(filepath.Join(p, "target", "debug"), 0o755)
+	os.WriteFile(filepath.Join(p, "target", "debug", "app"), []byte("bin\n"), 0o644)
+	os.WriteFile(filepath.Join(p, ".env"), []byte("K=v\n"), 0o644)
+	r, err := m.RemoveSafely(ctx, p, "sup/issue-1", true, "")
+	if err != nil || r.Left != "" || r.Kept != "" || r.Attic != "" {
+		t.Fatalf("ignored files only: %+v %v", r, err)
+	}
+	if _, err := os.Stat(p); err == nil || len(atticWorktrees(t, m)) != 0 {
+		t.Fatal("still on disk")
+	}
+}
+
+// What an older version left in the attic (ignored files only, not a
+// worktree) goes at the next purge, whatever its age.
+func TestPurgeAtticOldCopyAtOnce(t *testing.T) {
+	m := newRepo(t)
+	old := filepath.Join(m.atticDir(), "tm-dev-1-"+time.Now().Format(stampLayout))
+	os.MkdirAll(filepath.Join(old, "node_modules"), 0o755)
+	os.WriteFile(filepath.Join(old, "node_modules", "x.js"), []byte("x\n"), 0o644)
+	mustPurge(t, m, old)
+	if _, err := os.Stat(old); err == nil {
+		t.Fatal("old copy still there")
+	}
+}
+
+// When git cannot list the worktrees (a cancelled context on shutdown, a
+// timeout), the purge cannot tell a kept checkout from an old plain copy:
+// it deletes nothing that round. A directory with a .git that git does not
+// list is not an old copy either: it stays.
+func TestPurgeAtticCannotTellDeletesNothing(t *testing.T) {
+	m := newRepo(t)
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(p, "wip.txt"), []byte("mine\n"), 0o644)
+	r, err := m.RemoveSafely(ctx, p, "sup/issue-1", true, "")
+	dir := mustKeep(t, m, r, err, p, "wip.txt")
+	gone, _, err := m.PurgeAttic(canceledCtx())
+	if err == nil || len(gone) != 0 {
+		t.Fatalf("git failed, but the purge went on: gone %v err %v", gone, err)
+	}
+	mustRead(t, filepath.Join(dir, "wip.txt"), "mine\n")
+
+	stray := filepath.Join(m.atticDir(), "stray-20260101-000000")
+	os.MkdirAll(stray, 0o755)
+	os.WriteFile(filepath.Join(stray, ".git"), []byte("gitdir: /nowhere\n"), 0o644)
+	os.WriteFile(filepath.Join(stray, "notes.txt"), []byte("mine\n"), 0o644)
+	gone, kept, err := m.PurgeAttic(ctx)
+	if err != nil || len(gone) != 0 || kept[stray] == "" {
+		t.Fatalf("unlisted checkout: gone %v kept %v err %v", gone, kept, err)
+	}
+	mustRead(t, filepath.Join(stray, "notes.txt"), "mine\n")
+}
+
+func canceledCtx() context.Context {
+	c, cancel := context.WithCancel(context.Background())
+	cancel()
+	return c
 }

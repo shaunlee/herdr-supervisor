@@ -68,13 +68,14 @@ type Worktrees interface {
 	PRHead(ctx context.Context, name string, number int, headRef, sha string) (string, error)
 	// List: our worktrees, path -> branch ("" detached).
 	List(ctx context.Context) (map[string]string, error)
-	// RemoveSafely takes a checkout out of the way without deleting anything
-	// (see gitwt): moved to the attic, or left in place when git cannot move
-	// it; the branch goes only when its work is saved.
+	// RemoveSafely takes a checkout out of the way without losing anything
+	// (see gitwt): deleted when nothing but ignored files is in it, else moved
+	// to the attic, or left in place when git cannot move it; the branch goes
+	// only when its work is saved.
 	RemoveSafely(ctx context.Context, path, branch string, delBranch bool, mergedSHA string) (gitwt.Removal, error)
-	// PurgeAttic deletes what the attic has held longer than age and has
-	// nothing in it; kept: retired checkouts it keeps (path -> why).
-	PurgeAttic(ctx context.Context, age time.Duration) (gone []string, kept map[string]string, err error)
+	// PurgeAttic deletes what in the attic has nothing in it but ignored
+	// files; kept: retired checkouts it keeps (path -> why).
+	PurgeAttic(ctx context.Context) (gone []string, kept map[string]string, err error)
 	// DeleteRemoteBranch deletes origin's branch while it is still at sha.
 	DeleteRemoteBranch(ctx context.Context, branch, sha string) error
 	// HasCommit reports whether a worktree's HEAD contains sha.

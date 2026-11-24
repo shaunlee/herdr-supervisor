@@ -276,9 +276,9 @@ func (e *Engine) runRemoval(l state.Leftover) {
 		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Moved worktree %s (from %s) to the attic at %s. It is kept there until you remove it: %s. "+
 			"Look at it, then `git worktree remove --force %s` when it is not needed.", l.Worktree, l.Agent, res.Attic, res.Kept, res.Attic), false)
 	case res.Attic != "":
-		e.logf("worktree %s moved to the attic at %s (it has ignored files); deleted after %d day(s) if nothing else is in it", l.Worktree, res.Attic, e.Cfg.Policy.AtticDays)
+		e.logf("worktree %s moved to the attic at %s (not judged yet, or git would not remove it); the hourly sweep deletes it if nothing in it needs keeping", l.Worktree, res.Attic)
 	case left == "" && err == nil:
-		e.logf("worktree %s removed (nothing in it)", l.Worktree)
+		e.logf("worktree %s removed (nothing in it but ignored files)", l.Worktree)
 	}
 	if res.Branch != "" {
 		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Kept branch %s (from %s): %s. Delete it by hand when it is not needed: `git branch -D %s`.",
@@ -530,6 +530,27 @@ var (
 	orphanGrace      = 24 * time.Hour
 )
 
+// purgeAttic deletes what the attic holds that may go now (see
+// gitwt.PurgeAttic) and says once what it keeps.
+func (e *Engine) purgeAttic(ctx context.Context) {
+	gone, kept, err := e.WT.PurgeAttic(ctx)
+	for _, p := range gone {
+		e.logf("attic: deleted %s (nothing in it but ignored files)", p)
+	}
+	if err != nil {
+		e.logf("attic: %v", err)
+	}
+	if len(kept) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for p, why := range kept {
+		e.notice("attic-"+p, 0, state.MsgFYI, "", fmt.Sprintf("The attic keeps %s: %s. Look at it, then `git worktree remove --force %s` when it is not needed.",
+			p, why, p), false)
+	}
+}
+
 func (e *Engine) sweepOrphans(ctx context.Context) {
 	e.mu.Lock()
 	due := !e.sweeping && !e.draining && (e.lastSweep.IsZero() || e.Now().Sub(e.lastSweep) >= orphanSweepEvery)
@@ -541,26 +562,9 @@ func (e *Engine) sweepOrphans(ctx context.Context) {
 	if !due {
 		return
 	}
-	days := e.Cfg.Policy.AtticDays
 	go func() {
 		defer e.wg.Done()
-		if days > 0 {
-			gone, kept, err := e.WT.PurgeAttic(ctx, time.Duration(days)*24*time.Hour)
-			for _, p := range gone {
-				e.logf("attic: deleted %s (older than %d days, nothing in it)", p, days)
-			}
-			if err != nil {
-				e.logf("attic: %v", err)
-			}
-			if len(kept) > 0 {
-				e.mu.Lock()
-				for p, why := range kept {
-					e.notice("attic-"+p, 0, state.MsgFYI, "", fmt.Sprintf("The attic keeps %s past %d day(s): %s. Look at it, then `git worktree remove --force %s` when it is not needed.",
-						p, days, why, p), false)
-				}
-				e.mu.Unlock()
-			}
-		}
+		e.purgeAttic(ctx)
 		list, err := e.WT.List(ctx)
 		e.mu.Lock()
 		defer e.mu.Unlock()

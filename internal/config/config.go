@@ -116,10 +116,6 @@ type Policy struct {
 	QAMilestones bool `toml:"qa_milestones"`
 	QAFull       bool `toml:"qa_full"`
 	QAMaxRounds  int  `toml:"qa_max_rounds"`
-	// AtticDays: a removed worktree with ignored files waits in
-	// .supervisor/attic this many days before it is deleted; a clean one goes
-	// at once, one with work in it stays (0 = forever).
-	AtticDays int `toml:"attic_days"`
 	// Workers run incremental tests by default (what the change touches).
 	// Issues with one of these labels need the full suite (phase wrap-up,
 	// release, or a human asked for it); adding the label mid-work tells the
@@ -245,7 +241,6 @@ func Default(root string) *Config {
 			QAMilestones:         true,
 			QAFull:               true,
 			QAMaxRounds:          3,
-			AtticDays:            14,
 			FullTestLabels:       []string{"full-test", "release", "milestone"},
 			CoverageTarget:       90,
 			DefaultRole:          "coder",
@@ -645,7 +640,6 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # qa_milestones = true   # acceptance (role qa) when every issue of a milestone is done
 # qa_full = true         # full acceptance when every issue is done
 # qa_max_rounds = 3      # rounds that keep filing issues before the coordinator decides
-# attic_days = 14        # removed worktrees with ignored files (build output, local settings) wait in .supervisor/attic this long; clean ones go at once, ones with work stay (0 = forever)
 # full_test_labels = ["full-test", "release", "milestone"]  # these issues run the full test suite (default: incremental only)
 # coverage_target = 90   # %% line coverage for new/changed code, unit and e2e
 

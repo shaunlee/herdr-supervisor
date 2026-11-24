@@ -105,17 +105,23 @@ func (m *Manager) owned(path string) bool {
 
 // registered reports whether path is a worktree of this repository.
 func (m *Manager) registered(ctx context.Context, path string) bool {
+	ps, err := m.worktreePaths(ctx)
+	return err == nil && ps[evalDir(path)]
+}
+
+// worktreePaths: the worktrees git lists (evalDir'd paths).
+func (m *Manager) worktreePaths(ctx context.Context) (map[string]bool, error) {
 	out, err := m.git(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
-		return false
+		return nil, err
 	}
-	want := evalDir(path)
+	ps := map[string]bool{}
 	for _, l := range strings.Split(out, "\n") {
-		if p, ok := strings.CutPrefix(l, "worktree "); ok && evalDir(p) == want {
-			return true
+		if p, ok := strings.CutPrefix(l, "worktree "); ok {
+			ps[evalDir(p)] = true
 		}
 	}
-	return false
+	return ps, nil
 }
 
 // HasCommit reports whether the worktree at path contains commit sha (its
@@ -664,9 +670,9 @@ type Removal struct {
 // anything: `git worktree move` puts the whole checkout into the attic,
 // where git still knows it (index, rebase or merge state, its commits, all
 // as they were), and HEAD is detached there so the branch is free. One
-// with nothing in it at all (purgeGate passes, no ignored files) is deleted
-// right there; the rest only by PurgeAttic, later, and only when nothing
-// but ignored files is in them.
+// purgeGate passes (nothing in it but ignored files: build output, caches,
+// none of it work) is deleted right there; the rest stays in the attic
+// until PurgeAttic finds it passes, or someone removes it.
 //   - git refuses to move a locked checkout, or one with initialized
 //     submodules: it stays in place (Left);
 //   - Kept says what the moved checkout holds (purgeGate), for the
@@ -724,9 +730,7 @@ func (m *Manager) RemoveSafely(ctx context.Context, path, branch string, delBran
 		if err == nil {
 			r.Kept = why
 		}
-		// nothing in it at all (not even ignored files, which may be local
-		// settings): it goes now; anything else waits in the attic
-		if err == nil && why == "" && !m.hasIgnored(ctx, dst) {
+		if err == nil && why == "" {
 			m.mu.Lock()
 			_, rerr := m.git(ctx, "worktree", "remove", dst)
 			m.mu.Unlock()
@@ -811,21 +815,6 @@ func (m *Manager) retire(ctx context.Context, path, mergedSHA string) (string, e
 		_ = os.WriteFile(filepath.Join(gd, retireMeta), []byte("merged "+mergedSHA+"\n"), 0o644)
 	}
 	return dst, nil
-}
-
-// hasIgnored: the checkout at dir holds files git ignores (or that cannot
-// be told).
-func (m *Manager) hasIgnored(ctx context.Context, dir string) bool {
-	st, err := gitIn(ctx, dir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
-	if err != nil {
-		return true
-	}
-	for _, l := range strings.Split(st, "\n") {
-		if strings.HasPrefix(l, "!! ") {
-			return true
-		}
-	}
-	return false
 }
 
 func (m *Manager) atticDir() string { return filepath.Join(filepath.Dir(m.Dir), "attic") }
@@ -983,13 +972,15 @@ func (m *Manager) commitSaved(ctx context.Context, sha, mergedSHA, except string
 	return false, nil
 }
 
-// PurgeAttic deletes what the attic has held longer than age. A retired
-// checkout (a worktree git knows there) goes only through purgeGate and a
-// plain `git worktree remove`, which refuses changes too; one the gate keeps
-// is returned in kept (path -> why) and stays until someone removes it. An
-// older version's attic copy (ignored files only, not a worktree) goes by
-// age alone; an interrupted removal (.removing-*) is left to RemoveSafely.
-func (m *Manager) PurgeAttic(ctx context.Context, age time.Duration) (gone []string, kept map[string]string, err error) {
+// PurgeAttic deletes what in the attic may go now. A retired checkout (a
+// worktree git knows there) goes only through purgeGate and a plain `git
+// worktree remove`, which refuses changes too; one the gate keeps is
+// returned in kept (path -> why) and stays until someone removes it. An
+// older version's attic copy (ignored files only, no .git, not a worktree
+// git lists) goes at once; an interrupted removal (.removing-*) is left to
+// RemoveSafely. When git cannot list its worktrees, nothing can be told
+// apart: nothing is deleted.
+func (m *Manager) PurgeAttic(ctx context.Context) (gone []string, kept map[string]string, err error) {
 	attic := m.atticDir()
 	ents, err := os.ReadDir(attic)
 	if err != nil {
@@ -998,6 +989,10 @@ func (m *Manager) PurgeAttic(ctx context.Context, age time.Duration) (gone []str
 		}
 		return nil, nil, err
 	}
+	listed, err := m.worktreePaths(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot list worktrees, nothing deleted: %v", err)
+	}
 	kept = map[string]string{}
 	for _, ent := range ents {
 		name := ent.Name()
@@ -1005,57 +1000,49 @@ func (m *Manager) PurgeAttic(ctx context.Context, age time.Duration) (gone []str
 			continue
 		}
 		p := filepath.Join(attic, name)
-		if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil && m.registered(ctx, p) {
-			if since, ok := retiredAt(name); !ok || time.Since(since) < age {
-				continue
-			}
-			merged := ""
-			if gd, err := gitIn(ctx, p, "rev-parse", "--absolute-git-dir"); err == nil {
-				if b, err := os.ReadFile(filepath.Join(gd, retireMeta)); err == nil {
-					merged = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(b)), "merged"))
-				}
-			}
-			why, err := m.purgeGate(ctx, p, merged)
-			if err != nil {
-				continue // cannot be told now: next time
-			}
-			if why != "" {
+		_, gerr := os.Lstat(filepath.Join(p, ".git"))
+		switch {
+		case listed[evalDir(p)] && gerr == nil:
+			switch why, err := m.purgeRetired(ctx, p); {
+			case err != nil: // cannot be told now: next time
+			case why != "":
 				kept[p] = why
-				continue
+			default:
+				gone = append(gone, p)
 			}
-			m.mu.Lock()
-			_, rerr := m.git(ctx, "worktree", "remove", p)
-			m.mu.Unlock()
-			if rerr != nil {
-				kept[p] = "git would not remove it: " + rerr.Error()
-				continue
+		case listed[evalDir(p)]:
+			kept[p] = "git lists it as a worktree, but its .git cannot be read"
+		case !os.IsNotExist(gerr):
+			kept[p] = "it has a .git, but git does not list it as a worktree"
+		default: // an older version's copy: ignored files only
+			if err := os.RemoveAll(p); err != nil {
+				return gone, kept, err
 			}
 			gone = append(gone, p)
-			continue
 		}
-		info, err := ent.Info()
-		if err != nil || time.Since(info.ModTime()) < age {
-			continue
-		}
-		if err := os.RemoveAll(p); err != nil {
-			return gone, kept, err
-		}
-		gone = append(gone, p)
 	}
 	return gone, kept, nil
 }
 
-// retiredAt reads the time from a retired checkout's name (<name>-<stamp>
-// or <name>-<stamp>.<n>).
-func retiredAt(name string) (time.Time, bool) {
-	if i := strings.LastIndex(name, "."); i > 0 && !strings.Contains(name[i:], "-") {
-		name = name[:i]
+// purgeRetired removes the retired checkout at p when purgeGate lets it go;
+// why says what keeps it, err that it cannot be told now.
+func (m *Manager) purgeRetired(ctx context.Context, p string) (why string, err error) {
+	merged := ""
+	if gd, err := gitIn(ctx, p, "rev-parse", "--absolute-git-dir"); err == nil {
+		if b, err := os.ReadFile(filepath.Join(gd, retireMeta)); err == nil {
+			merged = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(b)), "merged"))
+		}
 	}
-	if len(name) <= len(stampLayout) {
-		return time.Time{}, false
+	if why, err := m.purgeGate(ctx, p, merged); err != nil || why != "" {
+		return why, err
 	}
-	t, err := time.ParseInLocation(stampLayout, name[len(name)-len(stampLayout):], time.Local)
-	return t, err == nil
+	m.mu.Lock()
+	_, rerr := m.git(ctx, "worktree", "remove", p)
+	m.mu.Unlock()
+	if rerr != nil {
+		return "git would not remove it: " + rerr.Error(), nil
+	}
+	return "", nil
 }
 
 func (m *Manager) isAncestor(ctx context.Context, a, b string) bool {

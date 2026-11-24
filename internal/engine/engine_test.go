@@ -650,7 +650,7 @@ func (w *fakeWT) List(context.Context) (map[string]string, error) {
 }
 
 func (w *fakeWT) Head(context.Context, string) (string, error) { return "base0001", nil }
-func (w *fakeWT) PurgeAttic(context.Context, time.Duration) ([]string, map[string]string, error) {
+func (w *fakeWT) PurgeAttic(context.Context) ([]string, map[string]string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return nil, w.atticKept, nil

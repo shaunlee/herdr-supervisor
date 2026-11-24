@@ -278,9 +278,9 @@ type Leftover struct {
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
 	Delete   bool   `json:"delete,omitempty"` // also delete the branch (not with Careful)
-	// Careful: remove only if that loses nothing (no uncommitted, untracked
-	// or ignored files; the branch goes only when its tip is the merged PR
-	// head MergedSHA or is on a remote branch). For checkouts no agent ended.
+	// Careful: also delete the branch, but only when its tip is the merged PR
+	// head MergedSHA or is saved elsewhere (the checkout itself goes the safe
+	// way, as always). For checkouts no agent ended.
 	Careful   bool      `json:"careful,omitempty"`
 	MergedSHA string    `json:"merged_sha,omitempty"`
 	Since     time.Time `json:"since"`
