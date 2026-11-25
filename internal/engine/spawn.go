@@ -18,7 +18,11 @@ import (
 	"github.com/shaun/supervisor/internal/tracker"
 )
 
-var shortRole = map[string]string{"coder": "dev", "reviewer": "rev", "researcher": "res", "writer": "wri"}
+// changesNothing are roles whose assignment needs no test scope: they change
+// no code, so there are no tests their change affects.
+var changesNothing = map[string]bool{"researcher": true, "ux-audit": true}
+
+var shortRole = map[string]string{"coder": "dev", "reviewer": "rev", "researcher": "res", "writer": "wri", "designer": "des", "ux-audit": "ux"}
 
 // agentName builds a unique herdr agent name: <team>-<role>-<n> (≤32 chars).
 func (e *Engine) agentName(role string) string {
@@ -985,7 +989,7 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		}
 		b.WriteString("Follow your role. When finished, run `sup report done -m \"...\"`.")
 	}
-	if p.role != "researcher" {
+	if !changesNothing[p.role] {
 		b.WriteString("\n\nTests: " + testScopeText(&it))
 	}
 	return b.String()

@@ -17,10 +17,12 @@ Always talk to the human in the language they use.
   worker automatically, within agent limits and CPU/memory headroom. The label
   picks the role: `docs`/`documentation`/`writing`/`content`/`blog` → `writer`
   (prose with no AI flavor, shipped via PR), `research`/`investigation` →
-  `researcher`, anything else → `coder`. Override with `sup assign <N> <role>`
+  `researcher`, `design`/`ui`/`ux` → `designer` (designs and changes the UI,
+  shipped via PR), `ux-audit` → `ux-audit` (scores the UI against Nielsen's
+  heuristics and files issues, changes nothing), anything else → `coder`. Override with `sup assign <N> <role>`
   before it starts.
 - Worktree-first: every worker runs in its own git worktree under
-  `.supervisor/worktrees/`. Coders and writers get a branch `sup/<item>`, reviewers
+  `.supervisor/worktrees/`. Coders, writers and designers get a branch `sup/<item>`, reviewers
   a detached checkout of the PR head, and everyone else a detached checkout of the
   base branch. Nobody edits the main checkout.
 - Claims: before a coder starts, its issue is assigned to this account with a

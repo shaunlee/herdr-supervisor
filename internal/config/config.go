@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -245,7 +246,8 @@ func Default(root string) *Config {
 			CoverageTarget:       90,
 			DefaultRole:          "coder",
 			RoleByLabel: map[string]string{"research": "researcher", "investigation": "researcher",
-				"docs": "writer", "documentation": "writer", "writing": "writer", "content": "writer", "blog": "writer"},
+				"docs": "writer", "documentation": "writer", "writing": "writer", "content": "writer", "blog": "writer",
+				"design": "designer", "ui": "designer", "ux": "designer", "ux-audit": "ux-audit"},
 		},
 		Agents: map[string]AgentKind{
 			"claude": {
@@ -518,10 +520,26 @@ type Pick struct {
 	ModelInherited, EffortInherited bool
 }
 
+// screenRole is the built-in pick for a role that judges what it sees on
+// screen: a model that reads images well, and its (design) skills even where
+// [roles.default] turns skills off. It applies only on Agent, the agent the
+// model name and the dropped flag belong to.
+type screenRole struct {
+	Agent, Model, Effort string
+	Drop                 string // an inherited [roles.default] arg left out
+}
+
+var screenRoles = map[string]screenRole{
+	"designer": {Agent: "claude", Model: "opus", Effort: "high", Drop: "--disable-slash-commands"},
+	"ux-audit": {Agent: "claude", Model: "opus", Effort: "high", Drop: "--disable-slash-commands"},
+}
+
 // Resolve picks the agent, model and thinking level for a role. roleKind is
 // the role file's kind ("" if it does not set one).
 // Agent: [roles.<role>].agent, the role file's kind, [roles.default].agent, claude.
-// Model/effort: the role's own entry, else [roles.default] if same agent.
+// Model/effort: the role's own entry, else the built-in pick of a screen
+// role on its agent (its effort only where [roles.default] sets none), else
+// [roles.default] if same agent.
 func (c *Config) Resolve(role, roleKind string) Pick {
 	own, def := c.Roles[role], c.Roles["default"]
 	defAgent := def.Agent
@@ -535,6 +553,16 @@ func (c *Config) Resolve(role, roleKind string) Pick {
 	if p.Agent == "" {
 		p.Agent = defAgent
 	}
+	screen, isScreen := screenRoles[role]
+	isScreen = isScreen && p.Agent == screen.Agent
+	if isScreen {
+		if p.Model == "" {
+			p.Model, p.ModelInherited = screen.Model, true
+		}
+		if p.Effort == "" && !(p.Agent == defAgent && def.Effort != "") {
+			p.Effort, p.EffortInherited = screen.Effort, true
+		}
+	}
 	if p.Agent == defAgent {
 		if p.Model == "" && def.Model != "" {
 			p.Model, p.ModelInherited = def.Model, true
@@ -545,6 +573,9 @@ func (c *Config) Resolve(role, roleKind string) Pick {
 		if own.Args == nil {
 			p.Args = def.Args
 		}
+	}
+	if isScreen && own.Args == nil {
+		p.Args = slices.DeleteFunc(slices.Clone(p.Args), func(a string) bool { return a == screen.Drop })
 	}
 	if own.Args != nil {
 		p.Args = own.Args // an empty list drops [roles.default]'s
@@ -655,6 +686,8 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # [policy.role_by_label]
 # docs = "writer"
 # research = "researcher"
+# ui = "designer"
+# ux-audit = "ux-audit"
 
 # Coding agent, model and thinking level per role. Unset fields inherit from
 # [roles.default] (model/effort only when the agent is the same).
@@ -672,6 +705,8 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # [roles.reviewer]
 # model = "opus"
 # effort = "max"
+# [roles.designer]       # designer and ux-audit on claude default to opus, effort high, and drop --disable-slash-commands
+# model = "opus"
 `
 
 // WriteTemplate creates the starter config if none exists.

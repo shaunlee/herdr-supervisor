@@ -1189,6 +1189,40 @@ func TestExcludedLabelsAndRoleByLabel(t *testing.T) {
 	}
 }
 
+// ui/design labels go to a designer, which ships through a PR; ux-audit to the
+// auditor on the merged code. Both run opus with their skills on.
+func TestDesignRolesByLabel(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) {
+		c.Roles["default"] = config.RoleConf{Model: "sonnet", Args: []string{"--disable-slash-commands"}}
+	})
+	x.tr.issues["5"] = &tracker.Issue{Key: "5", State: "open", Labels: []string{"bug", "UI"}}
+	x.tr.issues["6"] = &tracker.Issue{Key: "6", State: "open", Labels: []string{"ux-audit"}}
+	x.reconcile()
+	des, aud := x.e.St.Items["issue-5"], x.e.St.Items["issue-6"]
+	if des == nil || des.Role != "designer" || des.Worker != "tm-des-1" {
+		t.Fatalf("designer not dispatched: %+v", des)
+	}
+	if aud == nil || aud.Role != "ux-audit" || aud.Worker != "tm-ux-1" {
+		t.Fatalf("ux-audit not dispatched: %+v", aud)
+	}
+	for _, n := range []string{"tm-des-1", "tm-ux-1"} {
+		args := strings.Join(x.h.startArgs[n], " ")
+		if !strings.Contains(args, "--model opus") || strings.Contains(args, "--disable-slash-commands") {
+			t.Errorf("%s launch args: %s", n, args)
+		}
+	}
+	if !strings.Contains(x.h.lastPrompt("tm-des-1"), "Tests: ") || strings.Contains(x.h.lastPrompt("tm-ux-1"), "Tests: ") {
+		t.Error("test scope belongs to the designer's assignment, not to the audit's")
+	}
+	if _, err := x.e.Report(context.Background(), "tm-des-1", EvDone, 0, "looks better now"); err == nil {
+		t.Fatal("a designer closed its issue without a PR")
+	}
+	x.report(t, "tm-ux-1", EvDone, 0, "summary table; no issues")
+	if x.tr.issues["6"].State == "open" {
+		t.Fatal("ux-audit done left its issue open")
+	}
+}
+
 func TestWriterFlow(t *testing.T) {
 	x := newHarness(t, nil)
 	x.tr.issues["4"] = &tracker.Issue{Key: "4", Title: "Rewrite README", State: "open", Labels: []string{"docs"}}

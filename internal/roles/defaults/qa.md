@@ -94,7 +94,12 @@ whole scope in one go: a step holds only what you need for it.
    - the test results;
    - what was not checked, and why;
    - the issues you filed.
-9. **Report** with `sup report done -F <file>`, where the file starts with:
+9. **Clean up.** Stop the servers, browsers and other processes you started,
+   and delete what you created outside `.supervisor/run/`: temp files, test data
+   in shared services. Leave the worktree with no uncommitted changes and no
+   untracked files: `git status --porcelain` prints nothing (test output such as
+   `test-results/` counts; ignored files such as `node_modules` may stay).
+10. **Report** with `sup report done -F <file>`, where the file starts with:
 
    ```
    Result: PASS            (or FAIL)

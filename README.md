@@ -1,6 +1,6 @@
 # sup：herdr agent 團隊的 supervisor
 
-每個 repo 配一個協調者 agent，由它跟你溝通。具體工作交給 coder、reviewer、writer、researcher、qa 等 worker，worker 都開在 herdr 的 pane 裡，每種角色一個 tab。`sup` 是中間那一層：它拉 tracker 上的 issue、按 CPU 和記憶體決定開幾個 agent、盯著每個 agent 的狀態，把需要判斷的事交給協調者，直到所有 issue 和 PR 都關掉。
+每個 repo 配一個協調者 agent，由它跟你溝通。具體工作交給 coder、reviewer、writer、researcher、qa、designer、ux-audit 等 worker，worker 都開在 herdr 的 pane 裡，每種角色一個 tab。`sup` 是中間那一層：它拉 tracker 上的 issue、按 CPU 和記憶體決定開幾個 agent、盯著每個 agent 的狀態，把需要判斷的事交給協調者，直到所有 issue 和 PR 都關掉。
 
 ```
 你 ⇄ 協調者 (claude, coordinator tab)
@@ -56,7 +56,7 @@ sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab
 
 ## 一個 issue 怎麼走完
 
-1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，其他給 coder。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
+1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
 2. **開 PR。** worker 開 PR 後執行 `sup report pr --pr N`。supervisor 向 tracker 核對這個 PR（見 [PR 的核對](#pr-的核對)），也檢查它跟 base 有沒有衝突（見[衝突](#衝突)），通過後開 reviewer。reviewer 拿到 PR head 的 detached checkout，任務裡寫明這一輪要審的 commit。
 3. **review。** reviewer 把每條 finding 貼成 inline comment，開頭標嚴重度 `[P0]`～`[P3]`，review 摘要第一行寫這一輪的統計，然後 `sup report findings`，附上同樣的統計和每條 finding 的 comment id。supervisor 逐條核對（見 [review 回報的核對](#review-回報的核對)），通過後把 findings 轉給 coder、通知協調者。什麼算 finding 以 issue 為準（見 [review 的範圍](#review-的範圍)）。
 4. **修正與重審。** coder 修完，在每條 comment 的討論串裡回覆，再 `sup report pushed`。重審由同一個 reviewer 做，只看上一輪審完之後的改動（見[重審](#重審)）。
@@ -67,7 +67,7 @@ findings 轉給 coder、重審通知這類交接訊息送不出去時（例如 a
 
 `sup/<項目>` 分支是 supervisor 替每個項目開的工作分支，有三個用途：每個 coder 在自己的分支上做事，彼此不會互踩；daemon 重啟後，靠這個分支名找回項目原本的 PR（還要核對是同一個 repo、自己帳號開的）；清理時只動 `sup/` 開頭的分支，你自己的分支不會被誤刪。
 
-coder 和 writer 走 PR 流程，不能用 `sup report done` 直接結掉 issue；只有 researcher 這類不開 PR 的角色，以及用 `-m` 指派、不需要改 repo 的任務可以。修既有 PR 的 coder 一定拿到那支 PR 的分支、而且包含 PR head commit；查不到 PR、或 PR 來自 fork（從這裡推不到 fork 的分支）時，項目會暫停並告訴協調者原因。
+coder、writer 和 designer 走 PR 流程，不能用 `sup report done` 直接結掉 issue；只有 researcher、ux-audit 這類不開 PR 的角色，以及用 `-m` 指派、不需要改 repo 的任務可以。修既有 PR 的 coder 一定拿到那支 PR 的分支、而且包含 PR head commit；查不到 PR、或 PR 來自 fork（從這裡推不到 fork 的分支）時，項目會暫停並告訴協調者原因。
 
 ## 測試範圍與覆蓋率
 
@@ -106,6 +106,28 @@ qa 不會一口氣做完整個範圍，而是先規劃、再分步驟進行：
 - **完整驗收**：repo 裡已經沒有任何開著的 issue（不在團隊處理範圍內的也算）、也沒有進行中的項目時自動開始，範圍是 repo 的全部 issue（包括已關閉的）。同樣在 qa 開的 issue 修完之後再驗一輪。全部 issue 完成時，先做 milestone 的驗收，再做完整驗收；完整驗收通過之後，才會發出「全部完成」的通知。
 
 手動開始：`sup spawn qa --milestone <title>`、`sup spawn qa --all`，可以加 `-m "…"` 附上額外說明。設定是 `[policy] qa_milestones`、`qa_full`（預設都開）和 `qa_max_rounds`。觸發條件、回報格式和多台機器時的做法見[驗收的規則](#驗收的規則)。
+
+## 設計與 UX 評分（designer、ux-audit）
+
+兩個角色都照 NN/g 的十項可用性原則（Nielsen's 10 heuristics），再加上無障礙（WCAG 2.2 AA）、響應式、空白／載入／錯誤狀態和視覺一致性來評分：
+
+- 每個問題標出違反哪一項，用 Nielsen 的嚴重度分級：0 不算問題、1 外觀、2 小、3 大、4 災難性。
+- 每個問題都附截圖當證據，存在 `.supervisor/run/<agent>-shots/`。web UI 用無頭瀏覽器（專案的 Playwright，沒有就用 `npx playwright`）在 390、768、1440 三種寬度拍；原生或手機 app 用模擬器拍。拍不到的畫面記為「沒驗到」，不從程式碼推測打分。這些截圖會一直留著，不會自動刪除。
+- 最後按每項原則彙總問題數和最高嚴重度，並寫下驗的 commit，兩次評分可以直接比較。
+
+兩個角色的分工：
+
+- **designer** 負責設計和改 UI，走 PR 流程，跟 coder 一樣經過 review。改之前和改之後各評一次分，PR 附上前後截圖和評分對照。它照專案的設計系統（`DESIGN.md`、design tokens、元件庫）改，沒有 issue 要求的風格改動不做。專案還沒有設計系統時，先把現有的整理成 `DESIGN.md`。需要改業務邏輯、API 或資料時，designer 不自己改，而是開 issue 給 coder。
+- **ux-audit** 在 base 分支的 detached checkout 上評分，什麼都不改。開一個加了 `ux-audit` label 的 issue，寫明要評哪些畫面或流程（或整個產品），就會派給它；也可以用 `sup spawn ux-audit -m "評分範圍"` 直接開。跟 qa 一樣先規劃、再分步驟做，報告寫在 `.supervisor/run/<agent>-ux-audit.md`。問題的開法：
+  - 嚴重度 2 以上的，每個問題開一個 `UX: ` issue；
+  - 嚴重度 1 的，同一個畫面合成一個 issue；
+  - UI 就能修的加 `design` label 交給 designer，要改邏輯的不加 label，交給 coder。
+
+**skill**：使用者或專案有裝 `ui-ux-pro-max`、`impeccable` 時，兩個角色會優先用它們，其次用其他設計類 skill；都沒有就照角色檔內建的檢查清單做，評分格式不變。
+
+**圖像模型**：需要產生設計稿或素材，但環境裡沒有能用的圖像模型時，agent 先做完不需要圖的部分，再用 `sup ask` 透過協調者向你要。金鑰不會寫進 repo、PR、issue 或報告。
+
+**模型**：這兩個角色跑 claude 時，預設用 opus，不用 `[roles.default]` 的模型；effort 照 `[roles.default]`，沒寫就是 `high`。它們也不帶 `[roles.default]` 裡的 `--disable-slash-commands`（其他參數照常繼承），所以拿得到 skill。在 `[roles.designer]` 或 `[roles.ux-audit]` 自己寫 `model`、`effort`、`args` 就照你寫的；換成別的 agent 時，這些預設都不套用。
 
 ## 什麼時候會找協調者，什麼時候找你
 
@@ -281,7 +303,7 @@ effort = "max"
 
 ### Coding agent、模型和 thinking level
 
-`[roles.<角色>]` 指定每個角色用哪個 coding agent、哪個模型、多高的 thinking level。`[roles.default]` 套用到所有 agent，包含協調者；`[roles.coordinator]` 和各角色名（`coder`、`reviewer`、`writer`、`researcher`，或你自己加的角色）覆蓋它。
+`[roles.<角色>]` 指定每個角色用哪個 coding agent、哪個模型、多高的 thinking level。`[roles.default]` 套用到所有 agent，包含協調者；`[roles.coordinator]` 和各角色名（`coder`、`reviewer`、`writer`、`researcher`、`qa`、`designer`、`ux-audit`，或你自己加的角色）覆蓋它。designer 和 ux-audit 有自己的預設，見[設計與 UX 評分](#設計與-ux-評分designerux-audit)。
 
 - `agent`：herdr 能啟動的 agent 種類，例如 `claude`、`codex`、`pi`、`agy`、`grok`、`gemini`、`opencode`、`amp`、`copilot` 等等（完整清單見 `herdr agent start --help`）。
 - `model`：傳給那個 CLI 的模型名稱，格式依 CLI 而定。pi 在多個 provider 都有同名模型時，要寫 `anthropic/claude-haiku-5-5` 這種形式。
@@ -301,7 +323,7 @@ effort = "max"
 args = ["--disable-slash-commands"]   # worker 不載入 skill 和指令，協調者不受影響
 ```
 
-在 suptest 用同樣 3 個 issue 實測（全部 sonnet，約 50 個使用者 skill）：每次呼叫的開場內容從約 40K 降到約 35K token，每個 worker 第一次呼叫要寫進快取的量從約 24K 降到約 13K。代價是 worker 用不到 skill；某個角色需要時，給它自己的 `args`（例如 `[roles.coder] args = []`）。
+在 suptest 用同樣 3 個 issue 實測（全部 sonnet，約 50 個使用者 skill）：每次呼叫的開場內容從約 40K 降到約 35K token，每個 worker 第一次呼叫要寫進快取的量從約 24K 降到約 13K。代價是 worker 用不到 skill；某個角色需要時，給它自己的 `args`（例如 `[roles.coder] args = []`）。designer 和 ux-audit 本來就會留著 skill。
 
 內建支援、已實測的 agent：
 

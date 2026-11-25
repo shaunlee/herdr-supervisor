@@ -226,3 +226,46 @@ args = []
 		t.Errorf("default fyi_batch %v", d)
 	}
 }
+
+// designer and ux-audit judge screens: on claude they default to opus (effort
+// high unless [roles.default] sets one) and keep their skills, unless the
+// role's own entry says otherwise.
+func TestScreenRolesPick(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`
+[roles.default]
+model = "sonnet"
+effort = "max"
+args = ["--disable-slash-commands", "--strict-mcp-config"]
+[roles.ux-audit]
+model = "sonnet"
+`), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-d")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		role, roleKind             string
+		agent, model, effort, args string
+	}{
+		{"designer", "", "claude", "opus", "max", "--strict-mcp-config"},
+		{"ux-audit", "", "claude", "sonnet", "max", "--strict-mcp-config"}, // own model wins
+		{"designer", "pi", "pi", "", "", ""},                               // another agent: no claude model
+		{"writer", "", "claude", "sonnet", "max", "--disable-slash-commands --strict-mcp-config"},
+	}
+	for _, x := range cases {
+		p := c.Resolve(x.role, x.roleKind)
+		if p.Agent != x.agent || p.Model != x.model || p.Effort != x.effort || strings.Join(p.Args, " ") != x.args {
+			t.Errorf("%s/%s: %+v want %s/%s/%s args %q", x.role, x.roleKind, p, x.agent, x.model, x.effort, x.args)
+		}
+	}
+	if got := c.Resolve("writer", "").Args; len(got) != 2 {
+		t.Fatalf("designer's pick changed [roles.default] args: %q", got)
+	}
+	if p := Default(root).Resolve("designer", ""); p.Model != "opus" || p.Effort != "high" {
+		t.Fatalf("designer without [roles.default]: %+v", p)
+	}
+}

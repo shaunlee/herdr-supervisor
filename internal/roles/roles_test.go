@@ -10,7 +10,7 @@ func TestBuiltinRolesRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"coordinator", "coder", "reviewer", "researcher", "writer"} {
+	for _, n := range []string{"coordinator", "coder", "reviewer", "researcher", "writer", "qa", "designer", "ux-audit"} {
 		r := rs[n]
 		if r == nil {
 			t.Fatalf("missing role %s", n)
@@ -31,7 +31,8 @@ func TestBuiltinRolesRender(t *testing.T) {
 			t.Fatalf("%s: unrendered template", n)
 		}
 	}
-	if rs["writer"].Worktree != WorktreeBranch || rs["reviewer"].Worktree != WorktreePR {
+	if rs["writer"].Worktree != WorktreeBranch || rs["reviewer"].Worktree != WorktreePR ||
+		rs["designer"].Worktree != WorktreeBranch || rs["ux-audit"].Worktree != WorktreeBase {
 		t.Fatal("worktree modes wrong")
 	}
 }
