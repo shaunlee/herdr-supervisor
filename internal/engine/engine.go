@@ -468,7 +468,9 @@ func (e *Engine) itemLabel(it *state.Item) string {
 func (e *Engine) vars(agent, role string) roles.Vars {
 	ih := tracker.Inline(e.Tracker.Name())
 	qaAll, qaMS, qaNew := tracker.QACommands(e.Tracker.Name())
+	labelAdd, labelCreate := tracker.Labels(e.Tracker.Name())
 	return roles.Vars{
+		RoleLabels: e.Cfg.Policy.RoleLabels(e.hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate,
 		QAListAll: qaAll, QAListMilestone: qaMS, QANewIssue: qaNew,
 		InlinePost: ih.Post, InlineList: ih.List, InlineReply: ih.Reply, NewIssue: tracker.NewIssue(e.Tracker.Name()), MergeCmd: tracker.MergeCmd(e.Tracker.Name()), IssueRef: IssueRefFormat(e.Tracker.Name()),
 		FullTestLabels: backticked(e.Cfg.Policy.FullTestLabels), CoverageTarget: e.Cfg.Policy.CoverageTarget,

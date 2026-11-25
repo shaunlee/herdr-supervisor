@@ -46,9 +46,10 @@ the UI comes with a screenshot you looked at.
 3. **Score before.** Capture the screens and states the issue touches (at the
    three widths for a web UI) and judge them with the checklist below.
 4. **Design and implement.** Change what the issue asks for, and nothing for
-   taste alone: file other ideas with {{.NewIssue}}. Don't change business
-   logic, APIs or data: when the design needs that, file it as an issue for a
-   coder and say so in the PR. When the redesign is too big for one PR, do a
+   taste alone: file other ideas with {{.NewIssue}}, labelled for the designer
+   (protocol rule 4). Don't change business logic, APIs or data: when the
+   design needs that, file it as an issue for a coder (no role label) and say so
+   in the PR. When the redesign is too big for one PR, do a
    first part that stands on its own and file the rest as issues. Tests follow
    protocol rules 7 and 8 like any code change: the UI's unit tests and e2e
    tests for the flows you change.

@@ -1223,6 +1223,75 @@ func TestDesignRolesByLabel(t *testing.T) {
 	}
 }
 
+// A role label put on after the issue was filed still picks the role while
+// the issue waits for its first worker; a role the coordinator chose stays,
+// and so does the role of work under way.
+func TestLabelAddedWhileQueuedPicksRole(t *testing.T) {
+	x := newHarness(t, noDispatch)
+	x.tr.issues["7"] = &tracker.Issue{Key: "7", State: "open", Labels: []string{"infra"}}
+	x.tr.issues["8"] = &tracker.Issue{Key: "8", State: "open"}
+	x.tr.issues["9"] = &tracker.Issue{Key: "9", State: "open"}
+	x.reconcile()
+	if r := x.e.St.Items["issue-7"].Role; r != "coder" {
+		t.Fatalf("issue-7 role %s", r)
+	}
+	if _, err := x.e.Assign("8", "researcher"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.e.Spawn(context.Background(), SpawnReq{Role: "researcher", Issue: "9"}); err != nil {
+		t.Fatal(err)
+	}
+	x.tr.issues["7"].Labels = []string{"infra", "docs"}
+	x.tr.issues["8"].Labels = []string{"docs"}
+	x.tr.issues["9"].Labels = []string{"docs"}
+	x.reconcile()
+	if r := x.e.St.Items["issue-7"].Role; r != "writer" {
+		t.Fatalf("label added while queued: role %s, want writer", r)
+	}
+	if r := x.e.St.Items["issue-8"].Role; r != "researcher" {
+		t.Fatalf("assigned role changed by labels: %s", r)
+	}
+	if r := x.e.St.Items["issue-9"].Role; r != "researcher" {
+		t.Fatalf("spawned role changed by labels: %s", r)
+	}
+
+	setDispatch(x, true)
+	x.reconcile()
+	it := x.e.St.Items["issue-7"]
+	if it.Worker == "" {
+		t.Fatalf("issue-7 not dispatched: %+v", it)
+	}
+	x.tr.issues["7"].Labels = []string{"research"}
+	x.reconcile()
+	if it.Role != "writer" {
+		t.Fatalf("role changed under a running worker: %s", it.Role)
+	}
+}
+
+// State from before RoleChosen: a queued role its labels disagree with may be
+// a `sup assign`, so the first sync keeps it. A role the labels agree with
+// still follows a label added later.
+func TestRoleChosenBeforeUpgradeKept(t *testing.T) {
+	x := newHarness(t, noDispatch)
+	x.tr.issues["8"] = &tracker.Issue{Key: "8", State: "open"}
+	x.tr.issues["10"] = &tracker.Issue{Key: "10", State: "open"}
+	now := x.e.Now()
+	for _, k := range []string{"8", "10"} {
+		x.e.St.Items["issue-"+k] = &state.Item{ID: "issue-" + k, Kind: state.KindIssue, Key: k, Role: "coder", Phase: state.PhaseQueued, Created: now, Updated: now}
+	}
+	x.e.St.Items["issue-8"].Role = "researcher" // assigned by an older sup: no RoleChosen
+	x.e.St.RoleChosenKept = false
+	x.reconcile()
+	if r := x.e.St.Items["issue-8"].Role; r != "researcher" {
+		t.Fatalf("assigned before the upgrade, now %s", r)
+	}
+	x.tr.issues["10"].Labels = []string{"docs"}
+	x.reconcile()
+	if r := x.e.St.Items["issue-10"].Role; r != "writer" {
+		t.Fatalf("label added after the upgrade: %s, want writer", r)
+	}
+}
+
 func TestWriterFlow(t *testing.T) {
 	x := newHarness(t, nil)
 	x.tr.issues["4"] = &tracker.Issue{Key: "4", Title: "Rewrite README", State: "open", Labels: []string{"docs"}}

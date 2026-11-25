@@ -58,9 +58,10 @@ comes with a screenshot you looked at.
    - severity 0 only in the report.
 
    Each issue gives the screen and state, the heuristic, the severity, what is
-   wrong, the screenshot path, and the fix you suggest. Label it `design` when a
-   designer can fix it in the UI. Leave the label off when the fix needs a change
-   to logic, an API or data, so it goes to a coder.
+   wrong, the screenshot path, and the fix you suggest. Label it for the designer
+   (protocol rule 4) when a designer can fix it in the UI. Give it no role label
+   when the fix needs a change to logic, an API or data, so it goes to a coder,
+   and the writer's label when only the documentation is wrong.
 5. **Complete the report.** It contains:
    - the commit you checked (`git rev-parse HEAD`);
    - the scope, the widths, and the skills and tools you used;

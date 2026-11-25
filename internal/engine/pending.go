@@ -457,6 +457,7 @@ func (e *Engine) updateFromIssue(ctx context.Context, it *state.Item, is tracker
 		it.URL = is.URL
 	}
 	it.Milestone = is.Milestone
+	e.repickRole(it, is.Labels)
 	label := ""
 	if l := e.fullTestLabel(is.Labels); l != "" {
 		label = "label `" + l + "`"

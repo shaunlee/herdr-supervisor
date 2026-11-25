@@ -269,3 +269,22 @@ model = "sonnet"
 		t.Fatalf("designer without [roles.default]: %+v", p)
 	}
 }
+
+// The label rule agents get names the canonical label of each role first and
+// leaves out roles the repo does not have.
+func TestRoleLabels(t *testing.T) {
+	p := Default(t.TempDir()).Policy
+	all := func(string) bool { return true }
+	want := "`design` → designer (also `ui`, `ux`); `research` → researcher (also `investigation`); `ux-audit` → ux-audit; " +
+		"`docs` → writer (also `blog`, `content`, `documentation`, `writing`); anything else → coder"
+	if got := p.RoleLabels(all); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	onlyWriter := func(r string) bool { return r == "writer" }
+	if got := p.RoleLabels(onlyWriter); !strings.HasPrefix(got, "`docs` → writer") || strings.Contains(got, "designer") {
+		t.Fatalf("roles the repo lacks are listed: %s", got)
+	}
+	if got := p.RoleLabels(func(string) bool { return false }); got != "" {
+		t.Fatalf("no role picked by label: %q", got)
+	}
+}

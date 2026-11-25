@@ -67,6 +67,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		}
 		e.lastIssues, e.lastPRs = in, prs
 		e.syncIssues(ctx, issues, now)
+		e.St.RoleChosenKept = true
 		e.syncPRs(ctx, prs, now)
 		e.retryCloses(ctx)
 		e.settleClaims(ctx)
@@ -202,6 +203,28 @@ func (e *Engine) excluded(labels []string) bool {
 		}
 	}
 	return false
+}
+
+func (e *Engine) hasRole(r string) bool { return e.Roles[r] != nil }
+
+// repickRole follows the labels of an issue that is still waiting for its
+// first worker: a label put on after the issue was filed still picks the
+// role. A role the coordinator chose (sup assign, sup spawn; a Priority item
+// was spawned before RoleChosen existed) stays.
+func (e *Engine) repickRole(it *state.Item, labels []string) {
+	if it.Kind != state.KindIssue || it.RoleChosen || it.Priority || it.Phase != state.PhaseQueued || it.Worker != "" || it.PR > 0 || len(it.WorkerSessions) > 0 {
+		return
+	}
+	r := e.roleFor(labels)
+	if !e.St.RoleChosenKept && r != it.Role {
+		it.RoleChosen = true // state from before RoleChosen: the role may be a `sup assign`
+		e.logf("%s: keeps its %s (chosen before this version; labels say %s)", it.ID, it.Role, r)
+		return
+	}
+	if r != it.Role {
+		e.logf("%s: labels now pick a %s (was %s)", it.ID, r, it.Role)
+		it.Role = r
+	}
 }
 
 func (e *Engine) roleFor(labels []string) string {

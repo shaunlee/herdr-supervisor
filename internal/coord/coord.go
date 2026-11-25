@@ -47,7 +47,10 @@ func Guide(root, sup string) (string, error) {
 		tr = tracker.None{}
 	}
 	qaAll, qaMS, qaNew := tracker.QACommands(tr.Name())
-	return rs["coordinator"].Render(roles.Vars{Team: cfg.Team, Agent: "coordinator", Role: "coordinator", Repo: root, Sup: sup,
+	labelAdd, labelCreate := tracker.Labels(tr.Name())
+	hasRole := func(r string) bool { return rs[r] != nil }
+	return rs["coordinator"].Render(roles.Vars{
+		RoleLabels: cfg.Policy.RoleLabels(hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate, Team: cfg.Team, Agent: "coordinator", Role: "coordinator", Repo: root, Sup: sup,
 		Tracker: tr.Name(), IssueCmd: tr.IssueCmd(), PRCmd: tr.PRCmd(), BaseBranch: "main", BaseRef: "origin/main", MaxRounds: cfg.Limits.MaxReviewRounds,
 		NewIssue: tracker.NewIssue(tr.Name()), MergeCmd: tracker.MergeCmd(tr.Name()), IssueRef: tracker.IssueRef(tr.Name()),
 		QAListAll: qaAll, QAListMilestone: qaMS, QANewIssue: qaNew,
@@ -76,6 +79,10 @@ func Allowed(kind, supBase, issueCmd, prCmd string) []string {
 		if c != "" && !strings.Contains(c, "(") { // skip placeholders like "(no tracker)"
 			allow = append(allow, "Bash("+c+":*)")
 		}
+	}
+	// it labels the issues it files by role and creates a missing role label
+	if cli, ok := strings.CutSuffix(issueCmd, " issue"); ok && !strings.Contains(cli, "(") {
+		allow = append(allow, "Bash("+cli+" label list:*)", "Bash("+cli+" label create:*)")
 	}
 	return allow
 }

@@ -520,6 +520,45 @@ type Pick struct {
 	ModelInherited, EffortInherited bool
 }
 
+// canonicalLabel is the label named first for a built-in role: the one agents
+// put on the issues they file for it.
+var canonicalLabel = map[string]string{"writer": "docs", "researcher": "research", "designer": "design", "ux-audit": "ux-audit"}
+
+// RoleLabels says which label sends an issue to which role, for the agents
+// that file issues: "`docs` → writer (also `writing`), …; anything else →
+// coder". hasRole leaves out roles this repo does not have. "" when no label
+// picks a role.
+func (p Policy) RoleLabels(hasRole func(string) bool) string {
+	byRole := map[string][]string{}
+	for l, r := range p.RoleByLabel {
+		if hasRole(r) && r != p.DefaultRole {
+			byRole[r] = append(byRole[r], l)
+		}
+	}
+	if len(byRole) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, r := range slices.Sorted(maps.Keys(byRole)) {
+		ls := byRole[r]
+		slices.SortFunc(ls, func(a, b string) int {
+			switch canon := canonicalLabel[r]; {
+			case a == canon:
+				return -1
+			case b == canon:
+				return 1
+			}
+			return strings.Compare(a, b)
+		})
+		part := fmt.Sprintf("`%s` → %s", ls[0], r)
+		if len(ls) > 1 {
+			part += " (also `" + strings.Join(ls[1:], "`, `") + "`)"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "; ") + "; anything else → " + p.DefaultRole
+}
+
 // screenRole is the built-in pick for a role that judges what it sees on
 // screen: a model that reads images well, and its (design) skills even where
 // [roles.default] turns skills off. It applies only on Agent, the agent the

@@ -17,5 +17,6 @@ experiment there freely. Don't commit or push from it.
    Lead with the conclusion, then the evidence, the options with trade-offs, and
    your recommendation.
 4. If the research came from an issue, post a concise summary as an issue comment.
-   If the answer implies concrete work, create follow-up issues for it.
+   If the answer implies concrete work, create follow-up issues for it, each
+   labelled for the role that should do it (protocol rule 4).
 5. Run `sup report done -m "<3-5 line summary + report path>"`.

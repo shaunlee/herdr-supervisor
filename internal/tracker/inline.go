@@ -64,6 +64,25 @@ func NewIssue(trackerName string) string {
 	return "create an issue with your tracker's CLI or API"
 }
 
+// Labels says how an agent puts a label on an issue it files (or on an
+// existing one), and how it creates a label the repository does not have yet
+// ("" where labels need no setup).
+func Labels(trackerName string) (add, create string) {
+	switch IssueHost(trackerName) {
+	case "gitea":
+		return "`--label <name>` on `gt issue create`, or `gt issue edit <N> --add-label <name>`", "`gt label create <name>`"
+	case "github":
+		return "`--label <name>` on `gh issue create`, or `gh issue edit <N> --add-label <name>`", "`gh label create <name>`"
+	case "gitlab":
+		return "`--label <name>` on `glab issue create`, or `glab issue update <N> --label <name>` (untested)", "`glab label create --name <name>` (untested)"
+	case "jira":
+		return "set the label on the issue with the Jira CLI or REST API (untested)", ""
+	case "none":
+		return "", ""
+	}
+	return "set the label with your tracker's CLI or API", "create the label with your tracker's CLI or API"
+}
+
 // CodeHost is the tracker that hosts PRs: "github" for "jira+github".
 func CodeHost(name string) string {
 	if i := strings.LastIndex(name, "+"); i >= 0 {

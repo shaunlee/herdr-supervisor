@@ -710,7 +710,7 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 		if issueKnown { // a failed lookup keeps what is known
 			it.Title, it.URL = issueTitle, issueURL
 		}
-		it.Role, it.Task, it.KeepAgent = r.Role, r.Task, r.Keep
+		it.Role, it.RoleChosen, it.Task, it.KeepAgent = r.Role, true, r.Task, r.Keep
 		it.Phase, it.Held, it.HeldWhy, it.Updated = state.PhaseQueued, false, "", now
 		it.Priority = true
 		return fmt.Sprintf("%s queued for a %s (starts when capacity allows)", id, r.Role), nil
@@ -791,7 +791,7 @@ func (e *Engine) Assign(key, role string) (string, error) {
 	if it.Phase != state.PhaseQueued {
 		return "", fmt.Errorf("%s is already %s; release its worker first", it.ID, it.Phase)
 	}
-	it.Role = role
+	it.Role, it.RoleChosen = role, true
 	e.Kick()
 	return fmt.Sprintf("%s will be handled by a %s", it.ID, role), nil
 }

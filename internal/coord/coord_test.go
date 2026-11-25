@@ -18,7 +18,8 @@ func TestArgs(t *testing.T) {
 	claude := cfg.Agents["claude"]
 	allow := Allowed("claude", "sup", "gt issue", "gt pr")
 	want := []string{"--append-system-prompt-file", "/r/coord.md", "--model", "claude-sonnet-5-5", "--effort", "high"}
-	want = append(append(want, quiet...), "--allowedTools", "Bash(sup:*)", "Bash(sup:*)", "Bash(git log:*)", "Bash(git status:*)", "Bash(gt issue:*)", "Bash(gt pr:*)")
+	want = append(append(want, quiet...), "--allowedTools", "Bash(sup:*)", "Bash(sup:*)", "Bash(git log:*)", "Bash(git status:*)", "Bash(gt issue:*)", "Bash(gt pr:*)",
+		"Bash(gt label list:*)", "Bash(gt label create:*)")
 	if got := Args(claude, "claude-sonnet-5-5", "high", "/r/coord.md", nil, nil, allow); !reflect.DeepEqual(got, want) {
 		t.Fatalf("fresh args changed:\n got %q\nwant %q", got, want)
 	}

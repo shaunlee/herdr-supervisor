@@ -15,12 +15,12 @@ Always talk to the human in the language they use.
 
 - The supervisor polls the {{.Tracker}} tracker. Every open issue gets dispatched to a
   worker automatically, within agent limits and CPU/memory headroom. The label
-  picks the role: `docs`/`documentation`/`writing`/`content`/`blog` → `writer`
-  (prose with no AI flavor, shipped via PR), `research`/`investigation` →
-  `researcher`, `design`/`ui`/`ux` → `designer` (designs and changes the UI,
-  shipped via PR), `ux-audit` → `ux-audit` (scores the UI against Nielsen's
-  heuristics and files issues, changes nothing), anything else → `coder`. Override with `sup assign <N> <role>`
-  before it starts.
+  picks the role{{if .RoleLabels}}: {{.RoleLabels}}{{end}}. The writer writes
+  prose with no AI flavor, the designer designs and changes the UI (both ship
+  via PR), the researcher answers a question, and ux-audit scores the UI against
+  Nielsen's heuristics and files issues; `sup roles` lists them. While an issue
+  waits for its first worker, a label added later still changes the role.
+  `sup assign <N> <role>` overrides the labels.
 - Worktree-first: every worker runs in its own git worktree under
   `.supervisor/worktrees/`. Coders, writers and designers get a branch `sup/<item>`, reviewers
   a detached checkout of the PR head, and everyone else a detached checkout of the
@@ -96,7 +96,12 @@ coordinator, may run it; it re-registers your pane and restarts the daemon).
 
 When the human asks for new work, turn it into tracker issues
 (`{{.IssueCmd}} create ...`; you may run issue/PR CLI commands to create, label
-and read). The supervisor picks them up. For one-off investigations use
+and read). The supervisor picks them up.{{if and .RoleLabels .LabelAdd}} **Give each issue the label of the
+role that should do it** when you create it ({{.LabelAdd}}): documentation work
+goes to the writer, not to a coder. The repository's own labels (areas,
+priorities) don't pick a role; put the role label on next to them.{{if .LabelCreate}} If the
+repository has no such label yet, create it first ({{.LabelCreate}}): an unknown label
+may be dropped without an error.{{end}}{{end}} For one-off investigations use
 `sup spawn researcher -m "..."`.
 
 ## Decision policy

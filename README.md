@@ -56,7 +56,7 @@ sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab
 
 ## 一個 issue 怎麼走完
 
-1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
+1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder（對應可在 `[policy.role_by_label]` 改）。repo 自己的分類 label（例如 `infra`、`app`）不影響角色，所以協調者和 worker 開給 coder 以外角色的 issue 時，會在這些 label 之外再加上角色 label；repo 還沒有這個 label 就先建，因為 tracker 可能直接丟掉不認得的 label、不報錯。issue 還在等第一個 worker 時改了 label，角色會跟著改；用 `sup assign` 或 `sup spawn` 指定過角色的不受 label 影響。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
 2. **開 PR。** worker 開 PR 後執行 `sup report pr --pr N`。supervisor 向 tracker 核對這個 PR（見 [PR 的核對](#pr-的核對)），也檢查它跟 base 有沒有衝突（見[衝突](#衝突)），通過後開 reviewer。reviewer 拿到 PR head 的 detached checkout，任務裡寫明這一輪要審的 commit。
 3. **review。** reviewer 把每條 finding 貼成 inline comment，開頭標嚴重度 `[P0]`～`[P3]`，review 摘要第一行寫這一輪的統計，然後 `sup report findings`，附上同樣的統計和每條 finding 的 comment id。supervisor 逐條核對（見 [review 回報的核對](#review-回報的核對)），通過後把 findings 轉給 coder、通知協調者。什麼算 finding 以 issue 為準（見 [review 的範圍](#review-的範圍)）。
 4. **修正與重審。** coder 修完，在每條 comment 的討論串裡回覆，再 `sup report pushed`。重審由同一個 reviewer 做，只看上一輪審完之後的改動（見[重審](#重審)）。

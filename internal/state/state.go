@@ -105,8 +105,11 @@ type Item struct {
 	Closed    time.Time `json:"closed,omitempty"`
 	KeepAgent bool      `json:"keep_agent,omitempty"`
 	Priority  bool      `json:"priority,omitempty"` // coordinator-requested: dispatch first
-	Findings  string    `json:"findings,omitempty"`
-	Stuck     time.Time `json:"stuck,omitempty"` // since when nothing is moving
+	// RoleChosen: the coordinator picked the role (sup assign/spawn), so the
+	// issue's labels no longer do.
+	RoleChosen bool      `json:"role_chosen,omitempty"`
+	Findings   string    `json:"findings,omitempty"`
+	Stuck      time.Time `json:"stuck,omitempty"` // since when nothing is moving
 
 	// Claims
 	WorkerSessions  []string      `json:"worker_sessions,omitempty"` // every implementer session (reviewers must differ)
@@ -312,6 +315,10 @@ type State struct {
 	SeenPRs       map[string]bool      `json:"seen_prs,omitempty"` // external PR notices sent
 	Notices       map[string]time.Time `json:"notices,omitempty"`  // dedupe keys -> last sent
 	AllDoneNotice bool                 `json:"all_done_notice,omitempty"`
+	// RoleChosenKept: items record RoleChosen. State written before that
+	// field lacks it, so the first issue sync after loading such state keeps
+	// every queued role its labels would change (a `sup assign` it cannot tell).
+	RoleChosenKept bool `json:"role_chosen_kept,omitempty"`
 	// Leftovers are panes and worktrees whose cleanup failed; reconcile retries.
 	Leftovers []Leftover `json:"leftovers,omitempty"`
 	// Orphans are our worktrees no agent or active item uses: first seen, or

@@ -86,8 +86,10 @@ whole scope in one go: a step holds only what you need for it.
    - what happens instead, with exact steps to reproduce on `{{.BaseRef}}`;
    - the evidence.
 
-   Before filing, search for an open issue that already covers it; don't file it
-   twice.
+   Label each issue for the role that fixes it (protocol rule 4): a problem only
+   in the documentation goes to the writer, one a designer fixes in the UI to the
+   designer. Before filing, search for an open issue that already covers it;
+   don't file it twice.
 8. **Complete the report.** Besides the results of every step, it contains:
    - the commit you checked (`git rev-parse HEAD`);
    - a table with one line per issue: requirement, verdict, evidence;
