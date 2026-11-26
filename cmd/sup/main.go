@@ -441,6 +441,15 @@ func cmdStatus(a args) {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", it.ID, it.Phase, it.Role, it.Worker, it.Reviewer, it.Rounds, it.Held, trunc(it.Label, 60))
 	}
 	w.Flush()
+	if len(s.Unworked) > 0 {
+		fmt.Println()
+		w = tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(w, "OPEN ISSUE\tNOT WORKED ON\tSINCE\tWHY")
+		for _, o := range s.Unworked {
+			fmt.Fprintf(w, "#%s\t%s\t%s\t%s: %s\n", o.Key, o.Class, o.Since.Local().Format("Jan 2 15:04"), trunc(o.Title, 40), trunc(o.Why+o.Detail, 80))
+		}
+		w.Flush()
+	}
 	fmt.Printf("\ndone items: %d\n", s.Counts[state.PhaseDone])
 	if n := len(s.Open); n > 0 {
 		fmt.Printf("open messages: %d (sup inbox)\n", n)

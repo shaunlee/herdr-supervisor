@@ -174,24 +174,34 @@ type Engine struct {
 	coordStable time.Time // since when the coordinator screen is unchanged
 	// why messages that should wake the coordinator are not going out ("" =
 	// nothing held), since when, and the reason last logged
-	holdWhy     string
-	holdSince   time.Time
-	holdLogged  string
-	spawning    int
-	kick        chan struct{}
-	lastIssues  []tracker.Issue
-	lastPRs     []tracker.PR
-	trackerOK   bool
-	lastCap     capacity.Decision
-	lastSample  capacity.Sample
-	screenCheck map[string]time.Time
-	notifyErr   string
-	gateReason  string // last machine-wide admission refusal
-	saveErr     error  // latest state save failure
-	saveWarned  bool
-	login       string // issue tracker account (claims, assignees)
-	codeLogin   string // code host account (PR authors); differs for Jira + a code host
-	draining    bool   // upgrade in progress: no new spawns
+	holdWhy    string
+	holdSince  time.Time
+	holdLogged string
+	spawning   int
+	kick       chan struct{}
+	lastIssues []tracker.Issue
+	lastOpen   []OpenIssue // every open issue and its class (classifyOpen)
+	// depsOff: dependencies could not be read at all (the CLI, the server or
+	// the token); until depsRetry later only the ones read before are
+	// waited for. depFailed: the issues whose read failed since the last
+	// one that worked, and since when.
+	depsOff       time.Time
+	depFailed     map[string]bool
+	depFailedFrom time.Time
+	depReadable   int             // queued issues whose dependencies are to be read (checkDeps)
+	depBadControl map[string]bool // issues a control read failed on: not asked again until they read
+	lastPRs       []tracker.PR
+	trackerOK     bool
+	lastCap       capacity.Decision
+	lastSample    capacity.Sample
+	screenCheck   map[string]time.Time
+	notifyErr     string
+	gateReason    string // last machine-wide admission refusal
+	saveErr       error  // latest state save failure
+	saveWarned    bool
+	login         string // issue tracker account (claims, assignees)
+	codeLogin     string // code host account (PR authors); differs for Jira + a code host
+	draining      bool   // upgrade in progress: no new spawns
 }
 
 // notify sends a herdr notification to the human; failures are logged and
@@ -471,6 +481,7 @@ func (e *Engine) vars(agent, role string) roles.Vars {
 	labelAdd, labelCreate := tracker.Labels(e.Tracker.Name())
 	return roles.Vars{
 		RoleLabels: e.Cfg.Policy.RoleLabels(e.hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate,
+		DepAdd: tracker.Deps(e.Tracker.Name()), ParkLabel: e.Cfg.Tracker.ParkLabel(),
 		QAListAll: qaAll, QAListMilestone: qaMS, QANewIssue: qaNew,
 		InlinePost: ih.Post, InlineList: ih.List, InlineReply: ih.Reply, NewIssue: tracker.NewIssue(e.Tracker.Name()), MergeCmd: tracker.MergeCmd(e.Tracker.Name()), IssueRef: IssueRefFormat(e.Tracker.Name()),
 		FullTestLabels: backticked(e.Cfg.Policy.FullTestLabels), CoverageTarget: e.Cfg.Policy.CoverageTarget,
@@ -543,6 +554,8 @@ type Status struct {
 	DeliveryHoldSince *time.Time `json:"delivery_hold_since,omitempty"`
 	// OfflineSince is set while the team is offline (`sup offline`)
 	OfflineSince *time.Time `json:"offline_since,omitempty"`
+	// Unworked: open issues nobody works on, and why
+	Unworked []OpenIssue `json:"unworked,omitempty"`
 }
 
 func (e *Engine) Status() Status {
@@ -592,6 +605,11 @@ func (e *Engine) Status() Status {
 	}
 	s.Open = e.St.OpenMessagesCopy()
 	sort.Slice(s.Open, func(i, j int) bool { return s.Open[i].ID < s.Open[j].ID })
+	for _, o := range e.lastOpen {
+		if o.Class != openWorking && o.Class != openQueued {
+			s.Unworked = append(s.Unworked, o)
+		}
+	}
 	return s
 }
 

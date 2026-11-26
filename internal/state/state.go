@@ -187,6 +187,19 @@ type Item struct {
 	QATarget string `json:"qa_target,omitempty"`
 	QARound  int    `json:"qa_round,omitempty"`
 	QASHA    string `json:"qa_sha,omitempty"`
+	// Dependencies of a queued issue, read before it is dispatched: BlockedBy
+	// holds the ones still open at DepsAt ("#12", "owner/repo#3"). DepFails
+	// counts failed reads in a row, DepErr is the last error.
+	BlockedBy []string  `json:"blocked_by,omitempty"`
+	DepsAt    time.Time `json:"deps_at,omitempty"`
+	DepFails  int       `json:"dep_fails,omitempty"`
+	DepErr    string    `json:"dep_err,omitempty"`
+}
+
+// Seen is since when an open issue has been in one state nobody works on.
+type Seen struct {
+	Class string    `json:"class"`
+	Since time.Time `json:"since"`
 }
 
 // ForeignClaim describes another sup instance's active claim on an item.
@@ -312,9 +325,17 @@ type State struct {
 	Offline       bool                 `json:"offline,omitempty"`
 	OfflineSince  time.Time            `json:"offline_since,omitempty"`
 	LastDelivery  time.Time            `json:"last_delivery"`
-	SeenPRs       map[string]bool      `json:"seen_prs,omitempty"` // external PR notices sent
-	Notices       map[string]time.Time `json:"notices,omitempty"`  // dedupe keys -> last sent
-	AllDoneNotice bool                 `json:"all_done_notice,omitempty"`
+	SeenPRs       map[string]bool      `json:"seen_prs,omitempty"`        // external PR notices sent
+	Notices       map[string]time.Time `json:"notices,omitempty"`         // dedupe keys -> last sent
+	AllDoneNotice bool                 `json:"all_done_notice,omitempty"` // before IdleSig: the idle notice was sent
+	// IdleSig is what the last "no work left" notice said (sent again when
+	// that changes). Unhandled: open issues nobody works on, by key, and
+	// since when; UnhandledMsg is the open question that lists the ones
+	// that need a decision, UnhandledSig what it lists.
+	IdleSig      string          `json:"idle_sig,omitempty"`
+	Unhandled    map[string]Seen `json:"unhandled,omitempty"`
+	UnhandledMsg int             `json:"unhandled_msg,omitempty"`
+	UnhandledSig string          `json:"unhandled_sig,omitempty"`
 	// RoleChosenKept: items record RoleChosen. State written before that
 	// field lacks it, so the first issue sync after loading such state keeps
 	// every queued role its labels would change (a `sup assign` it cannot tell).
@@ -345,7 +366,7 @@ func New(team, path string) *State {
 	return &State{
 		Team: team, Agents: map[string]*Agent{}, Items: map[string]*Item{},
 		Tabs: map[string]string{}, NextAgent: map[string]int{}, SeenPRs: map[string]bool{},
-		Notices: map[string]time.Time{}, NextMsg: 1, NextTask: 1, path: path, Instance: NewID(),
+		Notices: map[string]time.Time{}, Unhandled: map[string]Seen{}, NextMsg: 1, NextTask: 1, path: path, Instance: NewID(),
 	}
 }
 
@@ -376,6 +397,9 @@ func Load(team, path string) (*State, error) {
 	}
 	if s.SeenPRs == nil {
 		s.SeenPRs = map[string]bool{}
+	}
+	if s.Unhandled == nil {
+		s.Unhandled = map[string]Seen{}
 	}
 	if s.Notices == nil {
 		s.Notices = map[string]time.Time{}

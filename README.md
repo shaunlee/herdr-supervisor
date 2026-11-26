@@ -56,7 +56,7 @@ sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab
 
 ## 一個 issue 怎麼走完
 
-1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder（對應可在 `[policy.role_by_label]` 改）。repo 自己的分類 label（例如 `infra`、`app`）不影響角色，所以協調者和 worker 開給 coder 以外角色的 issue 時，會在這些 label 之外再加上角色 label；repo 還沒有這個 label 就先建，因為 tracker 可能直接丟掉不認得的 label、不報錯。issue 還在等第一個 worker 時改了 label，角色會跟著改；用 `sup assign` 或 `sup spawn` 指定過角色的不受 label 影響。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
+1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder（對應可在 `[policy.role_by_label]` 改）。repo 自己的分類 label（例如 `infra`、`app`）不影響角色，所以協調者和 worker 開給 coder 以外角色的 issue 時，會在這些 label 之外再加上角色 label；repo 還沒有這個 label 就先建，因為 tracker 可能直接丟掉不認得的 label、不報錯。issue 還在等第一個 worker 時改了 label，角色會跟著改；用 `sup assign` 或 `sup spawn` 指定過角色的不受 label 影響。issue 標了「blocked by」別的 issue 時（Gitea、GitHub 的依賴），等那些 issue 都關了才派（見[開著的 issue 都要有著落](#開著的-issue-都要有著落)）。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
 2. **開 PR。** worker 開 PR 後執行 `sup report pr --pr N`。supervisor 向 tracker 核對這個 PR（見 [PR 的核對](#pr-的核對)），也檢查它跟 base 有沒有衝突（見[衝突](#衝突)），通過後開 reviewer。reviewer 拿到 PR head 的 detached checkout，任務裡寫明這一輪要審的 commit。
 3. **review。** reviewer 把每條 finding 貼成 inline comment，開頭標嚴重度 `[P0]`～`[P3]`，review 摘要第一行寫這一輪的統計，然後 `sup report findings`，附上同樣的統計和每條 finding 的 comment id。supervisor 逐條核對（見 [review 回報的核對](#review-回報的核對)），通過後把 findings 轉給 coder、通知協調者。什麼算 finding 以 issue 為準（見 [review 的範圍](#review-的範圍)）。
 4. **修正與重審。** coder 修完，在每條 comment 的討論串裡回覆，再 `sup report pushed`。重審由同一個 reviewer 做，只看上一輪審完之後的改動（見[重審](#重審)）。
@@ -68,6 +68,29 @@ findings 轉給 coder、重審通知這類交接訊息送不出去時（例如 a
 `sup/<項目>` 分支是 supervisor 替每個項目開的工作分支，有三個用途：每個 coder 在自己的分支上做事，彼此不會互踩；daemon 重啟後，靠這個分支名找回項目原本的 PR（還要核對是同一個 repo、自己帳號開的）；清理時只動 `sup/` 開頭的分支，你自己的分支不會被誤刪。
 
 coder、writer 和 designer 走 PR 流程，不能用 `sup report done` 直接結掉 issue；只有 researcher、ux-audit 這類不開 PR 的角色，以及用 `-m` 指派、不需要改 repo 的任務可以。修既有 PR 的 coder 一定拿到那支 PR 的分支、而且包含 PR head commit；查不到 PR、或 PR 來自 fork（從這裡推不到 fork 的分支）時，項目會暫停並告訴協調者原因。
+
+### 開著的 issue 都要有著落
+
+每個開著的 issue，要嘛有人在做，要嘛關掉，要嘛明確標成先不做。supervisor 每次同步都會替每個開著的 issue 判斷它在哪一種狀態，`sup status` 會列出沒人在做的那些和原因：
+
+| 狀態 | 是什麼 | supervisor 怎麼做 |
+|---|---|---|
+| 排隊 | 等名額 | 有名額就派 |
+| 等依賴 | 標了「blocked by」，被依賴的還開著 | 被依賴的都關了就派 |
+| 停放 | 有 `backlog`、`wontfix`、`sup:skip` 這類 label | 不派、不提醒，只在「沒有工作了」的通知裡列出 |
+| 等待 | 有 `blocked`、`question` label，或等的是別的 repo 的 issue | 不派；超過 `timing.wait_label`（預設 7 天）就交給協調者 |
+| 不是我們的 | `tracker.authors` 以外的人開的、assign 給別人、或被別的 sup 認領 | 不派、不提醒 |
+| 待決定 | 被 `include_labels` 擋掉、hold 超過 `timing.stale_claim`（預設 6 小時）、依賴讀不到、等的 issue 沒人會做、依賴繞成一圈 | 交給協調者 |
+
+待決定的 issue 合成一則 QUESTION 送給協調者，逐一寫明原因和怎麼讓它動起來；清單有變才重送。協調者對每一個做決定：讓它開始（例如補上 `include_labels` 要的 label）、附上原因關掉，或標上 `backlog` 留到以後。剛開出來的 issue 先等 10 分鐘，讓開的人有時間補 label。
+
+依賴只在要派工時才讀：supervisor 照派工順序往下讀，讀到夠填滿空出的名額就停，所以每輪讀的次數跟派工數差不多，不是跟 issue 總數。已知在等的 issue，被依賴的 issue 從開著的清單消失時才重讀（另外每小時重讀一次；等別的 repo 的每 15 分鐘）。讀依賴失敗的不派，連續失敗 3 次就交給協調者。整個 repo 都讀不到依賴時（CLI 太舊、server 不支援、repo 關掉了 issue 依賴、token 權限不夠），不會因此停止派工。一個 issue 讀取失敗時，supervisor 會再讀一個之前讀得到的 issue 當對照：對照讀得到，就是這個 issue 自己的問題，照上面的方式擋住；對照也讀不到，而且持續超過 2 分鐘（短暫斷線不算），就當成 tracker 的問題。從來沒有讀成功過、沒有對照時，改看連續 3 個不同的 issue 都失敗（要讀的不到 3 個時，就是每一個都失敗）。判定是 tracker 的問題之後，一小時內照常派工、不等讀不到的依賴，並通知協調者一次（附上錯誤），每小時再試一次。先前已讀到在等的 issue 仍然繼續等，直到它等的 issue 從開著的清單消失。CLI 明確回報不認得依賴欄位時，立刻這樣處理。協調者用 `sup spawn <角色> --issue N` 指定的 issue 不等依賴。
+
+開 issue 的 agent 和協調者會被告知：要等別的 issue 的，就標「blocked by」（`gt issue create --blocked-by N`、`gh issue create --blocked-by N`），不要靠不加 label 擋著。GitLab、Jira 還不讀依賴。
+
+只有所有開著的 issue 都是停放、等待或不是我們的，而且沒有進行中的項目和開著的 PR 時，supervisor 才通知協調者「沒有工作了」，並列出還開著的 issue；完全沒有開著的 issue 時才說「全部都關了」。
+
+`exclude_labels` 自己設過的話，會蓋掉預設清單：想用 `backlog` 停放 issue，要把它也列進去。
 
 ## 測試範圍與覆蓋率
 
@@ -148,6 +171,7 @@ supervisor 能自己處理的就不往上報：
 - review 超過 `max_review_rounds` 輪
 - PR 被關掉但沒合併
 - 不是 supervisor 管的外部 PR
+- 開著卻沒有任何東西會讓它開始的 issue（見[開著的 issue 都要有著落](#開著的-issue-都要有著落)）
 
 協調者用 `sup answer`、`tell`、`keys`、`release`、`spawn` 處理。如果有工作沒做完、卻沒有任何 agent 在跑，或某個項目超過幾分鐘沒有進展，supervisor 也會提醒協調者。
 
@@ -279,7 +303,8 @@ machine: 4 agent(s) (max_agents_total 10) · load 3.20/12 cpu · mem 78% used, 7
 [tracker]
 authors = ["your-login"]        # 公開 repo 一定要設：worker 是 bypass 權限
 claim_authors = ["teammate"]    # 除了自己和 assignee，也採信這些帳號的認領留言
-include_labels = ["agent"]      # 只派有這些 label 的 issue
+include_labels = ["agent"]      # 只派有這些 label 的 issue（其他的交給協調者決定）
+exclude_labels = ["backlog", "sup:skip", "wontfix", "blocked", "question"]  # 預設值：不派
 
 [limits]
 max_agents = 4

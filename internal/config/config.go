@@ -84,6 +84,9 @@ type Timing struct {
 	// HeartbeatTimeout: a remote claim whose heartbeat is older than this is
 	// treated as abandoned (machine or sup down), regardless of task length.
 	HeartbeatTimeout Duration `toml:"heartbeat_timeout"`
+	// WaitLabel: an issue labelled blocked or question (it waits for
+	// something) comes back to the coordinator after this long.
+	WaitLabel Duration `toml:"wait_label"`
 }
 
 type Policy struct {
@@ -208,12 +211,38 @@ type Config struct {
 	Root string `toml:"-"`
 }
 
+// WaitLabel: an exclude label that says the issue waits for something, not
+// that it was decided against; such an issue comes back after wait_label.
+func WaitLabel(l string) bool {
+	switch strings.ToLower(l) {
+	case "blocked", "question":
+		return true
+	}
+	return false
+}
+
+// ParkLabel is the label that leaves an issue for later: backlog when the
+// team excludes it, else the first exclude label that is a decision ("" if
+// none is).
+func (t Tracker) ParkLabel() string {
+	first := ""
+	for _, l := range t.ExcludeLabels {
+		switch {
+		case strings.EqualFold(l, "backlog"):
+			return l
+		case first == "" && !WaitLabel(l) && !strings.EqualFold(l, "wontfix"):
+			first = l
+		}
+	}
+	return first
+}
+
 func Default(root string) *Config {
 	return &Config{
 		Team: TeamName(filepath.Base(root)),
 		Tracker: Tracker{
 			Kind:          "auto",
-			ExcludeLabels: []string{"sup:skip", "wontfix", "blocked", "question"},
+			ExcludeLabels: []string{"backlog", "sup:skip", "wontfix", "blocked", "question"},
 		},
 		Limits: Limits{MaxAgents: 6, MaxLoad: 0.85, MaxMem: 0.88, AgentMemMB: 700, MaxReviewRounds: 5},
 		Timing: Timing{
@@ -229,6 +258,7 @@ func Default(root string) *Config {
 			Heartbeat:        Duration{10 * time.Minute},
 			HeartbeatTimeout: Duration{45 * time.Minute},
 			OwnerCheck:       Duration{5 * time.Minute},
+			WaitLabel:        Duration{7 * 24 * time.Hour},
 		},
 		Policy: Policy{
 			AutoDispatch:         true,
@@ -687,9 +717,9 @@ workspace = ""     # herdr workspace for role tabs; set by "sup start" / "sup up
 [tracker]
 kind = %q          # auto | github | gitea | gitlab | jira | none
 # repo = "owner/name"                       # override remote detection
-# include_labels = ["agent"]                # only dispatch issues with one of these labels
+# include_labels = ["agent"]                # only dispatch issues with one of these labels (the others are asked about)
 # authors = ["your-login"]                  # only dispatch issues opened by these users (recommended for public repos)
-# exclude_labels = ["sup:skip", "wontfix", "blocked", "question"]
+# exclude_labels = ["backlog", "sup:skip", "wontfix", "blocked", "question"]  # left alone; blocked/question come back after wait_label
 
 [limits]
 # max_agents = 6
@@ -719,6 +749,7 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # heartbeat = "10m"          # refresh our claim comments
 # heartbeat_timeout = "45m"  # a remote claim without heartbeat for this long = probably abandoned
 # stale_claim = "6h"         # alive claim with no agent working (held/waiting) before asking
+# wait_label = "168h"        # an issue labelled blocked/question this long goes back to the coordinator
 # review_external_prs = false
 # default_role = "coder"
 # base_branch = "main"

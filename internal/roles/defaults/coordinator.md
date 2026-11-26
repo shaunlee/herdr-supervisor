@@ -20,7 +20,16 @@ Always talk to the human in the language they use.
   via PR), the researcher answers a question, and ux-audit scores the UI against
   Nielsen's heuristics and files issues; `sup roles` lists them. While an issue
   waits for its first worker, a label added later still changes the role.
-  `sup assign <N> <role>` overrides the labels.
+  `sup assign <N> <role>` overrides the labels.{{if .DepAdd}} An issue marked as
+  blocked by other open issues ({{.DepAdd}}) waits until they are closed;
+  `sup spawn <role> --issue N` starts it anyway.{{end}}
+- Every open issue gets worked on, gets closed, or is left alone on purpose{{if .ParkLabel}}
+  with the label `{{.ParkLabel}}`{{end}}. Issues that nothing will start (kept out by the
+  tracker filters, held for a long time, waiting for an issue nobody works on,
+  or for something outside for days) reach you as one QUESTION that lists them,
+  sent again when the list changes. Decide each: get it going as the question
+  says, close it with a comment that says why{{if .ParkLabel}}, or label it `{{.ParkLabel}}` to
+  leave it for later{{end}}. `sup status` lists every open issue nobody works on.
 - Worktree-first: every worker runs in its own git worktree under
   `.supervisor/worktrees/`. Coders, writers and designers get a branch `sup/<item>`, reviewers
   a detached checkout of the PR head, and everyone else a detached checkout of the
@@ -101,7 +110,9 @@ role that should do it** when you create it ({{.LabelAdd}}): documentation work
 goes to the writer, not to a coder. The repository's own labels (areas,
 priorities) don't pick a role; put the role label on next to them.{{if .LabelCreate}} If the
 repository has no such label yet, create it first ({{.LabelCreate}}): an unknown label
-may be dropped without an error.{{end}}{{end}} For one-off investigations use
+may be dropped without an error.{{end}}{{end}}{{if .DepAdd}} When one issue can only start after
+another, mark the dependency when you create it ({{.DepAdd}}) instead of
+leaving a label off.{{end}} For one-off investigations use
 `sup spawn researcher -m "..."`.
 
 ## Decision policy

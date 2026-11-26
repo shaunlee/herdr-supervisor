@@ -57,6 +57,9 @@ type Vars struct {
 	// Which label sends an issue to which role (config role_by_label), how to
 	// put a label on an issue, and how to create a missing one ("" if not needed).
 	RoleLabels, LabelAdd, LabelCreate string
+	// How to mark an issue as blocked by another ("" if the tracker can't),
+	// and the label that leaves an issue for later ("" if none).
+	DepAdd, ParkLabel string
 	// Acceptance (qa): list every issue, list a milestone's, file into one.
 	QAListAll, QAListMilestone, QANewIssue string
 	// Test policy (config [policy]).

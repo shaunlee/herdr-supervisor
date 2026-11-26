@@ -50,7 +50,8 @@ func Guide(root, sup string) (string, error) {
 	labelAdd, labelCreate := tracker.Labels(tr.Name())
 	hasRole := func(r string) bool { return rs[r] != nil }
 	return rs["coordinator"].Render(roles.Vars{
-		RoleLabels: cfg.Policy.RoleLabels(hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate, Team: cfg.Team, Agent: "coordinator", Role: "coordinator", Repo: root, Sup: sup,
+		RoleLabels: cfg.Policy.RoleLabels(hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate, Team: cfg.Team,
+		DepAdd: tracker.Deps(tr.Name()), ParkLabel: cfg.Tracker.ParkLabel(), Agent: "coordinator", Role: "coordinator", Repo: root, Sup: sup,
 		Tracker: tr.Name(), IssueCmd: tr.IssueCmd(), PRCmd: tr.PRCmd(), BaseBranch: "main", BaseRef: "origin/main", MaxRounds: cfg.Limits.MaxReviewRounds,
 		NewIssue: tracker.NewIssue(tr.Name()), MergeCmd: tracker.MergeCmd(tr.Name()), IssueRef: tracker.IssueRef(tr.Name()),
 		QAListAll: qaAll, QAListMilestone: qaMS, QANewIssue: qaNew,

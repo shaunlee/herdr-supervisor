@@ -64,3 +64,32 @@ func TestProtocolLabelRule(t *testing.T) {
 		t.Error("label rule rendered without a tracker to label on")
 	}
 }
+
+// Dependencies are marked where the tracker has them; the coordinator also
+// learns the park label.
+func TestDependencyRule(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := Vars{Agent: "tm-dev-1", Role: "coder", DepAdd: "`--blocked-by <M>` on `gt issue create`", ParkLabel: "backlog"}
+	for _, r := range []string{"coder", "coordinator"} {
+		out, err := rs[r].Render(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "`--blocked-by <M>` on `gt issue create`") {
+			t.Errorf("%s: no dependency rule", r)
+		}
+		if r == "coordinator" && !strings.Contains(out, "label it `backlog` to\n  leave it for later") {
+			t.Errorf("coordinator: no park label:\n%s", out)
+		}
+	}
+	v.DepAdd, v.ParkLabel = "", ""
+	for _, r := range []string{"coder", "coordinator"} {
+		if out, _ := rs[r].Render(v); strings.Contains(out, "starts it when those are") || strings.Contains(out, "waits until they are closed") ||
+			strings.Contains(out, "with the label") || strings.Contains(out, "label it ``") {
+			t.Errorf("%s: dependency or park text without a tracker that has them", r)
+		}
+	}
+}

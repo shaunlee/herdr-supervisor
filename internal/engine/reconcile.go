@@ -73,9 +73,18 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.settleClaims(ctx)
 		e.qaTriggers(ctx, issues)
 		e.startConflictScan(ctx, now)
+		anyOpen := map[string]bool{}
+		for _, is := range issues {
+			anyOpen[is.Key] = true
+		}
+		e.checkDeps(ctx, anyOpen, sample)
 	}
 	e.retryLeftovers(ctx)
 	e.dispatch(ctx, sample)
+	if e.trackerOK {
+		e.lastOpen = e.classifyOpen(issues)
+		e.askUnhandled(e.lastOpen)
+	}
 	e.watchdog(now)
 	e.itemWatchdog(now)
 	e.channelWatchdog(ctx, now)
@@ -265,7 +274,6 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 			e.St.Items[id] = &state.Item{ID: id, Kind: state.KindIssue, Key: is.Key, Title: is.Title, URL: is.URL,
 				Role: e.roleFor(is.Labels), Phase: state.PhaseQueued, Created: now, Updated: now}
 			e.updateFromIssue(ctx, e.St.Items[id], is)
-			e.St.AllDoneNotice = false
 			e.logf("new %s %q", id, is.Title)
 		case !it.Active() && it.PendingClose != "":
 			// finished; we still owe the close (retryCloses), it was not reopened
@@ -273,7 +281,6 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 			// reopened after we finished it
 			it.Phase, it.PR, it.Rounds, it.Held, it.HeldWhy, it.Respawns = state.PhaseQueued, 0, 0, false, "", 0
 			it.Title, it.Updated = is.Title, now
-			e.St.AllDoneNotice = false
 			e.msg(state.MsgFYI, "supervisor", id, fmt.Sprintf("Issue #%s was reopened; re-queued for a %s.", is.Key, it.Role), false)
 		default:
 			e.updateFromIssue(ctx, it, is)
@@ -447,7 +454,6 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			if e.St.Items[id] == nil {
 				e.St.Items[id] = &state.Item{ID: id, Kind: state.KindPR, Key: key, PR: p.Number, Title: p.Title, URL: p.URL,
 					Role: "coder", Phase: state.PhasePROpen, Created: now, Updated: now}
-				e.St.AllDoneNotice = false
 			}
 			continue
 		}
@@ -561,6 +567,9 @@ func (e *Engine) needs() []need {
 			if e.adoptWait[it.ID] != 0 {
 				continue // an open PR on its branch may be ours (see syncPRs)
 			}
+			if e.depGated(it) && !e.depsClear(it) {
+				continue // its dependencies are open or not read yet (checkDeps)
+			}
 			p := base + 1000
 			if it.Priority {
 				p = base + 500
@@ -638,12 +647,12 @@ func (e *Engine) watchdog(now time.Time) {
 			queued++
 		}
 	}
-	if e.trackerOK && active == 0 && len(e.St.Agents) == 0 && len(e.lastIssues) == 0 && len(e.lastPRs) == 0 {
-		if !e.St.AllDoneNotice {
-			e.St.AllDoneNotice = true
-			e.msgNow("supervisor", "", "All issues and PRs are closed. The team is idle and waits for new issues.")
+	if e.trackerOK {
+		done := active == 0 && len(e.St.Agents) == 0 && e.spawning == 0 && len(e.lastPRs) == 0 && teamDone(e.lastOpen)
+		e.idleNotice(e.lastOpen, done)
+		if done {
+			return
 		}
-		return
 	}
 	if active == 0 || len(e.St.Agents) > 0 || e.spawning > 0 {
 		delete(e.St.Notices, "team-idle")

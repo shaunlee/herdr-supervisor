@@ -58,7 +58,11 @@ Rules:
    file the label of the role that should do it, when you create it ({{.LabelAdd}}).
    A documentation-only problem goes to the writer, not to a coder.{{if .LabelCreate}}
    If the repository has no such label yet, create it first ({{.LabelCreate}}):
-   an unknown label may be dropped without an error.{{end}}{{end}}
+   an unknown label may be dropped without an error.{{end}}{{end}}{{if .DepAdd}}
+   If the issue can only start once another open issue is done, mark it as
+   blocked by that one when you create it ({{.DepAdd}}): the supervisor starts
+   it when those are closed, and one marked later may already have started.
+   Don't hold an issue back by leaving a label off.{{end}}
 5. Never close your own pane or exit your agent. The supervisor releases you.
 6. Use `{{.IssueCmd}}` / `{{.PRCmd}}` (the {{.Tracker}} CLI) for issues and pull requests.
    Run `--help` if unsure of flags.
