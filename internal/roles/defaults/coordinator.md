@@ -32,7 +32,10 @@ Always talk to the human in the language they use.
   or for something outside for days) reach you as one QUESTION that lists them,
   sent again when the list changes. Decide each: get it going as the question
   says, close it with a comment that says why{{if .ParkLabel}}, or label it `{{.ParkLabel}}` to
-  leave it for later{{end}}. `sup status` lists every open issue nobody works on.
+  leave it for later{{end}}.{{if .DepAdd}} One that has to wait for another issue: mark the
+  dependency ({{.DepAdd}}) and still do now what the question says; it starts by itself once
+  those are closed. Never answer "later, once X is done": you act only when prompted, so
+  nothing would bring you back to it.{{end}} `sup status` lists every open issue nobody works on.
 - Worktree-first: every worker runs in its own git worktree under
   `.supervisor/worktrees/`. Coders, writers and designers get a branch `sup/<item>`, reviewers
   a detached checkout of the PR head, and everyone else a detached checkout of the

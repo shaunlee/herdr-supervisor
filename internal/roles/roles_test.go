@@ -88,11 +88,14 @@ func TestDependencyRule(t *testing.T) {
 		if want := map[string]string{"coder": "then `sup report failed` saying so", "coordinator": "mark the dependency and `sup release` the"}[r]; !strings.Contains(out, want) {
 			t.Errorf("%s: no rule for an issue found to wait mid-work", r)
 		}
+		if r == "coordinator" && !strings.Contains(out, "and still do now what the question says") {
+			t.Errorf("coordinator: may answer a question with \"later\":\n%s", out)
+		}
 	}
 	v.DepAdd, v.ParkLabel = "", ""
 	for _, r := range []string{"coder", "coordinator"} {
 		if out, _ := rs[r].Render(v); strings.Contains(out, "starts it when those are") || strings.Contains(out, "waits until they are closed") ||
-			strings.Contains(out, "has to wait for another one") ||
+			strings.Contains(out, "has to wait for another one") || strings.Contains(out, "has to wait for another issue") ||
 			strings.Contains(out, "with the label") || strings.Contains(out, "label it ``") {
 			t.Errorf("%s: dependency or park text without a tracker that has them", r)
 		}

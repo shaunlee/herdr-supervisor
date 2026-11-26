@@ -178,6 +178,50 @@ func TestAllClosedNotice(t *testing.T) {
 	}
 }
 
+// The question says how to make an issue wait for another: mark the
+// dependency and get it going now. Done so, it starts once that one is
+// closed, with nothing more asked; "later" would need the coordinator back.
+func TestQuestionSaysToMarkWhatAnIssueWaitsFor(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Tracker.IncludeLabels = []string{"ready"} })
+	openIssue(x, "1", "ready")
+	openIssue(x, "2")
+	x.reconcile()
+	x.c.add(pendingGrace)
+	x.reconcile()
+	if q := msgsWith(x, state.MsgQuestion, "not worked on"); len(q) != 1 || strings.Contains(q[0].Text, "mark the dependency") {
+		t.Fatalf("a tracker without dependencies is told to mark them: %+v", q)
+	}
+
+	x = newHarness(t, func(c *config.Config) { c.Tracker.IncludeLabels = []string{"ready"} })
+	dt := withDeps(x)
+	openIssue(x, "1", "ready")
+	openIssue(x, "2")
+	x.reconcile()
+	x.c.add(pendingGrace)
+	x.reconcile()
+	q := msgsWith(x, state.MsgQuestion, "not worked on")
+	if len(q) != 1 || !strings.Contains(q[0].Text, "mark the dependency in the tracker and still get it going now") || !strings.Contains(q[0].Text, `Don't answer "later, once X is done": nothing brings you back to it.`) {
+		t.Fatalf("question: %+v", q)
+	}
+	dt.deps["2"] = []tracker.Dep{{Ref: "#1", Key: "1"}}
+	x.tr.mu.Lock()
+	x.tr.issues["2"].Labels = []string{"ready"}
+	x.tr.mu.Unlock()
+	x.reconcile()
+	two := x.e.St.Items["issue-2"]
+	if two == nil || two.Worker != "" {
+		t.Fatalf("#2 started before #1 closed: %+v", two)
+	}
+	closeIssue(x, "1")
+	x.reconcile()
+	if two.Worker == "" {
+		t.Fatalf("#2 did not start after #1 closed: %+v", two)
+	}
+	if n := len(msgsWith(x, state.MsgQuestion, "not worked on")); n != 1 {
+		t.Fatalf("asked again: %d questions", n)
+	}
+}
+
 // An issue waits for its open dependencies and starts once they are closed;
 // while it waits they are not read again every pass.
 func TestDependenciesGateDispatch(t *testing.T) {

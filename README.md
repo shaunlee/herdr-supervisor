@@ -82,7 +82,7 @@ coder、writer 和 designer 走 PR 流程，不能用 `sup report done` 直接�
 | 不是我們的 | `tracker.authors` 以外的人開的、assign 給別人、或被別的 sup 認領 | 不派、不提醒 |
 | 待決定 | 被 `include_labels` 擋掉、hold 超過 `timing.stale_claim`（預設 6 小時）、依賴讀不到、等的 issue 沒人會做、依賴繞成一圈 | 交給協調者 |
 
-待決定的 issue 合成一則 QUESTION 送給協調者，逐一寫明原因和怎麼讓它動起來；清單有變才重送。協調者對每一個做決定：讓它開始（例如補上 `include_labels` 要的 label）、附上原因關掉，或標上 `backlog` 留到以後。剛開出來的 issue 先等 10 分鐘，讓開的人有時間補 label。
+待決定的 issue 合成一則 QUESTION 送給協調者，逐一寫明原因和怎麼讓它動起來；清單有變才重送。協調者對每一個做決定：讓它開始（例如補上 `include_labels` 要的 label）、附上原因關掉，或標上 `backlog` 留到以後。剛開出來的 issue 先等 10 分鐘，讓開的人有時間補 label。要等別的 issue 的，協調者要記成依賴（`gt issue edit N --add-blocked-by M`），並且當下就照 QUESTION 說的讓它可以開工；sup 等依賴都關了才派工，不用再問一次。協調者只在被叫醒時動作，「等 X 做完我再加 label」這種回答沒有人會觸發，QUESTION 和協調者的說明都要它不要這樣回答。
 
 依賴只在要派工時才讀：supervisor 照派工順序往下讀，讀到夠填滿空出的名額就停，所以每輪讀的次數跟派工數差不多，不是跟 issue 總數。已知在等的 issue，被依賴的 issue 從開著的清單消失時才重讀（另外每小時重讀一次；等別的 repo 的每 15 分鐘）。讀依賴失敗的不派，連續失敗 3 次就交給協調者。整個 repo 都讀不到依賴時（CLI 太舊、server 不支援、repo 關掉了 issue 依賴、token 權限不夠），不會因此停止派工。一個 issue 讀取失敗時，supervisor 會再讀一個之前讀得到的 issue 當對照：對照讀得到，就是這個 issue 自己的問題，照上面的方式擋住；對照也讀不到，而且持續超過 2 分鐘（短暫斷線不算），就當成 tracker 的問題。從來沒有讀成功過、沒有對照時，改看連續 3 個不同的 issue 都失敗（要讀的不到 3 個時，就是每一個都失敗）。判定是 tracker 的問題之後，一小時內照常派工、不等讀不到的依賴，並通知協調者一次（附上錯誤），每小時再試一次。先前已讀到在等的 issue 仍然繼續等，直到它等的 issue 從開著的清單消失。CLI 明確回報不認得依賴欄位時，立刻這樣處理。協調者用 `sup spawn <角色> --issue N` 指定的 issue 不等依賴。
 

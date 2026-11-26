@@ -592,7 +592,15 @@ func (e *Engine) askUnhandled(open []OpenIssue) {
 	if p := e.Cfg.Tracker.ParkLabel(); p != "" {
 		fmt.Fprintf(&b, ", or label it `%s` to leave it for later", p)
 	}
-	b.WriteString(". This question is replaced when the list changes.")
+	b.WriteString(".")
+	if _, ok := e.Tracker.(tracker.DepReader); ok {
+		how := "in the tracker"
+		if d := tracker.Deps(e.Tracker.Name()); d != "" {
+			how = "(" + d + ")"
+		}
+		fmt.Fprintf(&b, " One that has to wait for another issue: mark the dependency %s and still get it going now; it starts by itself once those are closed. Don't answer \"later, once X is done\": nothing brings you back to it.", how)
+	}
+	b.WriteString(" This question is replaced when the list changes.")
 	e.St.UnhandledMsg = e.msg(state.MsgQuestion, "supervisor", "", b.String(), true).ID
 }
 
