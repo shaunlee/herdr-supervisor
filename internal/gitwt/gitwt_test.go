@@ -45,13 +45,13 @@ func TestReplacementReusesCheckedOutBranch(t *testing.T) {
 	if b := m.BaseBranch(); b != "main" {
 		t.Fatalf("base %q", b)
 	}
-	p1, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p1, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(p1, "wip.txt"), []byte("work in progress\n"), 0o644)
 	// tm-dev-1 died; its replacement asks for the same branch under a new name
-	p2, err := m.Branch(ctx, "tm-dev-2", "sup/issue-1")
+	p2, err := m.Branch(ctx, "tm-dev-2", "sup/issue-1", "")
 	if err != nil {
 		t.Fatalf("replacement could not get the branch: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestReplacementReusesCheckedOutBranch(t *testing.T) {
 	if !m.refExists(ctx, "refs/heads/sup/issue-1") {
 		t.Fatal("branch deleted")
 	}
-	p3, err := m.Branch(ctx, "tm-dev-3", "sup/issue-1")
+	p3, err := m.Branch(ctx, "tm-dev-3", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestF30HungGitBounded(t *testing.T) {
 	c, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	start := time.Now()
-	if _, err := m.Branch(c, "dev-1", "sup/x"); err == nil {
+	if _, err := m.Branch(c, "dev-1", "sup/x", ""); err == nil {
 		t.Fatal("hung git reported success")
 	}
 	if d := time.Since(start); d > 15*time.Second {
@@ -477,7 +477,7 @@ func TestG01LeadingBlankIgnoredFile(t *testing.T) {
 // origin/... ref of a branch deleted on the remote does not count.
 func TestRemoveSafelyBranchNeedsSavedTip(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestRemoveSafelyBranchNeedsSavedTip(t *testing.T) {
 		t.Fatal("branch with an unpushed commit deleted (merged flag or stale origin ref)")
 	}
 	// at the merged head (or behind it), the branch goes
-	p2, _ := m.Branch(ctx, "tm-dev-2", "sup/issue-1")
+	p2, _ := m.Branch(ctx, "tm-dev-2", "sup/issue-1", "")
 	run(t, p2, "reset", "-q", "--hard", head)
 	if r, err := m.RemoveSafely(ctx, p2, "sup/issue-1", true, head); err != nil || r.Branch != "" {
 		t.Fatalf("at merged head: %+v %v", r, err)
@@ -518,7 +518,7 @@ func TestRemoveSafelyBranchNeedsSavedTip(t *testing.T) {
 // The remote branch is deleted only while it is at the merged commit.
 func TestDeleteRemoteBranch(t *testing.T) {
 	m := newRepo(t)
-	p, _ := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, _ := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	os.WriteFile(filepath.Join(p, "b.txt"), []byte("b\n"), 0o644)
 	run(t, p, "add", ".")
 	run(t, p, "commit", "-qm", "b")
@@ -550,7 +550,7 @@ func TestRemoveSafelyIgnoresOtherRemotesStaleRefs(t *testing.T) {
 	backup := filepath.Join(t.TempDir(), "backup.git")
 	run(t, m.Root, "init", "-q", "--bare", backup)
 	run(t, m.Root, "remote", "add", "backup", backup)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestRemoveSafelyIgnoresOtherRemotesStaleRefs(t *testing.T) {
 // 25: a commit made after the checks keeps the branch.
 func TestRemoveSafelyBranchMovedAfterCheck(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +605,7 @@ func TestDetachedNeedsFetch(t *testing.T) {
 // must not count as the branch being saved.
 func TestRemoveSafelyNarrowRefspecStaleRef(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +630,7 @@ func TestRemoveSafelyNarrowRefspecStaleRef(t *testing.T) {
 // is judged in the attic: an untracked one keeps the checkout there.
 func TestRemoveSafelyFileWrittenAfterCheck(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestDetachedNarrowRefspecGetsCurrentBase(t *testing.T) {
 // and an error returned (retried), not reported as left alone for good.
 func TestRemoveSafelySecondCheckFails(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,5 +748,38 @@ func TestDetachedBranchQueryFails(t *testing.T) {
 		if cur, _ := exec.Command(real, "-C", p2, "branch", "--show-current").Output(); strings.TrimSpace(string(cur)) != "" {
 			t.Fatalf("a checkout on branch %s handed back as detached", strings.TrimSpace(string(cur)))
 		}
+	}
+}
+
+// Work for another branch starts from origin's copy of it, even with a fetch
+// refspec that leaves it out; a branch origin lacks is refused, not swapped
+// for the base.
+func TestBranchFromAnotherBase(t *testing.T) {
+	m := newRepo(t)
+	run(t, m.Root, "checkout", "-q", "-b", "dev")
+	os.WriteFile(filepath.Join(m.Root, "dev.txt"), []byte("dev\n"), 0o644)
+	run(t, m.Root, "add", ".")
+	run(t, m.Root, "commit", "-qm", "dev only")
+	run(t, m.Root, "push", "-q", "origin", "dev")
+	devHead := run(t, m.Root, "rev-parse", "HEAD")
+	run(t, m.Root, "checkout", "-q", "main")
+	run(t, m.Root, "branch", "-q", "-D", "dev")
+	run(t, m.Root, "update-ref", "-d", "refs/remotes/origin/dev")
+	run(t, m.Root, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-5", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, p, "rev-parse", "HEAD"); got != devHead {
+		t.Fatalf("started from %s, not dev's %s", got, devHead)
+	}
+	if r := m.BaseRefOf("dev"); r != "origin/dev" {
+		t.Fatalf("BaseRefOf(dev) = %q", r)
+	}
+	if _, err := m.Branch(ctx, "tm-dev-2", "sup/issue-6", "stage"); err == nil || !strings.Contains(err.Error(), "origin does not have") {
+		t.Fatalf("a missing base: %v", err)
+	}
+	if m.refExists(ctx, "refs/heads/sup/issue-6") {
+		t.Fatal("a branch was made from something else")
 	}
 }

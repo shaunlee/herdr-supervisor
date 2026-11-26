@@ -25,6 +25,9 @@ type Issue struct {
 	Assignees []string  `json:"assignees"`
 	Updated   time.Time `json:"updated"`
 	Milestone string    `json:"milestone,omitempty"` // title (Jira: the first fix version)
+	// Ref: the branch (or tag) the issue is about, where the tracker keeps
+	// one (Gitea): "dev", "refs/heads/dev", "refs/tags/v1"; "" for none.
+	Ref string `json:"ref,omitempty"`
 }
 
 // MilestoneCounter confirms that a milestone has no open issue left (the open
@@ -437,7 +440,38 @@ type Gitea struct {
 
 	mu       sync.Mutex
 	fullName string // owner/name of this repo (fork detection)
+	// noRef: when the CLI did not know the issue's ref field (issues have no
+	// branch then); it is asked again after refRetry, it may be upgraded
+	noRef time.Time
 }
+
+const refRetry = time.Hour
+
+// issueJSON reads issues (fields) with their ref where the CLI knows that
+// field; an older one is asked again without it (no branch, rather than no
+// issues).
+func (g *Gitea) issueJSON(ctx context.Context, v any, fields string, args ...string) error {
+	if g.noRefNow() {
+		return g.r.json(ctx, v, append(args, "--json", fields)...)
+	}
+	err := g.r.json(ctx, v, append(args, "--json", fields+",ref")...)
+	if unknownField(err, "ref") {
+		g.mu.Lock()
+		g.noRef = time.Now()
+		g.mu.Unlock()
+		err = g.r.json(ctx, v, append(args, "--json", fields)...)
+	}
+	return err
+}
+
+func (g *Gitea) noRefNow() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.noRef.IsZero() && time.Since(g.noRef) < refRetry
+}
+
+// RefsKnown: the CLI reports an issue's ref (its branch).
+func (g *Gitea) RefsKnown() bool { return !g.noRefNow() }
 
 // self returns this repo's owner/name (configured, or asked once).
 func (g *Gitea) self(ctx context.Context) (string, error) {
@@ -478,6 +512,7 @@ type gtIssue struct {
 	Assignees []user     `json:"assignees"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	Milestone *milestone `json:"milestone"`
+	Ref       string     `json:"ref"`
 }
 
 func (g *Gitea) OpenIssues(ctx context.Context) (int, error) {
@@ -520,8 +555,8 @@ func (p gtPR) pr(self string) PR {
 
 func (g *Gitea) ListOpenIssues(ctx context.Context) ([]Issue, error) {
 	var raw []gtIssue
-	args := append([]string{"issue", "list", "--state", "open", "--kind", "issues", "--limit", "500", "--json", "number,title,url,state,labels,kind,author,assignees,updated_at,milestone"}, repoArgs(g.repo)...)
-	if err := g.r.json(ctx, &raw, args...); err != nil {
+	args := append([]string{"issue", "list", "--state", "open", "--kind", "issues", "--limit", "500"}, repoArgs(g.repo)...)
+	if err := g.issueJSON(ctx, &raw, "number,title,url,state,labels,kind,author,assignees,updated_at,milestone", args...); err != nil {
 		return nil, err
 	}
 	var out []Issue
@@ -530,7 +565,7 @@ func (g *Gitea) ListOpenIssues(ctx context.Context) ([]Issue, error) {
 			continue
 		}
 		out = append(out, Issue{Key: strconv.Itoa(x.Number), Title: x.Title, URL: x.URL, State: strings.ToLower(x.State), Labels: labels(x.Labels),
-			Author: string(x.Author), Assignees: users(x.Assignees), Updated: x.UpdatedAt, Milestone: x.Milestone.title()})
+			Author: string(x.Author), Assignees: users(x.Assignees), Updated: x.UpdatedAt, Milestone: x.Milestone.title(), Ref: x.Ref})
 	}
 	return out, nil
 }
@@ -556,10 +591,10 @@ func (g *Gitea) ListOpenPRs(ctx context.Context) ([]PR, error) {
 
 func (g *Gitea) GetIssue(ctx context.Context, key string) (Issue, error) {
 	var x gtIssue
-	args := append([]string{"issue", "view", key, "--json", "number,title,url,state,labels,author,assignees,updated_at,milestone"}, repoArgs(g.repo)...)
-	err := g.r.json(ctx, &x, args...)
+	args := append([]string{"issue", "view", key}, repoArgs(g.repo)...)
+	err := g.issueJSON(ctx, &x, "number,title,url,state,labels,author,assignees,updated_at,milestone", args...)
 	return Issue{Key: strconv.Itoa(x.Number), Title: x.Title, URL: x.URL, State: strings.ToLower(x.State), Labels: labels(x.Labels),
-		Author: string(x.Author), Assignees: users(x.Assignees), Updated: x.UpdatedAt, Milestone: x.Milestone.title()}, err
+		Author: string(x.Author), Assignees: users(x.Assignees), Updated: x.UpdatedAt, Milestone: x.Milestone.title(), Ref: x.Ref}, err
 }
 
 func (g *Gitea) GetPR(ctx context.Context, n int) (PR, error) {

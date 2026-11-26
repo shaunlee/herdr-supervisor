@@ -202,6 +202,11 @@ type Item struct {
 	// WaitedFor: what it waited for after a worker had started on it (the
 	// next worker is told to merge the base in)
 	WaitedFor []string `json:"waited_for,omitempty"`
+	// Base: the branch its work starts from and merges into ("" = the base
+	// branch). BaseWhy: why that cannot be told (a tag, no branch named,
+	// changed after a branch was made); it is not dispatched then.
+	Base    string `json:"base,omitempty"`
+	BaseWhy string `json:"base_why,omitempty"`
 }
 
 // Seen is since when an open issue has been in one state nobody works on.

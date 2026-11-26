@@ -459,7 +459,7 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			id := "pr-" + key
 			if e.St.Items[id] == nil {
 				e.St.Items[id] = &state.Item{ID: id, Kind: state.KindPR, Key: key, PR: p.Number, Title: p.Title, URL: p.URL,
-					Role: "coder", Phase: state.PhasePROpen, Created: now, Updated: now}
+					Role: "coder", Phase: state.PhasePROpen, Created: now, Updated: now, Base: e.ownBase(p.BaseRef)}
 			}
 			continue
 		}
@@ -553,8 +553,8 @@ type need struct {
 func (e *Engine) needs() []need {
 	var out []need
 	for i, it := range e.St.SortedItems() {
-		if !it.Active() || it.Held || it.Foreign != nil || e.St.OwnerWait[it.ID] {
-			continue // (no new worker on an item whose owner is unconfirmed)
+		if !it.Active() || it.Held || it.Foreign != nil || e.St.OwnerWait[it.ID] || it.BaseWhy != "" && it.Phase != state.PhaseCleanup {
+			continue // (no new worker on an item whose owner, or branch, is unconfirmed; cleanup is past the branch)
 		}
 		base := i + 10
 		switch it.Phase {

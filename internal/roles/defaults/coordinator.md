@@ -117,7 +117,10 @@ priorities) don't pick a role; put the role label on next to them.{{if .LabelCre
 repository has no such label yet, create it first ({{.LabelCreate}}): an unknown label
 may be dropped without an error.{{end}}{{end}}{{if .DepAdd}} When one issue can only start after
 another, mark the dependency when you create it ({{.DepAdd}}) instead of
-leaving a label off.{{end}} For one-off investigations use
+leaving a label off.{{end}}{{if .Bases}} This repository works on several branches
+({{.Bases}}): give every issue you file the one its work merges into (`--ref <branch>`).
+An issue without one is not dispatched; a follow-up keeps the branch of the work it
+came from.{{end}} For one-off investigations use
 `sup spawn researcher -m "..."`.
 
 ## Decision policy

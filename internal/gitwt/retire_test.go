@@ -94,7 +94,7 @@ func atticWorktrees(t *testing.T, m *Manager) []string {
 func TestRemoveSafelyKeepsIgnoredAndUntracked(t *testing.T) {
 	m := newRepo(t)
 	run(t, m.Root, "config", "status.showUntrackedFiles", "no")
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestRemoveSafelyDetachedCommit(t *testing.T) {
 // is kept; a pushed one goes.
 func TestRemoveSafely(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestRemoveSafely(t *testing.T) {
 	dir := mustKeep(t, m, r, err, p, "wip.txt")
 	mustRead(t, filepath.Join(dir, "wip.txt"), "wip\n")
 
-	p2, err := m.Branch(ctx, "tm-dev-2", "sup/issue-1")
+	p2, err := m.Branch(ctx, "tm-dev-2", "sup/issue-1", "")
 	if err != nil {
 		t.Fatalf("branch not free after its checkout was retired: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestRemoveSafely(t *testing.T) {
 	if err != nil || r.Branch == "" || !m.refExists(ctx, "refs/heads/sup/issue-1") {
 		t.Fatalf("unpushed branch: %+v %v", r, err)
 	}
-	p3, _ := m.Branch(ctx, "tm-dev-3", "sup/issue-1")
+	p3, _ := m.Branch(ctx, "tm-dev-3", "sup/issue-1", "")
 	run(t, p3, "push", "-q", "origin", "sup/issue-1")
 	if r, err := m.RemoveSafely(ctx, p3, "sup/issue-1", true, ""); err != nil || r.Branch != "" {
 		t.Fatalf("pushed: %+v %v", r, err)
@@ -209,7 +209,7 @@ func TestRemoveSafelyOriginUnreachable(t *testing.T) {
 // An agent that detached HEAD in a branch worktree and committed there.
 func TestRemoveSafelyDetachedInsideBranchWorktree(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestRemoveSafelyInterruptedAfterMove(t *testing.T) {
 
 func pushedBranch2(t *testing.T, m *Manager, name, branch string) string {
 	t.Helper()
-	p, err := m.Branch(ctx, name, branch)
+	p, err := m.Branch(ctx, name, branch, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestRemoveSafelySubmoduleStaysInPlace(t *testing.T) {
 	os.WriteFile(filepath.Join(sub, "x.txt"), []byte("x\n"), 0o644)
 	run(t, sub, "add", ".")
 	run(t, sub, "commit", "-qm", "sub")
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +537,7 @@ func TestPRHeadLocalCommitNoFetch(t *testing.T) {
 // those goes at once, merged or not, with nothing waiting in the attic.
 func TestRemoveSafelyIgnoredOnlyGoesAtOnce(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestPurgeAtticOldCopyAtOnce(t *testing.T) {
 // list is not an old copy either: it stays.
 func TestPurgeAtticCannotTellDeletesNothing(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

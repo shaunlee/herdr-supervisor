@@ -11,9 +11,15 @@ import (
 // ErrDepsUnsupported: the tracker CLI is too old to report dependencies.
 var ErrDepsUnsupported = errors.New("the tracker CLI does not know dependencies")
 
+// unknownField: the CLI is too old to know the JSON field (the error names
+// it; gt lists every field it does know, so the name alone is not enough).
+func unknownField(err error, field string) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unknown json field") && strings.Contains(err.Error(), `"`+field+`"`)
+}
+
 // depsField marks an error about an unknown JSON field as ErrDepsUnsupported.
 func depsField(err error, cli, field string) error {
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unknown json field") && strings.Contains(err.Error(), `"`+field+`"`) {
+	if unknownField(err, field) {
 		return fmt.Errorf("%w (%s has no %q field: upgrade %s): %v", ErrDepsUnsupported, cli, field, cli, err)
 	}
 	return err

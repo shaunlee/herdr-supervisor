@@ -457,6 +457,7 @@ func (e *Engine) updateFromIssue(ctx context.Context, it *state.Item, is tracker
 		it.URL = is.URL
 	}
 	it.Milestone = is.Milestone
+	e.applyBase(it, is)
 	e.repickRole(it, is.Labels)
 	label := ""
 	if l := e.fullTestLabel(is.Labels); l != "" {
@@ -477,7 +478,8 @@ const baseSyncEvery = 5 * time.Minute
 // a diverged branch is also brought to the coordinator once a day.
 func (e *Engine) syncBase(ctx context.Context) {
 	e.mu.Lock()
-	due := e.Cfg.Policy.SyncBase && !e.baseSyncing && !e.draining && (e.baseSyncDue || e.lastBaseSync.IsZero() || e.Now().Sub(e.lastBaseSync) >= baseSyncEvery)
+	others := e.otherBases()
+	due := (e.Cfg.Policy.SyncBase || len(others) > 0) && !e.baseSyncing && !e.draining && (e.baseSyncDue || e.lastBaseSync.IsZero() || e.Now().Sub(e.lastBaseSync) >= baseSyncEvery)
 	if due {
 		e.baseSyncDue, e.lastBaseSync, e.baseSyncing = false, e.Now(), true
 		// registered under the lock that checked draining: Quiesce sets it
@@ -492,8 +494,21 @@ func (e *Engine) syncBase(ctx context.Context) {
 	// workers, checks claims and delivers to the coordinator
 	go func() {
 		defer e.wg.Done()
+		e.fetchBases(ctx, others)
 		e.runSyncBase(ctx)
 	}()
+}
+
+// fetchBases keeps origin's copy of the other branches items work on
+// current: what their reviews and takeovers compare with. Off the lock.
+func (e *Engine) fetchBases(ctx context.Context, bases []string) {
+	for _, b := range bases {
+		if err := e.WT.FetchBranch(ctx, b); err != nil {
+			e.mu.Lock()
+			e.logf("branch %s: fetching it from origin failed: %v", b, err)
+			e.mu.Unlock()
+		}
+	}
 }
 
 func (e *Engine) runSyncBase(ctx context.Context) {
@@ -502,6 +517,9 @@ func (e *Engine) runSyncBase(ctx context.Context) {
 		e.baseSyncing = false
 		e.mu.Unlock()
 	}()
+	if !e.Cfg.Policy.SyncBase {
+		return
+	}
 	done, err := e.WT.SyncBase(ctx)
 	e.mu.Lock()
 	defer e.mu.Unlock()

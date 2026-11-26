@@ -54,12 +54,19 @@ type Herdr interface {
 type Worktrees interface {
 	BaseBranch() string
 	BaseRef() string // what work is compared with: origin/<base> when there is a remote
+	// BaseRefOf is BaseRef for another branch work starts from ("" = the base).
+	BaseRefOf(branch string) string
+	// FetchBranch brings origin's branch up to date in BaseRefOf(branch),
+	// whatever the fetch refspec leaves out.
+	FetchBranch(ctx context.Context, branch string) error
 	// Head is the commit a checkout is on.
 	Head(ctx context.Context, path string) (string, error)
 	// SyncBase fast-forwards the local base branch to origin's where that
 	// cannot lose work; a skip is an error (see gitwt.SyncSkip).
 	SyncBase(ctx context.Context) (string, error)
-	Branch(ctx context.Context, name, branch string) (string, error)
+	// Branch: a checkout on branch, made from base when the branch is new
+	// ("" = the base branch).
+	Branch(ctx context.Context, name, branch, base string) (string, error)
 	Detached(ctx context.Context, name, headRef string) (string, error)
 	// Path is where a checkout named name goes (whether or not it exists).
 	Path(name string) string
@@ -288,7 +295,7 @@ func (e *Engine) CheckRoles() error {
 		if r == nil {
 			continue
 		}
-		if _, err := r.Render(e.vars(e.Cfg.Team+"-check", n)); err != nil {
+		if _, err := r.Render(e.vars(e.Cfg.Team+"-check", n, nil)); err != nil {
 			return err
 		}
 	}
@@ -475,19 +482,22 @@ func (e *Engine) itemLabel(it *state.Item) string {
 	}
 }
 
-func (e *Engine) vars(agent, role string) roles.Vars {
+// vars for an agent working on it (nil: none in particular).
+func (e *Engine) vars(agent, role string, it *state.Item) roles.Vars {
 	ih := tracker.Inline(e.Tracker.Name())
-	qaAll, qaMS, qaNew := tracker.QACommands(e.Tracker.Name())
+	base := e.baseOf(it)
+	qaAll, qaMS, qaNew := tracker.QACommands(e.Tracker.Name(), base)
 	labelAdd, labelCreate := tracker.Labels(e.Tracker.Name())
 	return roles.Vars{
 		RoleLabels: e.Cfg.Policy.RoleLabels(e.hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate,
 		DepAdd: tracker.Deps(e.Tracker.Name()), ParkLabel: e.Cfg.Tracker.ParkLabel(),
+		IssueBranch: tracker.IssueBranches(e.Tracker.Name()), Bases: e.basesText(),
 		QAListAll: qaAll, QAListMilestone: qaMS, QANewIssue: qaNew,
-		InlinePost: ih.Post, InlineList: ih.List, InlineReply: ih.Reply, NewIssue: tracker.NewIssue(e.Tracker.Name()), MergeCmd: tracker.MergeCmd(e.Tracker.Name()), IssueRef: IssueRefFormat(e.Tracker.Name()),
+		InlinePost: ih.Post, InlineList: ih.List, InlineReply: ih.Reply, NewIssue: tracker.NewIssue(e.Tracker.Name(), base), MergeCmd: tracker.MergeCmd(e.Tracker.Name()), IssueRef: IssueRefFormat(e.Tracker.Name()),
 		FullTestLabels: backticked(e.Cfg.Policy.FullTestLabels), CoverageTarget: e.Cfg.Policy.CoverageTarget,
 		Team: e.Cfg.Team, Agent: agent, Role: role, Repo: e.Cfg.Root, Sup: e.SupBin,
 		Tracker: e.Tracker.Name(), IssueCmd: e.Tracker.IssueCmd(), PRCmd: e.Tracker.PRCmd(),
-		BaseBranch: e.WT.BaseBranch(), BaseRef: e.WT.BaseRef(), MaxRounds: e.Cfg.Limits.MaxReviewRounds,
+		BaseBranch: base, BaseRef: e.baseRefOf(it), MaxRounds: e.Cfg.Limits.MaxReviewRounds,
 	}
 }
 

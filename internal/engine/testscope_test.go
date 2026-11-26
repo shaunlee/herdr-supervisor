@@ -22,11 +22,11 @@ func TestTestScope(t *testing.T) {
 		t.Fatalf("release label must ask for the full suite:\n%s", p2)
 	}
 	// role text (sent via the system prompt file for claude) carries the policy
-	text, err := x.e.Roles["coder"].Render(x.e.vars("x", "coder"))
+	text, err := x.e.Roles["coder"].Render(x.e.vars("x", "coder", nil))
 	if err != nil || !strings.Contains(text, "90% line coverage") || !strings.Contains(text, "Do **not** run the full") {
 		t.Fatalf("coverage/test policy missing from the role text (%v)", err)
 	}
-	rv, _ := x.e.Roles["reviewer"].Render(x.e.vars("x", "reviewer"))
+	rv, _ := x.e.Roles["reviewer"].Render(x.e.vars("x", "reviewer", nil))
 	if !strings.Contains(rv, "90% unit line coverage") {
 		t.Fatal("reviewer does not check coverage")
 	}

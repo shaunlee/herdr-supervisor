@@ -46,14 +46,15 @@ func Guide(root, sup string) (string, error) {
 	if err != nil {
 		tr = tracker.None{}
 	}
-	qaAll, qaMS, qaNew := tracker.QACommands(tr.Name())
+	qaAll, qaMS, qaNew := tracker.QACommands(tr.Name(), "")
 	labelAdd, labelCreate := tracker.Labels(tr.Name())
 	hasRole := func(r string) bool { return rs[r] != nil }
 	return rs["coordinator"].Render(roles.Vars{
 		RoleLabels: cfg.Policy.RoleLabels(hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate, Team: cfg.Team,
-		DepAdd: tracker.Deps(tr.Name()), ParkLabel: cfg.Tracker.ParkLabel(), Agent: "coordinator", Role: "coordinator", Repo: root, Sup: sup,
+		DepAdd: tracker.Deps(tr.Name()), ParkLabel: cfg.Tracker.ParkLabel(),
+		IssueBranch: tracker.IssueBranches(tr.Name()), Bases: bases(cfg, tr.Name()), Agent: "coordinator", Role: "coordinator", Repo: root, Sup: sup,
 		Tracker: tr.Name(), IssueCmd: tr.IssueCmd(), PRCmd: tr.PRCmd(), BaseBranch: "main", BaseRef: "origin/main", MaxRounds: cfg.Limits.MaxReviewRounds,
-		NewIssue: tracker.NewIssue(tr.Name()), MergeCmd: tracker.MergeCmd(tr.Name()), IssueRef: tracker.IssueRef(tr.Name()),
+		NewIssue: tracker.NewIssue(tr.Name(), ""), MergeCmd: tracker.MergeCmd(tr.Name()), IssueRef: tracker.IssueRef(tr.Name()),
 		QAListAll: qaAll, QAListMilestone: qaMS, QANewIssue: qaNew,
 		FullTestLabels: labelList(cfg.Policy.FullTestLabels), CoverageTarget: cfg.Policy.CoverageTarget})
 }
@@ -361,3 +362,12 @@ func samePath(a, b string) bool {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// bases lists tracker.bases for the guide ("" unless several, on a tracker
+// that records an issue's branch).
+func bases(cfg *config.Config, trackerName string) string {
+	if !tracker.IssueBranches(trackerName) || len(cfg.Tracker.Bases) < 2 {
+		return ""
+	}
+	return "`" + strings.Join(cfg.Tracker.Bases, "`, `") + "`"
+}

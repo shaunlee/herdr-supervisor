@@ -395,7 +395,9 @@ func (e *Engine) classifyOpen(issues []tracker.Issue) []OpenIssue {
 			if inc := e.Cfg.Tracker.IncludeLabels; len(inc) > 0 && strings.HasPrefix(o.Why, "no label") {
 				o.Do = fmt.Sprintf("label it `%s`", inc[0])
 			}
-			if it := e.St.Items["issue-"+k]; it != nil && it.DepFails > 0 {
+			if it := e.St.Items["issue-"+k]; it != nil && it.BaseWhy != "" {
+				o.Do = e.baseDo(it)
+			} else if it != nil && it.DepFails > 0 {
 				o.Do = fmt.Sprintf("`sup spawn %s --issue %s` starts it without waiting for its dependencies; or fix what the error says (the %s CLI and its login)", nextRole(it), k, e.Tracker.Name())
 			}
 		}
@@ -420,6 +422,8 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 			return openWorking, "finishing", ""
 		case it.Foreign != nil:
 			return openNotOurs, fmt.Sprintf("claimed by another supervisor (%s on %s)", it.Foreign.Agent, it.Foreign.Host), ""
+		case it.BaseWhy != "":
+			return openPending, it.BaseWhy, ""
 		case it.Held:
 			return openHeld, "held: " + orElse(it.HeldWhy, "no reason given"), ""
 		case !depStage(it):

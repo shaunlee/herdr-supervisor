@@ -11,7 +11,7 @@ import (
 // only what a test adds can keep it.
 func pushedBranch(t *testing.T, m *Manager, name string) string {
 	t.Helper()
-	p, err := m.Branch(ctx, name, "sup/issue-1")
+	p, err := m.Branch(ctx, name, "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestRemoveSafelyIgnoredSubmoduleChanges(t *testing.T) {
 	os.WriteFile(filepath.Join(sub, "x.txt"), []byte("x\n"), 0o644)
 	run(t, sub, "add", ".")
 	run(t, sub, "commit", "-qm", "sub")
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/issue-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

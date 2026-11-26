@@ -47,6 +47,11 @@ type Tracker struct {
 	// the issue's current assignees (assigning requires write access, so a
 	// drive-by commenter cannot forge a claim).
 	ClaimAuthors []string `toml:"claim_authors"`
+	// Bases: the branches issues target (Gitea: the issue's ref), when more
+	// than one. Then an issue must name one of them to be dispatched; the
+	// work merges into that branch. Empty: issues without a ref target the
+	// base branch (policy.base_branch).
+	Bases []string `toml:"bases"`
 	// Jira-only settings (issues come from Jira, PRs from CodeHost).
 	JiraProject string `toml:"jira_project"`
 	JiraJQL     string `toml:"jira_jql"`
@@ -720,6 +725,7 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # include_labels = ["agent"]                # only dispatch issues with one of these labels (the others are asked about)
 # authors = ["your-login"]                  # only dispatch issues opened by these users (recommended for public repos)
 # exclude_labels = ["backlog", "sup:skip", "wontfix", "blocked", "question"]  # left alone; blocked/question come back after wait_label
+# bases = ["main", "dev"]                   # issues target several branches (Gitea: the issue's ref); one without a ref is asked about
 
 [limits]
 # max_agents = 6

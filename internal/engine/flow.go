@@ -194,6 +194,12 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 				a.Expecting = true
 				return "", fmt.Errorf("PR #%d is from branch %s, but your work for %s is on branch %s. Open the PR from %s and register that one", pr, p.HeadRef, it.ID, a.Branch, a.Branch)
 			}
+			// ... and merges where the work belongs, where the repository
+			// chose branches (a base branch nobody set may be a guess)
+			if base := e.baseOf(it); p.BaseRef != "" && p.BaseRef != base && (it.Base != "" || len(e.bases()) > 0) {
+				a.Expecting = true
+				return "", fmt.Errorf("PR #%d merges into %s, but the work for %s belongs on %s. Change its base (`%s edit %d --base %s`), then report again", pr, p.BaseRef, it.ID, base, e.Tracker.PRCmd(), pr, base)
+			}
 		}
 		it.PR = pr
 		if it.Title == "" && err == nil {
@@ -245,7 +251,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		if e.mergeCheck(ctx, &chk, pushed, head) {
 			a.Expecting = true
 			return "", fmt.Errorf("PR #%d at %s does not merge into %s: these files conflict: %s. Not sent to review. %s",
-				it.PR, short(head), e.WT.BaseRef(), strings.Join(chk.Conflicts, ", "), e.conflictText(&chk, true))
+				it.PR, short(head), e.baseRefOf(it), strings.Join(chk.Conflicts, ", "), e.conflictText(&chk, true))
 		}
 		it.ConflictSeen, it.Conflicts = chk.ConflictSeen, chk.Conflicts
 		it.ConflictTold = "" // a new head: an earlier send-back is over (the scan tells again if needed)
@@ -280,7 +286,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			base := scopeBase(it, head)
 			it.ScopeBase = base
 			note := e.handoff(ctx, rv, fmt.Sprintf("[supervisor] The coder pushed fixes to PR #%d (round %d):\n%s\n\n%s%s%s"+
-				"Then report `findings` or merge and report `merged`.", it.PR, it.Rounds, text, reviewCommitText(it.PR, head), reReviewText(prev, head, e.WT.BaseRef()), scopeText(base, head)))
+				"Then report `findings` or merge and report `merged`.", it.PR, it.Rounds, text, reviewCommitText(it.PR, head), reReviewText(prev, head, e.baseRefOf(it)), scopeText(base, head)))
 			return "fixes forwarded to the reviewer" + note + ". End your turn and wait.", nil
 		}
 		it.Phase = state.PhasePROpen
@@ -637,17 +643,17 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 	if _, ok := e.Roles[r.Role]; !ok || r.Role == "coordinator" {
 		return "", fmt.Errorf("unknown role %q", r.Role)
 	}
-	var issueTitle, issueURL string
+	var issue tracker.Issue
 	issueKnown := false
 	if r.Issue != "" {
 		if is, err := e.Tracker.GetIssue(ctx, r.Issue); err == nil {
-			issueTitle, issueURL, issueKnown = is.Title, is.URL, true
+			issue, issueKnown = is, true
 		}
 	}
-	var prTitle, prURL string
+	var prTitle, prURL, prBase string
 	if r.PR > 0 {
 		if p, err := e.Tracker.GetPR(ctx, r.PR); err == nil {
-			prTitle, prURL = p.Title, p.URL
+			prTitle, prURL, prBase = p.Title, p.URL, p.BaseRef
 		}
 	}
 	e.mu.Lock()
@@ -713,7 +719,8 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 			e.St.Items[id] = it
 		}
 		if issueKnown { // a failed lookup keeps what is known
-			it.Title, it.URL = issueTitle, issueURL
+			it.Title, it.URL = issue.Title, issue.URL
+			e.applyBase(it, issue)
 		}
 		it.Role, it.RoleChosen, it.Task, it.KeepAgent = r.Role, true, r.Task, r.Keep
 		it.Phase, it.Held, it.HeldWhy, it.Updated = state.PhaseQueued, false, "", now
@@ -746,7 +753,7 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 			}
 		}
 		id := "pr-" + strconv.Itoa(r.PR)
-		it := &state.Item{ID: id, Kind: state.KindPR, Key: strconv.Itoa(r.PR), PR: r.PR, Title: prTitle, URL: prURL,
+		it := &state.Item{ID: id, Kind: state.KindPR, Key: strconv.Itoa(r.PR), PR: r.PR, Title: prTitle, URL: prURL, Base: e.ownBase(prBase),
 			Role: "coder", Created: now, Updated: now, Task: r.Task, Priority: true}
 		if r.Role == "reviewer" {
 			it.Phase = state.PhasePROpen

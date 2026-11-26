@@ -582,7 +582,7 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 	// a base merged in since ScopeBase shows up in its diff: what is in
 	// scope also has to be the PR's own change against the base
 	own := ""
-	if mb, err := e.WT.MergeBase(ctx, e.WT.BaseRef(), it.ReviewSHA); err == nil {
+	if mb, err := e.WT.MergeBase(ctx, e.baseRefOf(it), it.ReviewSHA); err == nil {
 		own = mb
 	}
 	var bad []string

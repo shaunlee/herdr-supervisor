@@ -550,28 +550,31 @@ func (t *fakeTracker) CloseIssue(_ context.Context, k, c string) error {
 }
 
 type fakeWT struct {
-	mu        sync.Mutex
-	removed   []string
-	prHeadErr error
-	removeErr error
-	missing   map[string]bool // worktree path -> lacks the PR head commit
-	block     chan struct{}   // Remove waits on it (a hung git)
-	calls     int             // Remove calls, finished or not
-	onRemove  func(path string)
-	reuse     map[string]string   // branch -> existing worktree Branch hands back
-	syncs     int                 // SyncBase calls
-	syncBlock chan struct{}       // SyncBase waits on it (a slow fetch)
-	list      map[string]string   // List result: path -> branch
-	unsaved   map[string]string   // RemoveIfSaved leaves these alone (reason)
-	careful   []string            // RemoveIfSaved calls: "path branch merged=<sha>"
-	remoteDel []string            // DeleteRemoteBranch calls: "branch sha"
-	detached  []string            // Detached calls: checkout names
-	onBase    func()              // runs on each BaseBranch call (no lock held)
-	atticKept map[string]string   // PurgeAttic's kept result
-	kept      map[string]string   // RemoveSafely: the moved checkout holds this (Kept)
-	changed   map[string][][2]int // ChangedLines result by path (missing: none changed)
-	changeErr error               // ChangedLines fails with it
-	diffs     []string            // ChangedLines calls: "from to path"
+	fetched       []string          // FetchBranch calls
+	mergeBaseWith []string          // MergeBase's first argument, each call
+	from          map[string]string // checkout name -> the branch or ref it was made from
+	mu            sync.Mutex
+	removed       []string
+	prHeadErr     error
+	removeErr     error
+	missing       map[string]bool // worktree path -> lacks the PR head commit
+	block         chan struct{}   // Remove waits on it (a hung git)
+	calls         int             // Remove calls, finished or not
+	onRemove      func(path string)
+	reuse         map[string]string   // branch -> existing worktree Branch hands back
+	syncs         int                 // SyncBase calls
+	syncBlock     chan struct{}       // SyncBase waits on it (a slow fetch)
+	list          map[string]string   // List result: path -> branch
+	unsaved       map[string]string   // RemoveIfSaved leaves these alone (reason)
+	careful       []string            // RemoveIfSaved calls: "path branch merged=<sha>"
+	remoteDel     []string            // DeleteRemoteBranch calls: "branch sha"
+	detached      []string            // Detached calls: checkout names
+	onBase        func()              // runs on each BaseBranch call (no lock held)
+	atticKept     map[string]string   // PurgeAttic's kept result
+	kept          map[string]string   // RemoveSafely: the moved checkout holds this (Kept)
+	changed       map[string][][2]int // ChangedLines result by path (missing: none changed)
+	changeErr     error               // ChangedLines fails with it
+	diffs         []string            // ChangedLines calls: "from to path"
 	// changedFrom overrides changed for diffs from that commit
 	changedFrom map[string]map[string][][2]int
 	// merge checks: mergeBase ("" fails), conflicts by PR head, the base
@@ -588,6 +591,7 @@ type fakeWT struct {
 func (w *fakeWT) MergeBase(_ context.Context, a, b string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.mergeBaseWith = append(w.mergeBaseWith, a)
 	if w.mergeBase == "" {
 		return "", errors.New("no merge base")
 	}
@@ -703,6 +707,24 @@ func (w *fakeWT) BaseBranch() string {
 	return "main"
 }
 func (w *fakeWT) BaseRef() string { return "origin/main" }
+func (w *fakeWT) BaseRefOf(branch string) string {
+	if branch == "" {
+		branch = "main"
+	}
+	return "origin/" + branch
+}
+func (w *fakeWT) FetchBranch(_ context.Context, branch string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.fetched = append(w.fetched, branch)
+	return nil
+}
+func (w *fakeWT) made(name, from string) {
+	if w.from == nil {
+		w.from = map[string]string{}
+	}
+	w.from[name] = from
+}
 func (w *fakeWT) SyncBase(context.Context) (string, error) {
 	w.mu.Lock()
 	w.syncs++
@@ -713,9 +735,10 @@ func (w *fakeWT) SyncBase(context.Context) (string, error) {
 	}
 	return "", nil
 }
-func (w *fakeWT) Branch(_ context.Context, name, branch string) (string, error) {
+func (w *fakeWT) Branch(_ context.Context, name, branch, base string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.made(name, base)
 	if p := w.reuse[branch]; p != "" {
 		return p, nil // the branch is checked out there already (gitwt reuses it)
 	}
@@ -725,6 +748,7 @@ func (w *fakeWT) Path(name string) string { return "/repo/.supervisor/worktrees/
 func (w *fakeWT) Detached(_ context.Context, name, head string) (string, error) {
 	w.mu.Lock()
 	w.detached = append(w.detached, name)
+	w.made(name, head)
 	w.mu.Unlock()
 	return "/repo/.supervisor/worktrees/" + name, nil
 }

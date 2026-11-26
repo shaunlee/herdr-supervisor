@@ -11,12 +11,12 @@ import (
 // branch only when it is on that branch.
 func TestBranchExistingPathOtherBranch(t *testing.T) {
 	m := newRepo(t)
-	p, err := m.Branch(ctx, "tm-dev-1", "sup/old")
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/old", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(p, "wip.txt"), []byte("old work\n"), 0o644)
-	if got, err := m.Branch(ctx, "tm-dev-1", "sup/new"); err == nil {
+	if got, err := m.Branch(ctx, "tm-dev-1", "sup/new", ""); err == nil {
 		cur := run(t, got, "branch", "--show-current")
 		t.Fatalf("asked for sup/new, got %s on %s", got, cur)
 	}
@@ -27,13 +27,13 @@ func TestBranchExistingPathOtherBranch(t *testing.T) {
 		t.Fatalf("the old checkout moved to %q", cur)
 	}
 	// its own branch is still reused, work and all
-	if got, err := m.Branch(ctx, "tm-dev-1", "sup/old"); err != nil || evalDir(got) != evalDir(p) {
+	if got, err := m.Branch(ctx, "tm-dev-1", "sup/old", ""); err != nil || evalDir(got) != evalDir(p) {
 		t.Fatalf("own branch not reused: %s %v", got, err)
 	}
 	// a plain directory there is not taken for a checkout
 	plain := filepath.Join(m.Dir, "tm-dev-2")
 	os.MkdirAll(plain, 0o755)
-	if _, err := m.Branch(ctx, "tm-dev-2", "sup/x"); err == nil {
+	if _, err := m.Branch(ctx, "tm-dev-2", "sup/x", ""); err == nil {
 		t.Fatal("a plain directory handed out as a branch checkout")
 	}
 }

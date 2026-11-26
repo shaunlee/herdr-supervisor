@@ -60,6 +60,10 @@ type Vars struct {
 	// How to mark an issue as blocked by another ("" if the tracker can't),
 	// and the label that leaves an issue for later ("" if none).
 	DepAdd, ParkLabel string
+	// IssueBranch: the tracker records an issue's branch (--ref); Bases: the
+	// branches this repository's issues target, when more than one.
+	IssueBranch bool
+	Bases       string
 	// Acceptance (qa): list every issue, list a milestone's, file into one.
 	QAListAll, QAListMilestone, QANewIssue string
 	// Test policy (config [policy]).

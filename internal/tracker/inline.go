@@ -46,12 +46,25 @@ func Inline(trackerName string) InlineHelp {
 	}
 }
 
+// IssueBranches: the tracker records which branch an issue is about (the
+// issue's ref), so issues can target different branches.
+func IssueBranches(trackerName string) bool { return IssueHost(trackerName) == "gitea" }
+
+// refFlag sets a filed issue's branch, where the tracker keeps one.
+func refFlag(trackerName, branch string) string {
+	if branch == "" || !IssueBranches(trackerName) {
+		return ""
+	}
+	return " --ref " + branch
+}
+
 // NewIssue says how an agent files a new issue on this tracker (out-of-scope
-// review findings become follow-up issues).
-func NewIssue(trackerName string) string {
+// review findings become follow-up issues), about branch: the one the work
+// that found it merges into ("" leaves it to the caller).
+func NewIssue(trackerName, branch string) string {
 	switch IssueHost(trackerName) {
 	case "gitea":
-		return "`gt issue create --title \"…\" -F <body-file>`"
+		return "`gt issue create --title \"…\" -F <body-file>" + refFlag(trackerName, branch) + "`"
 	case "github":
 		return "`gh issue create --title \"…\" --body-file <body-file>`"
 	case "gitlab":
@@ -124,13 +137,13 @@ func IssueRef(trackerName string) string {
 
 // QACommands says how a qa agent lists every issue (any state), lists a
 // milestone's issues, and files an issue into a milestone ("<title>" is the
-// placeholder for the milestone).
-func QACommands(trackerName string) (listAll, listMilestone, newIssue string) {
+// placeholder for the milestone), about branch (see NewIssue).
+func QACommands(trackerName, branch string) (listAll, listMilestone, newIssue string) {
 	switch IssueHost(trackerName) {
 	case "gitea":
-		return "`gt issue list --state all --kind issues --limit 1000 --json number,title,state,milestone`",
-			"`gt issue list --state all --kind issues --milestone \"<title>\" --limit 500 --json number,title,state`",
-			"`gt issue create --title \"QA: …\" -F <body-file> --milestone \"<title>\"`"
+		return "`gt issue list --state all --kind issues --limit 1000 --json number,title,state,milestone,ref`",
+			"`gt issue list --state all --kind issues --milestone \"<title>\" --limit 500 --json number,title,state,ref`",
+			"`gt issue create --title \"QA: …\" -F <body-file> --milestone \"<title>\"" + refFlag(trackerName, branch) + "`"
 	case "github":
 		return "`gh issue list --state all --limit 1000 --json number,title,state,milestone`",
 			"`gh issue list --state all --milestone \"<title>\" --limit 500 --json number,title,state`",

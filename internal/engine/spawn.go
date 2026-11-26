@@ -160,7 +160,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 		p.model, p.effort = e.launchModel(p.kind, e.agentArgs(pk, p.r.Args)), pk.Effort
 	}
 	a.Model = p.model
-	text, rerr := p.r.Render(e.vars(name, a.Role))
+	text, rerr := p.r.Render(e.vars(name, a.Role, it))
 	p.roleText = text
 	e.mu.Unlock()
 
@@ -560,6 +560,10 @@ func releaseSlot(it *state.Item, name, prevPhase string) {
 }
 
 func (e *Engine) prepareWorktree(ctx context.Context, p spawnPlan) (path, branch, head string, err error) {
+	if p.item.Base != "" && p.r.Worktree != roles.WorktreeBranch { // Branch fetches its own
+		// what this agent compares with: a PR into it may come from outside
+		_ = e.WT.FetchBranch(ctx, p.item.Base)
+	}
 	switch p.r.Worktree {
 	case roles.WorktreeBranch:
 		branch = itemBranch(&p.item)
@@ -580,7 +584,7 @@ func (e *Engine) prepareWorktree(ctx context.Context, p spawnPlan) (path, branch
 			}
 			branch, sha = pr.HeadRef, pr.HeadSHA
 		}
-		path, err = e.WT.Branch(ctx, p.name, branch)
+		path, err = e.WT.Branch(ctx, p.name, branch, p.item.Base)
 		if err == nil && sha != "" {
 			if ok, herr := e.WT.HasCommit(ctx, path, sha); herr != nil || !ok {
 				if herr == nil {
@@ -592,7 +596,7 @@ func (e *Engine) prepareWorktree(ctx context.Context, p spawnPlan) (path, branch
 		return path, branch, "", err
 	case roles.WorktreePR:
 		if p.item.PR <= 0 { // free-form task for a PR role: an explicit base checkout
-			path, err = e.WT.Detached(ctx, p.name, e.WT.BaseBranch())
+			path, err = e.WT.Detached(ctx, p.name, e.baseOf(&p.item))
 			return path, "", "", err
 		}
 		pr, err := e.Tracker.GetPR(ctx, p.item.PR)
@@ -606,8 +610,8 @@ func (e *Engine) prepareWorktree(ctx context.Context, p spawnPlan) (path, branch
 		return path, "", pr.HeadSHA, err
 	case roles.WorktreeRepo:
 		return e.Cfg.Root, "", "", nil
-	default: // base: isolated detached checkout of the base branch
-		path, err = e.WT.Detached(ctx, p.name, e.WT.BaseBranch())
+	default: // base: isolated detached checkout of the item's base branch
+		path, err = e.WT.Detached(ctx, p.name, e.baseOf(&p.item))
 		return path, "", "", err
 	}
 }
@@ -963,7 +967,10 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		} else {
 			fmt.Fprintf(&b, "Your assignment: %s.\nRead it first: `%s view %s`.\n", ref, issueCmd, it.Key)
 		}
-		fmt.Fprintf(&b, "Your worktree is %s on branch %s (base %s).", wt, branch, e.WT.BaseBranch())
+		fmt.Fprintf(&b, "Your worktree is %s on branch %s (base %s).", wt, branch, e.baseOf(&it))
+		if it.Base != "" {
+			fmt.Fprintf(&b, " This work belongs on %s, not %s: open the PR against %s.", it.Base, e.WT.BaseBranch(), it.Base)
+		}
 		switch {
 		case it.Respawns > 0:
 			b.WriteString(" A previous worker on this item exited unexpectedly. Check `git status` and `git log` for existing progress and continue from there.")
@@ -975,7 +982,7 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 					b.WriteString("; that is closed now")
 				}
 			}
-			fmt.Fprintf(&b, ". Check `git status` and `git log` for its progress, merge %s in, and continue from there.", e.WT.BaseBranch())
+			fmt.Fprintf(&b, ". Check `git status` and `git log` for its progress, merge %s in, and continue from there.", e.baseRefOf(&it))
 		}
 		if it.Kind != state.KindTask && it.Task != "" {
 			b.WriteString("\nExtra instructions from the coordinator: " + it.Task)

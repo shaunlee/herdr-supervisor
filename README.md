@@ -507,6 +507,19 @@ supervisor 先自己數一次：有 finding 沒標嚴重度、或統計對不上
    - 刪分支時確認分支還指著剛才檢查過的 commit，檢查之後又有新 commit 就保留。否則保留分支，通知協調者。
    - 連不上 origin、本地又沒有 ref 保住這個 commit 時，不做判斷，留到下次重試。
 
+### 不同 branch 的 issue
+
+issue 可以各自屬於不同的 branch，例如有的做在 `main`、有的做在 `dev`。依據是 Gitea issue 的 `ref`（issue 頁面右側選的 branch，或 `gt issue create --ref dev`）；沒有 ref 的，就是 base 分支（`base_branch`）的工作。PR 項目以 PR 合進的 branch 為準。
+
+- **工作從那個 branch 開始，也合進那個 branch。** worktree 從 `origin/<branch>` 建，即使 `remote.origin.fetch` 沒涵蓋它也會另外抓；origin 上沒有這個 branch 就不開始，不會改用 base 分支。worker 的說明、review 的 diff 與範圍、接手時要合進來的 branch，都用這個 branch。worker 登記的 PR 不是合進它時，supervisor 拒絕登記，請它改 PR 的 base（只在 issue 有 ref，或設定了 `bases` 時檢查；沒選過 branch 的 repo 照舊，因為沒設 `base_branch` 時 base 分支可能是猜的）。
+- **後續 issue 沿用同一個 branch。** 每個 worker 的說明裡，開 issue 的指令已經帶好 `--ref <它的 branch>`，並要求不能省略、不能指定別的。
+- **用到多個 branch 時，在設定裡宣告：** `[tracker] bases = ["main", "dev"]`。這時沒有 ref、ref 是 tag（`refs/tags/…`）、或 ref 不在清單裡的 issue 不派工，列進待決定的 QUESTION，請協調者補上 branch（`gt issue edit N --ref <branch>`）。沒宣告時，沒有 ref 的 issue 一律當成 base 分支的工作。用不用多個 branch 只看設定，不從當下開著的 issue 推測，否則最後一支 dev 的 PR 關掉後，沒標 ref 的 issue 就會被當成 main 的工作。
+- **開始做之後才改 ref，交給協調者。** 還沒有 worker 開過分支時，項目跟著 issue 的 ref 走；開過分支之後 ref 才改，工作已經是從舊的 branch 長出來的，所以不再派人，等協調者把 ref 改回來，或關掉 issue、為另一個 branch 重開一個。
+- **驗收只看 base 分支。** milestone 裡有 issue 做在別的 branch 時，不自動開始驗收，通知協調者（要驗可以 `sup spawn qa --milestone <title>`）；完整驗收會略過做在別的 branch 上的 issue。
+- 項目用到的其他 branch，每次同步 base 時（每 5 分鐘和每次合併後，`sync_base` 關掉也一樣）都從 origin 抓一次，`clone --single-branch` 這類 repo 也不會拿到過期的 `origin/<branch>`。衝突的提早檢查還只對合進 base 分支的 PR 做；合進其他 branch 的 PR 有衝突時，由 tracker 在合併時擋下。本地只有 base 分支會自動 fast-forward。
+- gt 太舊、不認得 issue 的 `ref` 欄位時，照常列出 issue，只是沒有 branch 資訊（都當成 base 分支的工作）；設定了 `bases` 時，issue 改為不派工，並說明要升級 gt。
+- GitHub、GitLab、Jira 的 issue 沒有 ref 欄位，一律是 base 分支的工作，`bases` 不生效。
+
 ### base 分支同步
 
 本地的 base 分支（通常是 `main`）會自動跟上 origin（`sync_base`，預設開）。worktree 都是從 `origin/<base>` 建的，本地 `main` 落後不影響 agent 的工作；會受影響的是你的主 checkout（檔案是舊的），以及拿本地 `main` 做比較的指令。例如 `git diff main...HEAD` 會把別人已經合併的 commit 也算進這個 PR，所以角色說明一律改用 `origin/<base>`。

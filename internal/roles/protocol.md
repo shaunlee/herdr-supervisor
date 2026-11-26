@@ -53,7 +53,9 @@ Rules:
    open ports, temp dirs, test accounts, cloud resources. You will be asked to clean
    them up, and you must leave nothing behind.
 4. Non-blocking ideas or bugs found along the way should become follow-up issues
-   (`{{.IssueCmd}} create ...`), not scope creep.{{if and .RoleLabels .LabelAdd}}
+   (`{{.IssueCmd}} create ...`), not scope creep.{{if .IssueBranch}} **Give every issue you
+   file the branch your work merges into, `{{.BaseBranch}}`** (`--ref {{.BaseBranch}}`): never
+   leave it out, never name another one.{{end}}{{if and .RoleLabels .LabelAdd}}
    **The label picks who works on an issue**: {{.RoleLabels}}. Give every issue you
    file the label of the role that should do it, when you create it ({{.LabelAdd}}).
    A documentation-only problem goes to the writer, not to a coder.{{if .LabelCreate}}

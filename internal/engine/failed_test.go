@@ -172,7 +172,7 @@ func TestReleaseWaitsForDependencies(t *testing.T) {
 	}
 	p := x.h.lastPrompt(two.Worker)
 	mustContain(t, p, "stopped before opening a PR, to wait for #1; that is closed now")
-	mustContain(t, p, "merge main in")
+	mustContain(t, p, "merge origin/main in")
 }
 
 // Releasing a worker whose issue does not wait (no dependencies, or the

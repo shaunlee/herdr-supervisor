@@ -218,7 +218,7 @@ func TestF21JiraFollowUpKeys(t *testing.T) {
 	if !hasMsg(x, "", "follow-up issue(s): PROJ-2") {
 		t.Fatal("Jira follow-up not passed on")
 	}
-	v := x.e.vars("tm-rev-1", "reviewer")
+	v := x.e.vars("tm-rev-1", "reviewer", nil)
 	if !strings.Contains(v.IssueRef, "PROJ") || strings.Contains(v.InlinePost, "your tracker's CLI") || strings.Contains(v.NewIssue, "your tracker's CLI or API") {
 		t.Fatalf("composite tracker vars fall back to generic help: %+v", v)
 	}

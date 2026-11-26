@@ -142,12 +142,29 @@ func (m *Manager) BaseBranch() string { return m.baseBranch(context.Background()
 // BaseRef is what work is compared with and merged from: origin's base branch
 // when there is a remote (worktrees are created from it), else the local one.
 // The local base branch can lag behind origin.
-func (m *Manager) BaseRef() string {
-	ctx := context.Background()
-	if m.hasRemote(ctx) {
-		return "origin/" + m.baseBranch(ctx)
+func (m *Manager) BaseRef() string { return m.BaseRefOf("") }
+
+// FetchBranch updates origin/<branch> from origin, even where the fetch
+// refspec leaves it out (a single-branch clone). Without a remote there is
+// nothing to fetch.
+func (m *Manager) FetchBranch(ctx context.Context, branch string) error {
+	if !m.hasRemote(ctx) {
+		return nil
 	}
-	return m.baseBranch(ctx)
+	_, err := m.git(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	return err
+}
+
+// BaseRefOf is BaseRef for branch ("" = the base branch).
+func (m *Manager) BaseRefOf(branch string) string {
+	ctx := context.Background()
+	if branch == "" {
+		branch = m.baseBranch(ctx)
+	}
+	if m.hasRemote(ctx) {
+		return "origin/" + branch
+	}
+	return branch
 }
 
 // SyncSkip is why SyncBase left the local base branch alone. NeedsHuman is
@@ -329,10 +346,12 @@ func (m *Manager) checkedOut(ctx context.Context, branch string) string {
 	return ""
 }
 
-// Branch creates (or reuses) a worktree on branch, starting from base if new.
-// If the branch is already checked out in one of our worktrees (e.g. left by a
-// worker that died), that worktree is reused so the replacement keeps the work.
-func (m *Manager) Branch(ctx context.Context, name, branch string) (string, error) {
+// Branch creates (or reuses) a worktree on branch, starting from base if new
+// ("" = the base branch). If the branch is already checked out in one of our
+// worktrees (e.g. left by a worker that died), that worktree is reused so the
+// replacement keeps the work. A base other than the base branch must exist
+// on origin (or locally, without a remote): work never starts from a guess.
+func (m *Manager) Branch(ctx context.Context, name, branch, base string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	path := filepath.Join(m.Dir, name)
@@ -365,7 +384,13 @@ func (m *Manager) Branch(ctx context.Context, name, branch string) (string, erro
 		return "", err
 	}
 	_ = m.fetch(ctx) // best effort: a stale base is rebased later
-	base := m.baseBranch(ctx)
+	chosen := base != "" && base != m.baseBranch(ctx)
+	if chosen {
+		_ = m.FetchBranch(ctx, base)
+	}
+	if base == "" {
+		base = m.baseBranch(ctx)
+	}
 	var err error
 	switch {
 	case m.refExists(ctx, "refs/heads/"+branch):
@@ -374,6 +399,8 @@ func (m *Manager) Branch(ctx context.Context, name, branch string) (string, erro
 		_, err = m.git(ctx, "worktree", "add", "--track", "-b", branch, path, "origin/"+branch)
 	case m.refExists(ctx, "refs/remotes/origin/"+base):
 		_, err = m.git(ctx, "worktree", "add", "--no-track", "-b", branch, path, "origin/"+base)
+	case chosen && (m.hasRemote(ctx) || !m.refExists(ctx, "refs/heads/"+base)):
+		return "", fmt.Errorf("the work for %s starts from branch %s, which origin does not have", branch, base)
 	default:
 		_, err = m.git(ctx, "worktree", "add", "-b", branch, path, base)
 	}

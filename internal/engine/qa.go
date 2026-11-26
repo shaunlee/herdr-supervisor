@@ -123,6 +123,13 @@ func (e *Engine) qaTriggers(ctx context.Context, issues []tracker.Issue) {
 				continue
 			}
 			delete(e.qaAsked, t)
+			if b := e.milestoneOffBase(ms); b != "" {
+				// acceptance checks the base branch: the work merged into b is not there
+				e.notice("qa-base-"+t, 0, state.MsgFYI, "", fmt.Sprintf(
+					"Milestone %q is done, but its acceptance did not start: some of its issues target %s, and acceptance checks %s only. "+
+						"Start it yourself if it makes sense: `sup spawn qa --milestone %q`.", ms, b, e.WT.BaseBranch(), ms), false)
+				continue
+			}
 			e.qaAuto(t)
 		}
 	}
@@ -177,6 +184,17 @@ func (e *Engine) milestoneBusy(ms string) bool {
 		}
 	}
 	return false
+}
+
+// milestoneOffBase is a branch other than the base that issues of the
+// milestone target, or "" (ms "": of any milestone or none).
+func (e *Engine) milestoneOffBase(ms string) string {
+	for _, it := range e.St.SortedItems() {
+		if it.Kind == state.KindIssue && (ms == "" || it.Milestone == ms) && it.Base != "" {
+			return it.Base
+		}
+	}
+	return ""
 }
 
 func (e *Engine) anyActive() bool {
@@ -245,7 +263,7 @@ func (e *Engine) newQA(target, extra string, explicit bool) *state.Item {
 
 // qaPrompt is the assignment text of an acceptance item.
 func (e *Engine) qaPrompt(it *state.Item, t state.QATrack, wt string) string {
-	all, inMS, newIssue := tracker.QACommands(e.Tracker.Name())
+	all, inMS, newIssue := tracker.QACommands(e.Tracker.Name(), e.baseOf(it))
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your assignment (%s): acceptance of %s, round %d.\n", it.ID, qaLabel(it.QATarget), it.QARound)
 	if extra, ok := strings.CutPrefix(it.Task, "Acceptance of "+qaLabel(it.QATarget)+"\n"); ok {
@@ -259,6 +277,9 @@ func (e *Engine) qaPrompt(it *state.Item, t state.QATrack, wt string) string {
 	} else {
 		fmt.Fprintf(&b, "Scope: every issue of the repository, open and closed. List them: %s.\n", all)
 		fmt.Fprintf(&b, "File each problem as its own issue: %s (keep the milestone of the issue it belongs to, or leave it out). ", newIssue)
+		if len(e.bases()) > 1 || e.milestoneOffBase("") != "" {
+			fmt.Fprintf(&b, "Issues whose branch (ref) is not %s are worked on another branch, not in this checkout: leave them out. ", e.WT.BaseBranch())
+		}
 	}
 	b.WriteString("Start each title with `QA: `.\n")
 	if it.QARound == 1 && t.LastResult == "PASS" && t.LastSHA != "" {
