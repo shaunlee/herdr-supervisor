@@ -62,7 +62,10 @@ Rules:
    If the issue can only start once another open issue is done, mark it as
    blocked by that one when you create it ({{.DepAdd}}): the supervisor starts
    it when those are closed, and one marked later may already have started.
-   Don't hold an issue back by leaving a label off.{{end}}
+   Don't hold an issue back by leaving a label off. If you find while working
+   that your issue has to wait for another one, mark it blocked by that one,
+   then `sup report failed` saying so: a new worker goes on from your branch
+   once it is closed.{{end}}
 5. Never close your own pane or exit your agent. The supervisor releases you.
 6. Use `{{.IssueCmd}}` / `{{.PRCmd}}` (the {{.Tracker}} CLI) for issues and pull requests.
    Run `--help` if unsure of flags.

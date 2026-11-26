@@ -391,9 +391,9 @@ func handler(e *engine.Engine, shutdown func(), reexec chan<- string) ipc.Handle
 		case "assign":
 			return wrap(e.Assign(r.Key, r.Role))
 		case "hold":
-			return wrap(e.Hold(r.Key, true, firstNonEmpty(r.Text, "held by coordinator")))
+			return wrap(e.Hold(ctx, r.Key, true, firstNonEmpty(r.Text, "held by coordinator")))
 		case "unhold":
-			return wrap(e.Hold(r.Key, false, ""))
+			return wrap(e.Hold(ctx, r.Key, false, ""))
 		case "release":
 			return wrap(e.Release(ctx, r.Agent))
 		case "tests":

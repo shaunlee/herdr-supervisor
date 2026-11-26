@@ -73,14 +73,37 @@ func (e *Engine) depGated(it *state.Item) bool {
 	return ok && it.Kind == state.KindIssue && !it.Priority
 }
 
+// depStage: the issue has no worker and no PR, so it may still wait for
+// its dependencies: queued, or under way with its worker gone (a
+// replacement waits too: a dependency marked later means "not yet").
+func depStage(it *state.Item) bool {
+	return it.Active() && it.Worker == "" && it.PR == 0 && (it.Phase == state.PhaseQueued || it.Phase == state.PhaseWorking)
+}
+
+// workerLeft: the dependencies are read again before the next worker, as
+// one marked while a worker was on it means "not yet".
+func workerLeft(it *state.Item) {
+	it.Worker = ""
+	if it.PR == 0 {
+		it.DepsAt = time.Time{}
+	}
+}
+
+// depWait: dispatch waits for the issue's dependencies (or their read).
+func (e *Engine) depWait(it *state.Item) bool {
+	return depStage(it) && e.depGated(it) && !e.depsClear(it)
+}
+
 // depsOn: dependencies can be read (see depsOff).
 func (e *Engine) depsOn() bool {
 	return e.depsOff.IsZero() || e.Now().Sub(e.depsOff) >= depsRetry
 }
 
 func (e *Engine) depsClear(it *state.Item) bool {
-	if !e.depsOn() {
-		return len(it.BlockedBy) == 0 // what was read still holds; nothing new can be
+	if !e.depsOn() || !e.trackerOK {
+		// what was read still holds; nothing new can be (only replacements
+		// are dispatched while the tracker cannot be listed)
+		return len(it.BlockedBy) == 0
 	}
 	return it.DepFails == 0 && len(it.BlockedBy) == 0 && !it.DepsAt.IsZero() && e.Now().Sub(it.DepsAt) < depFresh
 }
@@ -135,11 +158,12 @@ func (e *Engine) depControl(it *state.Item) *state.Item {
 	return best
 }
 
-// checkDeps reads the dependencies of the queued issues dispatch is about
-// to start, in its order, until it has enough that may start for the free
-// slots; and again for blocked ones once a blocker left the open list (or
-// after a while). anyOpen holds every open issue, in scope or not. Caller
-// holds e.mu.
+// checkDeps reads the dependencies of the issues dispatch is about to
+// start, in its order: replacements for a worker that is gone first (like
+// dispatch, not limited by max_agents), then queued ones until it has
+// enough that may start for the free slots; and again for blocked ones once
+// a blocker left the open list (or after a while). anyOpen holds every open
+// issue, in scope or not. Caller holds e.mu.
 func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample capacity.Sample) {
 	dr, ok := e.Tracker.(tracker.DepReader)
 	if !ok {
@@ -149,9 +173,7 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 		e.dropClosedDeps(anyOpen)
 		return
 	}
-	if !e.Cfg.Policy.AutoDispatch || e.St.Paused {
-		return
-	}
+	newItems := e.Cfg.Policy.AutoDispatch && !e.St.Paused // replacements go on regardless (see needs)
 	l := e.Cfg.Limits
 	slots := capacity.Decide(sample, capacity.Limits{MaxAgents: l.MaxAgents, MaxLoad: l.MaxLoad, MaxMem: l.MaxMem, AgentMemMB: l.AgentMemMB}, len(e.St.Agents)).Slots
 	now := e.Now()
@@ -159,26 +181,36 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 	for _, o := range e.lastOpen {
 		asked[o.Key] = o.Class == openPending
 	}
-	var queue []*state.Item
+	var replace, queued []*state.Item
 	e.depReadable = 0
 	for _, it := range e.St.SortedItems() {
-		if it.Active() && it.Phase == state.PhaseQueued && it.Worker == "" && !it.Held && it.Foreign == nil && !e.St.OwnerWait[it.ID] && e.depGated(it) {
-			queue = append(queue, it)
+		if depStage(it) && !it.Held && it.Foreign == nil && !e.St.OwnerWait[it.ID] && e.depGated(it) {
+			if it.Phase == state.PhaseQueued {
+				if !newItems {
+					continue
+				}
+				queued = append(queued, it)
+			} else {
+				replace = append(replace, it)
+			}
 			if len(it.BlockedBy) == 0 || it.DepFails > 0 {
 				e.depReadable++
 			}
 		}
 	}
 	free, lookups := 0, 0
-	for _, it := range queue {
+	for _, it := range append(replace, queued...) {
 		blocked := len(it.BlockedBy) > 0 && it.DepFails == 0
+		newItem := it.Phase == state.PhaseQueued
 		switch {
 		case blocked && !e.depRecheckDue(it, anyOpen, asked[it.Key], now):
 			continue
-		case !blocked && free >= slots:
+		case !blocked && newItem && free >= slots:
 			continue
 		case e.depsClear(it):
-			free++
+			if newItem {
+				free++
+			}
 			continue
 		case lookups >= depLookups:
 			return
@@ -187,7 +219,7 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 		if !e.depsOn() {
 			return
 		}
-		if e.depsClear(it) {
+		if e.depsClear(it) && newItem {
 			free++
 		}
 	}
@@ -198,7 +230,7 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 // limit may hide an open one). Dependencies in another repository stay.
 func (e *Engine) dropClosedDeps(anyOpen map[string]bool) {
 	for _, it := range e.St.Items {
-		if !it.Active() || it.Phase != state.PhaseQueued || len(it.BlockedBy) == 0 {
+		if !depStage(it) || len(it.BlockedBy) == 0 {
 			continue
 		}
 		left := slices.DeleteFunc(slices.Clone(it.BlockedBy), func(ref string) bool {
@@ -271,6 +303,13 @@ func (e *Engine) readDeps(ctx context.Context, dr tracker.DepReader, it *state.I
 		}
 	}
 	it.BlockedBy, it.DepFails, it.DepErr = open, 0, ""
+	if it.Phase == state.PhaseWorking {
+		for _, ref := range open {
+			if !slices.Contains(it.WaitedFor, ref) {
+				it.WaitedFor = append(it.WaitedFor, ref)
+			}
+		}
+	}
 	return calls
 }
 
@@ -357,7 +396,7 @@ func (e *Engine) classifyOpen(issues []tracker.Issue) []OpenIssue {
 				o.Do = fmt.Sprintf("label it `%s`", inc[0])
 			}
 			if it := e.St.Items["issue-"+k]; it != nil && it.DepFails > 0 {
-				o.Do = fmt.Sprintf("`sup spawn %s --issue %s` starts it without waiting for its dependencies; or fix what the error says (the %s CLI and its login)", it.Role, k, e.Tracker.Name())
+				o.Do = fmt.Sprintf("`sup spawn %s --issue %s` starts it without waiting for its dependencies; or fix what the error says (the %s CLI and its login)", nextRole(it), k, e.Tracker.Name())
 			}
 		}
 		out = append(out, o)
@@ -383,7 +422,7 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 			return openNotOurs, fmt.Sprintf("claimed by another supervisor (%s on %s)", it.Foreign.Agent, it.Foreign.Host), ""
 		case it.Held:
 			return openHeld, "held: " + orElse(it.HeldWhy, "no reason given"), ""
-		case it.Phase != state.PhaseQueued || it.Worker != "":
+		case !depStage(it):
 			return openWorking, it.Phase, ""
 		case e.depGated(it) && e.depsOn() && it.DepFails >= depFailAsk:
 			return openPending, "its dependencies cannot be read", ": " + it.DepErr
@@ -391,6 +430,9 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 			return openQueued, "its dependencies could not be read, tried again", fmt.Sprintf(" (%d): %s", it.DepFails, it.DepErr)
 		case e.depGated(it) && len(it.BlockedBy) > 0:
 			return openDeps, "waits for " + strings.Join(it.BlockedBy, ", "), ""
+		}
+		if it.Phase != state.PhaseQueued {
+			return openQueued, "its worker is gone; a new one takes over", ""
 		}
 		return openQueued, "waits for a free slot", ""
 	}

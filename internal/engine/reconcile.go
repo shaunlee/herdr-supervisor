@@ -105,7 +105,9 @@ func (e *Engine) itemWatchdog(now time.Time) {
 	}
 	for _, it := range e.St.SortedItems() {
 		key := "stuck-" + it.ID
-		busy := it.Held || !it.Active() || waiting[it.ID] || it.Phase == state.PhaseQueued
+		// held stops dispatch, but a worker that reported it cannot go on and
+		// was given no instructions waits there for good
+		busy := it.Held && e.failedIdle(it) == nil || !it.Active() || waiting[it.ID] || it.Phase == state.PhaseQueued || e.depWait(it)
 		for _, n := range []string{it.Worker, it.Reviewer} {
 			if a := e.St.Agents[n]; a != nil && (!a.Ready || a.Expecting || a.Status == "working") {
 				busy = true
@@ -130,6 +132,10 @@ func (e *Engine) itemWatchdog(now time.Time) {
 				reason = e.gateReason
 			}
 			why += fmt.Sprintf("; no reviewer could start (capacity: %s)", reason)
+		}
+		if a := e.failedIdle(it); a != nil {
+			why += fmt.Sprintf("; %s reported it cannot continue %s ago and was told nothing since: `sup tell %s` to go on, or `sup release %s`",
+				a.Name, now.Sub(a.Failed).Round(time.Minute), a.Name, a.Name)
 		}
 		e.notice(key, e.Cfg.Timing.Remind.Duration, state.MsgStalled, it.ID, fmt.Sprintf(
 			"%s has not moved for %s and nobody is working on it (%s). Decide: `sup tell`, `sup spawn`, `sup release` + `sup unhold`, or `sup hold` with a reason.",
@@ -567,7 +573,7 @@ func (e *Engine) needs() []need {
 			if e.adoptWait[it.ID] != 0 {
 				continue // an open PR on its branch may be ours (see syncPRs)
 			}
-			if e.depGated(it) && !e.depsClear(it) {
+			if e.depWait(it) {
 				continue // its dependencies are open or not read yet (checkDeps)
 			}
 			p := base + 1000
@@ -579,6 +585,9 @@ func (e *Engine) needs() []need {
 			if it.Worker == "" {
 				if e.adoptWait[it.ID] != 0 {
 					continue // a replacement would redo a PR that may be ours (see syncPRs)
+				}
+				if e.depWait(it) {
+					continue // stopped to wait for other issues, or one was marked since
 				}
 				role := it.Role
 				if it.Kind == state.KindPR || role == "" {

@@ -144,7 +144,7 @@ func TestF17PushedNeedsNewHead(t *testing.T) {
 func TestF23RefusedSpawnKeepsHold(t *testing.T) {
 	x := newHarness(t, nil)
 	it := toReview(t, x)
-	x.e.Hold("issue-1", true, "human looking")
+	x.e.Hold(context.Background(), "issue-1", true, "human looking")
 	if _, err := x.e.Spawn(context.Background(), SpawnReq{Role: "reviewer", PR: 10}); err == nil {
 		t.Fatal("second reviewer accepted")
 	}
@@ -692,7 +692,7 @@ func TestF28SaveFailureSurfaced(t *testing.T) {
 	}
 	os.Chmod(dir, 0o500)
 	defer os.Chmod(dir, 0o700)
-	x.e.Hold("issue-1", true, "x")
+	x.e.Hold(context.Background(), "issue-1", true, "x")
 	if x.e.SaveErr() == nil || !hasMsg(x, state.MsgFailed, "Saving the supervisor state failed") {
 		t.Fatal("save failure not surfaced")
 	}

@@ -88,6 +88,10 @@ coder、writer 和 designer 走 PR 流程，不能用 `sup report done` 直接�
 
 開 issue 的 agent 和協調者會被告知：要等別的 issue 的，就標「blocked by」（`gt issue create --blocked-by N`、`gh issue create --blocked-by N`），不要靠不加 label 擋著。GitLab、Jira 還不讀依賴。
 
+做到一半才發現要等別的 issue 時也一樣：worker 標上「blocked by」，回報 `failed`，協調者用 `sup release` 收掉它。supervisor 當下讀一次依賴，有還開著的就不 hold，issue 改成等依賴；那些都關了，就派新的 worker 從原本的分支接著做，並告訴它前一個人為了等什麼停下、要先把 base 合進來。已經 hold 的、或用 `sup spawn --issue` 指定的 issue，release 之後照舊 hold。開 PR 之前 worker 不見了（release 或當掉）的 issue，派人接手前也會重讀依賴：期間有人標了依賴，就先等。
+
+回報 `failed` 的 worker 會一直等指示，直到協調者 `sup tell` 它或 `sup release` 它；只 `sup ack` 那則 FAILED，supervisor 會在回覆裡提醒它還在等。項目被 hold、worker 又是這樣在等時，supervisor 會報 STALLED。hold 一個這種狀態的項目時，會順便收掉 worker（worktree 留給下一個人）；還在做事的 worker 不受 hold 影響。worker 被收掉時，它送出、協調者已經收到的 FAILED 一併關掉；還沒送到的留著，免得沒人看到原因。
+
 只有所有開著的 issue 都是停放、等待或不是我們的，而且沒有進行中的項目和開著的 PR 時，supervisor 才通知協調者「沒有工作了」，並列出還開著的 issue；完全沒有開著的 issue 時才說「全部都關了」。
 
 `exclude_labels` 自己設過的話，會蓋掉預設清單：想用 `backlog` 停放 issue，要把它也列進去。

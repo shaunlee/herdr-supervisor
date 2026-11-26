@@ -325,7 +325,7 @@ func TestLongWaitsAreAsked(t *testing.T) {
 	if o := unworked(x, "1"); o.Class != openWaiting || !strings.Contains(o.Why, "other/lib#9 in another repository") {
 		t.Fatalf("#1: %+v", o)
 	}
-	if _, err := x.e.Hold("issue-3", true, "waiting for the API key"); err != nil {
+	if _, err := x.e.Hold(context.Background(), "issue-3", true, "waiting for the API key"); err != nil {
 		t.Fatal(err)
 	}
 	x.reconcile()
@@ -351,7 +351,7 @@ func TestLongWaitsAreAsked(t *testing.T) {
 	if !strings.Contains(last, "#1") || !strings.Contains(last, "#2") || !strings.Contains(last, "label `question` for 2d") {
 		t.Fatalf("after wait_label: %s", last)
 	}
-	if _, err := x.e.Hold("issue-3", false, ""); err != nil {
+	if _, err := x.e.Hold(context.Background(), "issue-3", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	x.reconcile()

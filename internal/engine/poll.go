@@ -158,7 +158,7 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 	// detach the agent from the item but keep the worktree so the replacement keeps the work
 	if it != nil {
 		if it.Worker == a.Name {
-			it.Worker = ""
+			workerLeft(it)
 		}
 		if it.Reviewer == a.Name {
 			it.Reviewer = ""
@@ -234,9 +234,10 @@ func (e *Engine) forgetAgent(a *state.Agent, removeWorktree bool) {
 		}
 		e.removeWorktree(a.Name, a.Worktree, a.Branch, del, merged)
 	}
-	// close any open blocked/stalled messages from this agent
+	// close any open blocked/stalled messages from this agent, and a failure
+	// the coordinator has seen (what to do with the agent is moot now)
 	for _, m := range e.St.OpenMessages() {
-		if m.From == a.Name && (m.Kind == state.MsgBlocked || m.Kind == state.MsgStalled) {
+		if m.From == a.Name && (m.Kind == state.MsgBlocked || m.Kind == state.MsgStalled || m.Kind == state.MsgFailed && !m.Delivered.IsZero()) {
 			m.Closed = e.Now()
 			m.Resolution = "agent released"
 		}

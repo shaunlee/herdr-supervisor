@@ -224,7 +224,7 @@ func TestQARounds(t *testing.T) {
 	if !held.Held || !hasMsg(x, state.MsgFailed, "2 rounds in a row") {
 		t.Fatalf("round 3 not held for the coordinator: %+v", held)
 	}
-	if _, err := x.e.Hold(held.ID, false, ""); err != nil {
+	if _, err := x.e.Hold(context.Background(), held.ID, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	reconcileN(x, 1)

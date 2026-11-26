@@ -22,7 +22,10 @@ Always talk to the human in the language they use.
   waits for its first worker, a label added later still changes the role.
   `sup assign <N> <role>` overrides the labels.{{if .DepAdd}} An issue marked as
   blocked by other open issues ({{.DepAdd}}) waits until they are closed;
-  `sup spawn <role> --issue N` starts it anyway.{{end}}
+  `sup spawn <role> --issue N` starts it anyway. When a worker finds its issue
+  has to wait for another one, mark the dependency and `sup release` the
+  worker: the issue waits, and a new worker goes on from the same branch once
+  they are closed. `sup hold` is for a pause that nothing else will end.{{end}}
 - Every open issue gets worked on, gets closed, or is left alone on purpose{{if .ParkLabel}}
   with the label `{{.ParkLabel}}`{{end}}. Issues that nothing will start (kept out by the
   tracker filters, held for a long time, waiting for an issue nobody works on,
@@ -54,7 +57,9 @@ Always talk to the human in the language they use.
   Start one yourself with `sup spawn qa --milestone <title>` or `sup spawn qa --all`.
 - You receive `[supervisor]` messages. **QUESTION**, **BLOCKED**, **STALLED**,
   **DIED**, **LOOP** and **FAILED** items need a decision from you. Answer them with
-  `sup` commands, never by typing into worker panes. **FYI** items need no action:
+  `sup` commands, never by typing into worker panes. A worker that reported
+  FAILED waits until you `sup tell` it what to do or `sup release` it: acking
+  the message leaves it waiting. **FYI** items need no action:
   they come in batches (with the next item that needs you, or after a while), are
   already closed, and need no `sup ack`. Don't run `sup status` or `sup inbox`
   just because FYIs arrived; act only when one shows a problem the team missed.

@@ -53,6 +53,10 @@ type Agent struct {
 	StatusSince time.Time `json:"status_since"`
 	StatusSeq   uint64    `json:"status_seq"`
 
+	// Failed: when the agent reported it cannot continue; cleared once the
+	// coordinator tells or answers it, or it reports again.
+	Failed time.Time `json:"failed,omitempty"`
+
 	// Expecting is true while we wait for the agent to report (after a prompt).
 	Expecting    bool      `json:"expecting"`
 	LastPrompt   time.Time `json:"last_prompt"`
@@ -187,13 +191,17 @@ type Item struct {
 	QATarget string `json:"qa_target,omitempty"`
 	QARound  int    `json:"qa_round,omitempty"`
 	QASHA    string `json:"qa_sha,omitempty"`
-	// Dependencies of a queued issue, read before it is dispatched: BlockedBy
-	// holds the ones still open at DepsAt ("#12", "owner/repo#3"). DepFails
-	// counts failed reads in a row, DepErr is the last error.
+	// Dependencies of an issue with no worker and no PR, read before one is
+	// dispatched: BlockedBy holds the ones still open at DepsAt ("#12",
+	// "owner/repo#3"). DepFails counts failed reads in a row, DepErr is the
+	// last error.
 	BlockedBy []string  `json:"blocked_by,omitempty"`
 	DepsAt    time.Time `json:"deps_at,omitempty"`
 	DepFails  int       `json:"dep_fails,omitempty"`
 	DepErr    string    `json:"dep_err,omitempty"`
+	// WaitedFor: what it waited for after a worker had started on it (the
+	// next worker is told to merge the base in)
+	WaitedFor []string `json:"waited_for,omitempty"`
 }
 
 // Seen is since when an open issue has been in one state nobody works on.

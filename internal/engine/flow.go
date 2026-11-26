@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shaun/supervisor/internal/state"
 	"github.com/shaun/supervisor/internal/tracker"
@@ -82,10 +83,10 @@ func (e *Engine) Report(ctx context.Context, agent, event string, pr int, text s
 	if a == nil {
 		return "", ErrUnknownAgent
 	}
-	prevExp, prevNudges, prevReport := a.Expecting, a.Nudges, a.LastReport
+	prevExp, prevNudges, prevReport, prevFailed := a.Expecting, a.Nudges, a.LastReport, a.Failed
 	out, err := e.report(ctx, a, agent, event, pr, text)
 	if err != nil { // a rejected report changes nothing
-		a.Expecting, a.Nudges, a.LastReport = prevExp, prevNudges, prevReport
+		a.Expecting, a.Nudges, a.LastReport, a.Failed = prevExp, prevNudges, prevReport, prevFailed
 	}
 	return out, err
 }
@@ -95,6 +96,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 	a.LastReport = now
 	a.Nudges = 0
 	a.Expecting = false
+	a.Failed = time.Time{}
 	it := e.itemOf(a)
 	e.logf("report %s %s pr=%d: %s", agent, event, pr, oneLine(text, 160))
 
@@ -105,6 +107,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		return "progress noted; continue", nil
 
 	case EvFailed:
+		a.Failed = now
 		e.msg(state.MsgFailed, agent, a.ItemID, fmt.Sprintf("%s (%s, %s) reports it cannot continue:\n%s", agent, a.Role, e.itemLabel(it), text), true)
 		return "reported to coordinator; end your turn and wait for instructions", nil
 	}
@@ -501,7 +504,7 @@ func (e *Engine) release(ctx context.Context, a *state.Agent, why string) {
 	e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
 	if it := e.itemOf(a); it != nil {
 		if it.Worker == a.Name {
-			it.Worker = ""
+			workerLeft(it)
 		}
 		if it.Reviewer == a.Name {
 			it.Reviewer = ""
@@ -548,6 +551,7 @@ func (e *Engine) Answer(ctx context.Context, id int, text string) (string, error
 	if err := e.prompt(ctx, a, fmt.Sprintf("[supervisor] Coordinator's answer to your question #%d:\n%s\n\nContinue your work.", id, text)); err != nil {
 		return "", err
 	}
+	a.Failed = time.Time{}
 	m.Closed, m.Resolution = e.Now(), text
 	return fmt.Sprintf("answer delivered to %s", a.Name), nil
 }
@@ -564,6 +568,7 @@ func (e *Engine) Tell(ctx context.Context, agent, text string) (string, error) {
 	if err := e.prompt(ctx, a, "[supervisor] Message from the coordinator:\n"+text); err != nil {
 		return "", err
 	}
+	a.Failed = time.Time{}
 	e.closeMsgsFrom(agent, "coordinator told: "+oneLine(text, 120))
 	return "delivered to " + agent, nil
 }
@@ -807,7 +812,7 @@ func (e *Engine) findItem(key string) *state.Item {
 }
 
 // Hold / Unhold an item.
-func (e *Engine) Hold(key string, hold bool, why string) (string, error) {
+func (e *Engine) Hold(ctx context.Context, key string, hold bool, why string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
@@ -828,7 +833,24 @@ func (e *Engine) Hold(key string, hold bool, why string) (string, error) {
 		e.Kick()
 		return it.ID + " resumed", nil
 	}
+	if a := e.failedIdle(it); a != nil {
+		// it waits for instructions that holding does not give: let it go,
+		// its worktree stays for the next worker
+		e.release(ctx, a, "held after it reported it cannot continue")
+		return fmt.Sprintf("%s held; %s, which reported it cannot continue and was told nothing since, is released (its work stays for the next worker).", it.ID, a.Name), nil
+	}
 	return it.ID + " held", nil
+}
+
+// failedIdle is the agent of it that reported it cannot continue and has
+// not been told anything since, or nil.
+func (e *Engine) failedIdle(it *state.Item) *state.Agent {
+	for _, n := range []string{it.Worker, it.Reviewer} {
+		if a := e.St.Agents[n]; a != nil && !a.Failed.IsZero() && !a.Expecting && a.Status != "working" {
+			return a
+		}
+	}
+	return nil
 }
 
 // Release closes a worker on the coordinator's request; its item is held.
@@ -841,12 +863,36 @@ func (e *Engine) Release(ctx context.Context, agent string) (string, error) {
 		return "", fmt.Errorf("no worker %q", agent)
 	}
 	it := e.itemOf(a)
+	worker := it != nil && it.Worker == agent
 	e.release(ctx, a, "coordinator")
-	if it != nil && it.Active() {
-		it.Held, it.HeldWhy = true, "worker released by coordinator"
-		return fmt.Sprintf("%s released; %s is now held. Run `sup unhold %s` to get a fresh worker.", agent, it.ID, it.ID), nil
+	if it == nil || !it.Active() {
+		return agent + " released", nil
 	}
-	return agent + " released", nil
+	if worker && !it.Held {
+		if deps := e.waitsNow(ctx, it); len(deps) > 0 {
+			return fmt.Sprintf("%s released; %s waits for %s, and a new worker takes over once those are closed.", agent, it.ID, strings.Join(deps, ", ")), nil
+		}
+	}
+	it.Held, it.HeldWhy = true, "worker released by coordinator"
+	return fmt.Sprintf("%s released; %s is now held. Run `sup unhold %s` to get a fresh worker.", agent, it.ID, it.ID), nil
+}
+
+// waitsNow reads the dependencies of an issue whose worker just went and
+// returns the open ones: then it waits for them instead of being held.
+func (e *Engine) waitsNow(ctx context.Context, it *state.Item) []string {
+	dr, ok := e.Tracker.(tracker.DepReader)
+	if !ok || !depStage(it) || !e.depGated(it) || !e.depsOn() {
+		return nil
+	}
+	anyOpen := map[string]bool{}
+	for _, o := range e.lastOpen {
+		anyOpen[o.Key] = true
+	}
+	e.readDeps(ctx, dr, it, anyOpen)
+	if it.DepFails > 0 {
+		return nil
+	}
+	return it.BlockedBy
 }
 
 // Escalate notifies the human; the rest of the team keeps working.
@@ -900,6 +946,9 @@ func (e *Engine) Ack(id int) (string, error) {
 		return "", fmt.Errorf("no message #%d", id)
 	}
 	m.Closed, m.Resolution = e.Now(), "ack"
+	if a := e.St.Agents[m.From]; m.Kind == state.MsgFailed && a != nil && !a.Failed.IsZero() && !a.Expecting {
+		return fmt.Sprintf("#%d closed. %s still waits for instructions: `sup tell %s \"...\"` to go on, or `sup release %s`.", id, a.Name, a.Name, a.Name), nil
+	}
 	return fmt.Sprintf("#%d closed", id), nil
 }
 

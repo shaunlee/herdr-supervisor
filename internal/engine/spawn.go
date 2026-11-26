@@ -389,7 +389,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 	if it := e.St.Items[p.item.ID]; it != nil {
 		if slot == "worker" {
 			it.WorkerSessions = append(it.WorkerSessions, p.session)
-			it.Takeover = ""
+			it.Takeover, it.WaitedFor = "", nil
 		}
 	}
 	if slot == "reviewer" && p.item.PR > 0 {
@@ -964,8 +964,18 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 			fmt.Fprintf(&b, "Your assignment: %s.\nRead it first: `%s view %s`.\n", ref, issueCmd, it.Key)
 		}
 		fmt.Fprintf(&b, "Your worktree is %s on branch %s (base %s).", wt, branch, e.WT.BaseBranch())
-		if it.Respawns > 0 {
+		switch {
+		case it.Respawns > 0:
 			b.WriteString(" A previous worker on this item exited unexpectedly. Check `git status` and `git log` for existing progress and continue from there.")
+		case len(it.WorkerSessions) > 0:
+			b.WriteString(" A previous worker on this item stopped before opening a PR")
+			if len(it.WaitedFor) > 0 {
+				fmt.Fprintf(&b, ", to wait for %s", strings.Join(it.WaitedFor, ", "))
+				if !it.Priority && len(it.BlockedBy) == 0 {
+					b.WriteString("; that is closed now")
+				}
+			}
+			fmt.Fprintf(&b, ". Check `git status` and `git log` for its progress, merge %s in, and continue from there.", e.WT.BaseBranch())
 		}
 		if it.Kind != state.KindTask && it.Task != "" {
 			b.WriteString("\nExtra instructions from the coordinator: " + it.Task)
