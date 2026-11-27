@@ -109,6 +109,7 @@ coder、writer 和 designer 走 PR 流程，不能用 `sup report done` 直接�
 ## 同時開幾個 agent
 
 - `max_agents` 是每個 repo 的上限，只用來限制開新 issue。reviewer 和替補 worker 不受這個數字限制，否則等 review 的 worker 會佔住名額，reviewer 永遠開不出來，整個 team 卡死。新 PR 開出來時，reviewer 排在新 issue 前面，先把在做的事做完、釋放資源。
+- 每個角色的上限寫在 `[roles.<角色>] max_agents`，例如 `[roles.reviewer] max_agents = 2`。它限制這個角色同時跑幾個 agent，reviewer 和替補 worker 也算在內；沒寫或寫 0 就不限制。只看角色自己的設定，`[roles.default]` 的 `max_agents` 不會套到其他角色。`sup status` 的 `roles:` 那一行列出每個角色目前幾個 agent、上限多少、幾件在排隊（例如 `coder 2/2 (1 waiting) · writer 1 (no cap)`），設了上限的角色沒人用時也會列出來。某個角色滿了，它的工作只是排隊，不會佔用其他角色的名額，協調者也不會收到「卡住」的通知。唯一的例外：項目的 coder 不在了（pane 關掉或被停放），而它的 reviewer 還在等修正，這時補上的 coder 可以超過上限。否則 reviewer 等 coder、coder 又在等 reviewer 名額，兩邊會互相卡死。
 - 全機器的 `max_agents_total` 是總數上限（見[多個 repo](#多個-repo全機器設定與-sup-ls)）。設得很小（例如 1）時，等 review 的 coder 會佔住唯一的名額，reviewer 開不出來。這時 supervisor 會「停放」這個項目閒著的那個 agent：
   - reviewer 被總數擋下時，先關掉等 review 的 coder；修正輪的 coder 被擋下時，先關掉等修正的 reviewer。分支 worktree 保留，輪到它時再開一個新的接手。
   - 被停放的 coder 後面的工作仍歸它：PR 合併（或在流程外被合併、項目被收掉）後，項目進入清理階段，再開一個 coder 接手同一個 worktree 清理資源，而不是直接標成完成。
@@ -337,6 +338,7 @@ effort = "max"
 - `agent`：herdr 能啟動的 agent 種類，例如 `claude`、`codex`、`pi`、`agy`、`grok`、`gemini`、`opencode`、`amp`、`copilot` 等等（完整清單見 `herdr agent start --help`）。
 - `model`：傳給那個 CLI 的模型名稱，格式依 CLI 而定。pi 在多個 provider 都有同名模型時，要寫 `anthropic/claude-haiku-5-5` 這種形式。
 - `effort`：thinking level，例如 `low`、`medium`、`high`、`xhigh`、`max`，能用哪些值依 CLI 而定。
+- `max_agents`：這個角色最多同時幾個 agent，0 或沒寫就不限制（見[同時開幾個 agent](#同時開幾個-agent)）。不從 `[roles.default]` 繼承。
 - `args`：額外加給 worker 的 CLI 參數，接在 agent 種類的 `args` 和角色檔的 `args` 後面。只用在 worker，協調者用的是 `[agents.<種類>] coordinator_args`。跟 `model` 一樣，只有 agent 跟 default 相同時才繼承 `[roles.default]` 的 `args`；角色自己寫了 `args` 就整組取代 default 的，寫 `args = []` 等於不加。帶有接回舊對話的參數（`--resume`、`--continue` 等）時，worker 不會啟動。
 
 繼承規則：

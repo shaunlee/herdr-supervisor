@@ -288,3 +288,43 @@ func TestRoleLabels(t *testing.T) {
 		t.Fatalf("no role picked by label: %q", got)
 	}
 }
+
+// [roles.<role>] max_agents layers like the other role fields: a repo's 0
+// lifts the machine-wide cap, a repo setting only the model keeps it, and
+// [roles.default]'s does not cap other roles.
+func TestRoleCapLayering(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`
+[roles.default]
+max_agents = 1
+[roles.coder]
+max_agents = 3
+[roles.reviewer]
+max_agents = 2
+[roles.writer]
+max_agents = 4
+`), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-cap")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte(`
+[roles.coder]
+model = "opus"
+[roles.reviewer]
+max_agents = 0
+[roles.writer]
+max_agents = -1
+`), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[string]int{"coder": 3, "reviewer": 0, "writer": 0, "researcher": 0, "qa": 0} {
+		if got := c.RoleCap(role); got != want {
+			t.Errorf("%s: cap %d, want %d", role, got, want)
+		}
+	}
+	if Default(root).RoleCap("coder") != 0 {
+		t.Fatal("capped by default")
+	}
+}

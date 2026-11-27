@@ -103,6 +103,10 @@ func (e *Engine) itemWatchdog(now time.Time) {
 			waiting[m.ItemID] = true
 		}
 	}
+	_, capped := e.roleWaits()
+	for _, nd := range capped {
+		waiting[nd.it.ID] = true // in line for its role (max_agents), not stuck
+	}
 	for _, it := range e.St.SortedItems() {
 		key := "stuck-" + it.ID
 		// held stops dispatch, but a worker that reported it cannot go on and
@@ -548,6 +552,7 @@ type need struct {
 	slot     string // worker|reviewer
 	prio     int
 	inFlight bool // work already under way (reviewer, replacement worker): not gated by max_agents
+	deps     depState
 }
 
 func (e *Engine) needs() []need {
@@ -573,31 +578,27 @@ func (e *Engine) needs() []need {
 			if e.adoptWait[it.ID] != 0 {
 				continue // an open PR on its branch may be ours (see syncPRs)
 			}
-			if e.depWait(it) {
-				continue // its dependencies are open or not read yet (checkDeps)
-			}
 			p := base + 1000
 			if it.Priority {
 				p = base + 500
 			}
-			out = append(out, need{it, it.Role, "worker", p, false})
+			// waiting for its dependencies (or their read, see checkDeps): listed, not started
+			out = append(out, need{it: it, role: it.Role, slot: "worker", prio: p, deps: e.depState(it)})
 		case state.PhaseWorking, state.PhaseFixing, state.PhaseCleanup:
 			if it.Worker == "" {
 				if e.adoptWait[it.ID] != 0 {
 					continue // a replacement would redo a PR that may be ours (see syncPRs)
 				}
-				if e.depWait(it) {
-					continue // stopped to wait for other issues, or one was marked since
-				}
 				role := it.Role
 				if it.Kind == state.KindPR || role == "" {
 					role = "coder"
 				}
-				out = append(out, need{it, role, "worker", base, true})
+				// (it may have stopped to wait for other issues, or one was marked since)
+				out = append(out, need{it: it, role: role, slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
 			}
 		case state.PhasePROpen, state.PhaseReviewing:
 			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) {
-				out = append(out, need{it, "reviewer", "reviewer", base, true})
+				out = append(out, need{it: it, role: "reviewer", slot: "reviewer", prio: base, inFlight: true})
 			}
 		}
 	}
@@ -605,39 +606,31 @@ func (e *Engine) needs() []need {
 	return out
 }
 
-// dispatch starts workers for current needs. max_agents only gates *new*
-// items: agents an in-flight item needs (reviewer, replacement worker) are
-// gated by CPU/memory alone. Otherwise workers waiting for review could hold
-// every slot and deadlock the team.
+// dispatch starts workers for current needs, as the slot budget allows.
+// max_agents only gates *new* items: agents an in-flight item needs
+// (reviewer, replacement worker) are gated by CPU/memory alone. Otherwise
+// workers waiting for review could hold every slot and deadlock the team.
 func (e *Engine) dispatch(ctx context.Context, sample capacity.Sample) {
 	if e.draining {
 		return
 	}
-	ns := e.needs()
-	running := len(e.St.Agents)
-	l := e.Cfg.Limits
-	lim := capacity.Limits{MaxAgents: l.MaxAgents, MaxLoad: l.MaxLoad, MaxMem: l.MaxMem, AgentMemMB: l.AgentMemMB}
-	dNew := capacity.Decide(sample, lim, running)
-	lim.MaxAgents = 1 << 20
-	dAny := capacity.Decide(sample, lim, running)
-	e.lastCap, e.lastSample = dNew, sample
-	newLeft, anyLeft, skipped := dNew.Slots, dAny.Slots, 0
-	for _, nd := range ns {
-		if anyLeft <= 0 || (!nd.inFlight && newLeft <= 0) {
-			skipped++
-			continue
+	b := e.budget(sample)
+	e.lastCap, e.lastSample = b.dNew, sample
+	slotWaits, roleWaits := 0, map[string]int{}
+	for _, nd := range e.needs() {
+		switch b.admit(nd) {
+		case startNow:
+			e.startSpawn(ctx, nd)
+		case waitSlot:
+			slotWaits++
+		case waitRole:
+			roleWaits[nd.role]++
 		}
-		anyLeft--
-		newLeft--
-		e.startSpawn(ctx, nd)
 	}
-	if skipped > 0 {
-		reason := dNew.Reason
-		if anyLeft <= 0 {
-			reason = dAny.Reason
-		}
-		e.logf("capacity: %d need(s) waiting (%s)", skipped, reason)
+	if slotWaits > 0 {
+		e.logf("capacity: %d need(s) waiting (%s)", slotWaits, b.slotReason())
 	}
+	e.logRoleWaits(roleWaits)
 }
 
 func (e *Engine) watchdog(now time.Time) {

@@ -159,11 +159,11 @@ func (e *Engine) depControl(it *state.Item) *state.Item {
 }
 
 // checkDeps reads the dependencies of the issues dispatch is about to
-// start, in its order: replacements for a worker that is gone first (like
-// dispatch, not limited by max_agents), then queued ones until it has
-// enough that may start for the free slots; and again for blocked ones once
-// a blocker left the open list (or after a while). anyOpen holds every open
-// issue, in scope or not. Caller holds e.mu.
+// start, in its order and on the same slot budget: an issue whose
+// dependencies are not read yet is read only when the budget would start
+// it, and once clear it takes its slots like the needs before it. Blocked
+// ones are read again once a blocker left the open list (or after a
+// while). anyOpen holds every open issue, in scope or not. Caller holds e.mu.
 func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample capacity.Sample) {
 	dr, ok := e.Tracker.(tracker.DepReader)
 	if !ok {
@@ -173,54 +173,43 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 		e.dropClosedDeps(anyOpen)
 		return
 	}
-	newItems := e.Cfg.Policy.AutoDispatch && !e.St.Paused // replacements go on regardless (see needs)
-	l := e.Cfg.Limits
-	slots := capacity.Decide(sample, capacity.Limits{MaxAgents: l.MaxAgents, MaxLoad: l.MaxLoad, MaxMem: l.MaxMem, AgentMemMB: l.AgentMemMB}, len(e.St.Agents)).Slots
 	now := e.Now()
 	asked := map[string]bool{}
 	for _, o := range e.lastOpen {
 		asked[o.Key] = o.Class == openPending
 	}
-	var replace, queued []*state.Item
+	ns := e.needs()
 	e.depReadable = 0
-	for _, it := range e.St.SortedItems() {
-		if depStage(it) && !it.Held && it.Foreign == nil && !e.St.OwnerWait[it.ID] && e.depGated(it) {
-			if it.Phase == state.PhaseQueued {
-				if !newItems {
-					continue
-				}
-				queued = append(queued, it)
-			} else {
-				replace = append(replace, it)
-			}
-			if len(it.BlockedBy) == 0 || it.DepFails > 0 {
-				e.depReadable++
-			}
+	for _, nd := range ns {
+		if depStage(nd.it) && e.depGated(nd.it) && nd.deps != depsBlocked {
+			e.depReadable++
 		}
 	}
-	free, lookups := 0, 0
-	for _, it := range append(replace, queued...) {
-		blocked := len(it.BlockedBy) > 0 && it.DepFails == 0
-		newItem := it.Phase == state.PhaseQueued
-		switch {
-		case blocked && !e.depRecheckDue(it, anyOpen, asked[it.Key], now):
+	b := e.budget(sample)
+	lookups := 0
+	for _, nd := range ns {
+		switch nd.deps {
+		case depsReady:
+			b.admit(nd)
 			continue
-		case !blocked && newItem && free >= slots:
-			continue
-		case e.depsClear(it):
-			if newItem {
-				free++
+		case depsBlocked:
+			if !e.depRecheckDue(nd.it, anyOpen, asked[nd.it.Key], now) {
+				continue
 			}
-			continue
-		case lookups >= depLookups:
+		case depsUnread:
+			if b.room(nd) != startNow {
+				continue // it could not start now anyway: read when it could
+			}
+		}
+		if lookups >= depLookups {
 			return
 		}
-		lookups += e.readDeps(ctx, dr, it, anyOpen)
+		lookups += e.readDeps(ctx, dr, nd.it, anyOpen)
 		if !e.depsOn() {
 			return
 		}
-		if e.depsClear(it) && newItem {
-			free++
+		if e.depsClear(nd.it) && b.room(nd) == startNow {
+			b.take(nd)
 		}
 	}
 }

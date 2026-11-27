@@ -421,6 +421,9 @@ func cmdStatus(a args) {
 	fmt.Printf("team %s  tracker=%s  coordinator=%s (%s)%s\n", s.Team, trk, s.Coordinator, s.CoordStatus, paused)
 	c := s.Capacity
 	fmt.Printf("capacity: %d free slot(s) for new items: %s  [load %.2f/%dcpu, mem %.0f%%]\n", c.Slots, c.Reason, c.Sample.Load1, c.Sample.NCPU, c.Sample.MemUsed*100)
+	if line := roleUseLine(s.Roles); line != "" {
+		fmt.Println("roles: " + line)
+	}
 	if s.GateReason != "" {
 		fmt.Printf("last launch postponed by machine-wide check: %s\n", s.GateReason)
 	}
@@ -460,6 +463,22 @@ func cmdStatus(a args) {
 	if s.NotifyError != "" {
 		fmt.Printf("WARNING: human notifications are failing: %s\n  enable herdr toasts: [ui.toast] delivery = \"system\" (or \"herdr\") in ~/.config/herdr/config.toml\n", s.NotifyError)
 	}
+}
+
+// roleUseLine: "coder 2/2 (1 waiting) · reviewer 1/2 · writer 1 (no cap)".
+func roleUseLine(roles []engine.RoleUse) string {
+	parts := make([]string, 0, len(roles))
+	for _, r := range roles {
+		p := fmt.Sprintf("%s %d (no cap)", r.Role, r.Running)
+		if r.Max > 0 {
+			p = fmt.Sprintf("%s %d/%d", r.Role, r.Running, r.Max)
+		}
+		if r.Waiting > 0 {
+			p += fmt.Sprintf(" (%d waiting)", r.Waiting)
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, " · ")
 }
 
 func cmdInbox(a args) {

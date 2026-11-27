@@ -184,6 +184,10 @@ type RoleConf struct {
 	// args and the role file's. The coordinator does not use them (see
 	// [agents.<kind>] coordinator_args).
 	Args []string `toml:"args"`
+	// MaxAgents caps how many of the role's agents run at once, in-flight
+	// work (reviewers, replacement workers) included. 0 = no cap. Only the
+	// role's own entry counts, not [roles.default].
+	MaxAgents int `toml:"max_agents"`
 }
 
 type AutoKey struct {
@@ -485,6 +489,9 @@ func overlay(c *Config, path string) error {
 		if set("args") {
 			r.Args = fr.Args
 		}
+		if set("max_agents") {
+			r.MaxAgents = fr.MaxAgents
+		}
 		c.Roles[name] = r
 	}
 	// merge agent kinds field by field so a partial override keeps the defaults
@@ -657,6 +664,11 @@ func (c *Config) Resolve(role, roleKind string) Pick {
 	return p
 }
 
+// RoleCap is how many agents of role may run at once (0 = no cap).
+func (c *Config) RoleCap(role string) int {
+	return max(c.Roles[role].MaxAgents, 0)
+}
+
 // Priority returns this repo's machine-wide priority (by team name or repo path).
 func (c *Config) Priority() int {
 	if p, ok := c.Machine.Priority[c.Root]; ok {
@@ -697,6 +709,7 @@ max_agents_total = 0
 # [roles.reviewer]
 # model = "opus"
 # effort = "max"
+# max_agents = 2         # at most this many of the role at once, reviews included (0 = no cap)
 `
 
 // WriteGlobalTemplate creates the machine-wide config if missing.
@@ -781,6 +794,7 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # [roles.reviewer]
 # model = "opus"
 # effort = "max"
+# max_agents = 2         # at most this many of the role at once, reviews included (0 = no cap; not inherited from [roles.default])
 # [roles.designer]       # designer and ux-audit on claude default to opus, effort high, and drop --disable-slash-commands
 # model = "opus"
 `

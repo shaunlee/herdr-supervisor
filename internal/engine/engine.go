@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -195,20 +197,22 @@ type Engine struct {
 	depsOff       time.Time
 	depFailed     map[string]bool
 	depFailedFrom time.Time
-	depReadable   int             // queued issues whose dependencies are to be read (checkDeps)
-	depBadControl map[string]bool // issues a control read failed on: not asked again until they read
-	lastPRs       []tracker.PR
-	trackerOK     bool
-	lastCap       capacity.Decision
-	lastSample    capacity.Sample
-	screenCheck   map[string]time.Time
-	notifyErr     string
-	gateReason    string // last machine-wide admission refusal
-	saveErr       error  // latest state save failure
-	saveWarned    bool
-	login         string // issue tracker account (claims, assignees)
-	codeLogin     string // code host account (PR authors); differs for Jira + a code host
-	draining      bool   // upgrade in progress: no new spawns
+	depReadable   int // queued issues whose dependencies are to be read (checkDeps)
+	// roleWaitLogged: needs per role last logged as held by its cap
+	roleWaitLogged map[string]int
+	depBadControl  map[string]bool // issues a control read failed on: not asked again until they read
+	lastPRs        []tracker.PR
+	trackerOK      bool
+	lastCap        capacity.Decision
+	lastSample     capacity.Sample
+	screenCheck    map[string]time.Time
+	notifyErr      string
+	gateReason     string // last machine-wide admission refusal
+	saveErr        error  // latest state save failure
+	saveWarned     bool
+	login          string // issue tracker account (claims, assignees)
+	codeLogin      string // code host account (PR authors); differs for Jira + a code host
+	draining       bool   // upgrade in progress: no new spawns
 }
 
 // notify sends a herdr notification to the human; failures are logged and
@@ -566,6 +570,46 @@ type Status struct {
 	OfflineSince *time.Time `json:"offline_since,omitempty"`
 	// Unworked: open issues nobody works on, and why
 	Unworked []OpenIssue `json:"unworked,omitempty"`
+	// Roles: agents per role against its max_agents, for the roles that have
+	// a cap, agents or work waiting for the cap
+	Roles []RoleUse `json:"roles,omitempty"`
+}
+
+type RoleUse struct {
+	Role    string `json:"role"`
+	Running int    `json:"running"`
+	Max     int    `json:"max"`               // 0 = no cap
+	Waiting int    `json:"waiting,omitempty"` // needs held back by the cap
+}
+
+// roleUse is the Status view of the role caps. Caller holds e.mu.
+func (e *Engine) roleUse() []RoleUse {
+	use := map[string]*RoleUse{}
+	get := func(role string) *RoleUse {
+		if use[role] == nil {
+			use[role] = &RoleUse{Role: role, Max: e.Cfg.RoleCap(role)}
+		}
+		return use[role]
+	}
+	for role := range e.Cfg.Roles {
+		if e.Cfg.RoleCap(role) > 0 && e.Roles[role] != nil && role != "coordinator" {
+			get(role) // ([roles.default] and [roles.coordinator] cap nothing: see configWarnings)
+		}
+	}
+	for _, a := range e.St.Agents {
+		get(a.Role).Running++
+	}
+	if !e.offlineLocked() {
+		_, capped := e.roleWaits()
+		for _, nd := range capped {
+			get(nd.role).Waiting++
+		}
+	}
+	out := make([]RoleUse, 0, len(use))
+	for _, role := range slices.Sorted(maps.Keys(use)) {
+		out = append(out, *use[role])
+	}
+	return out
 }
 
 func (e *Engine) Status() Status {
@@ -579,6 +623,7 @@ func (e *Engine) Status() Status {
 		t := e.holdSince
 		s.DeliveryHoldSince = &t
 	}
+	s.Roles = e.roleUse()
 	l := e.Cfg.Limits
 	s.Capacity = capacity.Decide(e.lastSample, capacity.Limits{MaxAgents: l.MaxAgents, MaxLoad: l.MaxLoad, MaxMem: l.MaxMem, AgentMemMB: l.AgentMemMB}, len(e.St.Agents))
 	for _, a := range e.St.SortedAgents() {
@@ -674,7 +719,9 @@ func (e *Engine) TeamInfo() registry.Team {
 		}
 	}
 	if !e.offlineLocked() {
-		t.Pending = len(e.needs()) // offline nothing is dispatched: nothing is waiting for a slot
+		// offline nothing is dispatched: nothing is waiting for a slot (nor
+		// is what waits for its dependencies or its role's cap)
+		t.Pending, _ = e.roleWaits()
 	}
 	for _, it := range e.St.Items {
 		if it.Active() {

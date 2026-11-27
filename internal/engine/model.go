@@ -190,6 +190,11 @@ var KnownAgents = map[string]bool{"pi": true, "claude": true, "codex": true, "ge
 // settings for (no approval bypass, no model/effort flag).
 func (e *Engine) configWarnings() []string {
 	var out []string
+	for _, k := range []string{"default", "coordinator"} {
+		if e.Cfg.Roles[k].MaxAgents != 0 {
+			out = append(out, fmt.Sprintf("[roles.%s] max_agents caps nothing: set it under each role ([roles.coder], [roles.reviewer], ...)", k))
+		}
+	}
 	for k := range e.Cfg.Roles {
 		if k != "default" && k != "coordinator" {
 			if _, ok := e.Roles[k]; !ok {
