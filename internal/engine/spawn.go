@@ -418,7 +418,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 		if it.Phase == state.PhaseCleanup && p.item.Phase != state.PhaseCleanup {
 			// merged or retired after the task prompt went out: it is stale
 			e.handoff(ctx, a, fmt.Sprintf("[supervisor] Change of plan: %s no longer needs that work (its PR was merged or the item was retired). "+
-				"Do not change the code. Clean up every resource created for this work (containers, databases, servers, temp data), then run `sup report cleaned -m \"...\"`.", it.ID))
+				"Do not change the code. Clean up every resource created for this work (containers, databases, servers, temp data)."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", it.ID))
 		}
 	}
 	if tabID != "" {
@@ -943,11 +943,11 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		}
 		fmt.Fprintf(&b, ""+
 			"Follow your role. If you find actionable issues, run `sup report findings --pr %d -m \"...\"`. "+
-			"If there are none, merge the PR, make sure the issue is closed, clean up your resources, and run `sup report merged --pr %d -m \"...\"`.",
+			"If there are none, merge the PR, make sure the issue is closed, clean up your resources, and run `sup report merged --pr %d -m \"...\"`."+leaveScratch,
 			it.PR, it.PR)
 	case it.Phase == state.PhaseCleanup:
 		fmt.Fprintf(&b, "PR #%d for %s is merged. The previous worker exited before cleaning up. Find and remove every resource created for this work "+
-			"(containers, databases, servers, temp data), and leave the worktree with no uncommitted changes or untracked files. Then run `sup report cleaned -m \"...\"`.", it.PR, ref)
+			"(containers, databases, servers, temp data), and leave the worktree with no uncommitted changes or untracked files."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", it.PR, ref)
 	case it.Phase == state.PhaseFixing && it.Findings == "" && it.ConflictTold != "":
 		// sent back before review: only the conflict with the base
 		fmt.Fprintf(&b, "PR #%d (branch %s, your worktree %s): %s", it.PR, branch, wt, e.conflictText(&it, true))

@@ -31,8 +31,9 @@ you have to choose between polished and natural, choose natural.
    them, push, then **reply inline in each finding's thread**: {{.InlineReply}}
    Say what you rewrote; quoting the new sentence is fine. Then run
    `sup report pushed --pr <N> -F <file>`.
-7. **After merge**: delete any drafts or scratch files, outside the worktree and in
-   it (leave no untracked files there), then run `sup report cleaned -m "..."`.
+7. **After merge**: delete any drafts left in the worktree (leave no untracked
+   files there) and leave `$SUP_SCRATCH` to the supervisor, then run
+   `sup report cleaned -m "..."`.
 
 ## Writing rules: remove the AI flavor
 

@@ -388,7 +388,7 @@ func (e *Engine) retire(ctx context.Context, it *state.Item, why string) {
 	}
 	if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready {
 		it.Phase = state.PhaseCleanup
-		note := e.cleanupHandoff(ctx, cd, "[supervisor] "+why+" Stop working on it. Clean up every resource you created for it, then run `sup report cleaned -m \"...\"`.")
+		note := e.cleanupHandoff(ctx, cd, "[supervisor] "+why+" Stop working on it. Clean up every resource you created for it."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.")
 		e.msg(state.MsgFYI, "supervisor", it.ID, why+" Its worker is cleaning up and will be released"+note+".", false)
 		return
 	}
@@ -528,7 +528,7 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			}
 			it.Phase = state.PhaseCleanup
 			if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready {
-				e.cleanupHandoff(ctx, cd, fmt.Sprintf("[supervisor] PR #%d was merged. Clean up every resource you created for this work, then run `sup report cleaned -m \"...\"`.", it.PR))
+				e.cleanupHandoff(ctx, cd, fmt.Sprintf("[supervisor] PR #%d was merged. Clean up every resource you created for this work."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", it.PR))
 			} else if !it.WorkerParked { // a parked worker is respawned to clean up
 				e.finish(ctx, it)
 			}

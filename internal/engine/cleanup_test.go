@@ -163,3 +163,45 @@ func TestCleanedUsesSafeRemoval(t *testing.T) {
 		t.Fatalf("unsaved work not left in place and reported: %+v", o)
 	}
 }
+
+// Every request to clean up tells the agent to leave $SUP_SCRATCH alone: the
+// merge handoff to the coder, the reviewer's merge instructions, and the
+// change of plan sent to a worker whose task went stale (F08).
+func TestCleanupPromptsLeaveScratch(t *testing.T) {
+	x := newHarness(t, nil)
+	toReview(t, x)
+	mustContain(t, x.h.lastPrompt("tm-rev-1"), leaveScratch)
+	x.tr.prs[10].HeadSHA = "def456"
+	x.tr.prs[10].State = "merged"
+	x.report(t, "tm-rev-1", EvMerged, 10, "merged")
+	mustContain(t, x.h.lastPrompt("tm-dev-1"), leaveScratch)
+	// a report that does not fit the cleanup phase is answered with the hint
+	if _, err := x.e.Report(context.Background(), "tm-dev-1", EvPushed, 10, "x"); err == nil {
+		t.Fatal("pushed accepted during cleanup")
+	} else {
+		mustContain(t, err.Error(), leaveScratch)
+	}
+
+	// merged outside the review flow (after findings: no report is due from the reviewer)
+	x = newHarness(t, nil)
+	toReview(t, x)
+	x.report(t, "tm-rev-1", EvFindings, 10, "P1x1\n1. [P1] a.go:1 bad")
+	x.tr.mu.Lock()
+	x.tr.prs[10].State = "merged"
+	x.tr.mu.Unlock()
+	x.reconcile()
+	x.h.setStatus("tm-dev-1", "idle")
+	x.poll()
+	mustContain(t, x.h.lastPrompt("tm-dev-1"), "was merged")
+	mustContain(t, x.h.lastPrompt("tm-dev-1"), leaveScratch)
+
+	// retired while its worker works
+	x = newHarness(t, nil)
+	x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+	x.reconcile()
+	x.e.mu.Lock()
+	x.e.retire(context.Background(), x.e.St.Items["issue-1"], "Issue closed by hand.")
+	x.e.mu.Unlock()
+	mustContain(t, x.h.lastPrompt("tm-dev-1"), "Issue closed by hand.")
+	mustContain(t, x.h.lastPrompt("tm-dev-1"), leaveScratch)
+}

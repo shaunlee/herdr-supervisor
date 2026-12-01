@@ -805,6 +805,7 @@ func TestF08ParkedCoderCleansUpAfterMerge(t *testing.T) {
 		t.Fatal("no coder respawned to clean up")
 	}
 	mustContain(t, x.h.lastPrompt(it.Worker), "is merged")
+	mustContain(t, x.h.lastPrompt(it.Worker), leaveScratch)
 	x.report(t, it.Worker, EvCleaned, 0, "removed the test db")
 	if it.Phase != state.PhaseDone || it.WorkerParked {
 		t.Fatalf("cleanup did not finish the item: phase %s parked %v", it.Phase, it.WorkerParked)
@@ -972,6 +973,7 @@ func TestF08MergedAfterFirstPrompt(t *testing.T) {
 		t.Fatalf("phase %s worker %q", it.Phase, it.Worker)
 	}
 	mustContain(t, x.h.lastPrompt(it.Worker), "Change of plan")
+	mustContain(t, x.h.lastPrompt(it.Worker), leaveScratch)
 }
 
 // F29 (third follow-up): a branch worktree with a removal queued, running or

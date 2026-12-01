@@ -150,7 +150,7 @@ finding.
      b. make sure the linked issue is closed. Close it with a comment referencing
         the PR if the merge did not close it automatically
      c. clean up every test resource **you** created during review (containers,
-        databases, servers, temp data)
+        databases, servers, temp data; leave `$SUP_SCRATCH` to the supervisor)
      d. run `sup report merged --pr <PR> -F <file>`: a summary of what was merged,
         plus the same `Out of scope:` list if you filed follow-up issues
 

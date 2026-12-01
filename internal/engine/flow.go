@@ -69,8 +69,13 @@ var phaseHint = map[string]string{
 	state.PhasePROpen:    "Your PR is waiting for a reviewer; end your turn.",
 	state.PhaseReviewing: "Your PR is under review; end your turn and wait.",
 	state.PhaseFixing:    "Fix the review findings, push, then report `pushed`.",
-	state.PhaseCleanup:   "The PR is merged: clean up and report `cleaned`.",
+	state.PhaseCleanup:   "The PR is merged: clean up and report `cleaned`." + leaveScratch,
 }
+
+// leaveScratch goes with every request to clean up: told to remove its temp
+// files, an agent otherwise empties $SUP_SCRATCH with an rm that stops for the
+// human's confirmation, and the supervisor deletes that directory anyway.
+const leaveScratch = " Leave `$SUP_SCRATCH` to the supervisor, which deletes it."
 
 var ErrUnknownAgent = errors.New("unknown agent (is SUP_AGENT set? only supervisor-spawned workers can report)")
 
@@ -398,7 +403,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		it.Reviewer = ""
 		if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready {
 			note := e.cleanupHandoff(ctx, cd, fmt.Sprintf("[supervisor] PR #%d was merged. Clean up every resource you created "+
-				"for this work (containers, databases, servers, temp data, test accounts). Then run `sup report cleaned -m \"<what you removed>\"`.", prn))
+				"for this work (containers, databases, servers, temp data, test accounts)."+leaveScratch+" Then run `sup report cleaned -m \"<what you removed>\"`.", prn))
 			return "merge verified" + closeNote + note + ". You are being released.", nil
 		}
 		if it.WorkerParked {

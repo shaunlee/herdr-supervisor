@@ -45,9 +45,10 @@ worktree on your own branch, created from `{{.BaseBranch}}`. Stay inside it.
    `pushed` for a head that does not merge.
 4. **Clean up after merge.** When told the PR is merged, tear down everything you
    created for development and testing: containers, compose stacks, databases,
-   background servers, temp files outside the worktree, test data in shared
-   services. Leave the worktree with no uncommitted changes and no untracked
-   files: delete scratch files, logs and test output. Work that is not merged
+   background servers, temp files outside the worktree (except `$SUP_SCRATCH`,
+   which the supervisor deletes), test data in shared services. Leave the
+   worktree with no uncommitted changes and no untracked files: delete logs and
+   test output. Work that is not merged
    keeps the worktree in place for the human to look at. Then run
    `sup report cleaned -m "<what you removed>"`.
    The supervisor removes the worktree and releases your pane afterwards.

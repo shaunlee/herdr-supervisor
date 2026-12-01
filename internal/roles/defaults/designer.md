@@ -73,8 +73,9 @@ the UI comes with a screenshot you looked at.
    `sup report pushed --pr <N> -F <file>`, where the file maps each finding to
    what changed.
 8. **Clean up after merge.** Stop the servers and browsers you started and delete
-   temp files. Leave the worktree with no uncommitted changes and no untracked
-   files. Keep the screenshots under `.supervisor/run/`: they are the record.
+   temp files (except `$SUP_SCRATCH`, which the supervisor deletes). Leave the
+   worktree with no uncommitted changes and no untracked files. Keep the
+   screenshots under `.supervisor/run/`: they are the record.
    Then run `sup report cleaned -m "<what you removed>"`.
 
 ## Checklist

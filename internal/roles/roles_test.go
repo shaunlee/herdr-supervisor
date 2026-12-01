@@ -101,3 +101,42 @@ func TestDependencyRule(t *testing.T) {
 		}
 	}
 }
+
+// Agents leave $SUP_SCRATCH to the supervisor: a cleanup step that reads as
+// "delete your scratch files" has them run rm -rf $SUP_SCRATCH/*, which stops
+// for the human's confirmation every time.
+func TestCleanupLeavesScratchToSupervisor(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, r := range rs {
+		if n == "coordinator" {
+			continue
+		}
+		out, err := r.Render(Vars{Agent: "tm-x-1", Role: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "leave `$SUP_SCRATCH` to the supervisor") {
+			t.Errorf("%s: not told to leave $SUP_SCRATCH alone", n)
+		}
+		if strings.Contains(out, "scratch files") {
+			t.Errorf("%s: told to delete scratch files", n)
+		}
+		if !strings.Contains(out, "leave nothing behind (`$SUP_SCRATCH` is the supervisor's") {
+			t.Errorf("%s: resource rule has no exception for $SUP_SCRATCH", n)
+		}
+	}
+	// the cleanup steps that name temp files outside the worktree say so too
+	for _, n := range []string{"coder", "designer"} {
+		if !strings.Contains(rs[n].Body, "(except `$SUP_SCRATCH`") {
+			t.Errorf("%s: cleanup step deletes temp files without excepting $SUP_SCRATCH", n)
+		}
+	}
+	for _, n := range []string{"writer", "reviewer"} {
+		if !strings.Contains(rs[n].Body, "leave `$SUP_SCRATCH` to the supervisor") {
+			t.Errorf("%s: cleanup step does not leave $SUP_SCRATCH alone", n)
+		}
+	}
+}

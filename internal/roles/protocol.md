@@ -29,7 +29,8 @@ would mangle it. `sup ask` accepts `-F` too.
 your worktree. Put report files, PR and issue bodies, review drafts and other
 temporary files there, never in `/tmp` and never in your worktree. The supervisor
 deletes it when you are released (you may not get the chance to), so keep nothing
-there that must survive.
+there that must survive. Don't delete it or its files yourself, not even when you
+clean up: leave `$SUP_SCRATCH` to the supervisor.
 
 You work in your own git worktree (your current directory). Never edit the main
 checkout at `{{.Repo}}` or another agent's worktree.
@@ -51,7 +52,8 @@ Rules:
    `sup report` or `sup ask`, the supervisor will nudge you and eventually escalate.
 3. **Track the resources you create**: containers, databases, background processes,
    open ports, temp dirs, test accounts, cloud resources. You will be asked to clean
-   them up, and you must leave nothing behind.
+   them up, and you must leave nothing behind (`$SUP_SCRATCH` is the supervisor's
+   to delete).
 4. Non-blocking ideas or bugs found along the way should become follow-up issues
    (`{{.IssueCmd}} create ...`), not scope creep.{{if .IssueBranch}} **Give every issue you
    file the branch your work merges into, `{{.BaseBranch}}`** (`--ref {{.BaseBranch}}`): never
