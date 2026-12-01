@@ -121,6 +121,9 @@ func TestCleanupLeavesScratchToSupervisor(t *testing.T) {
 		if !strings.Contains(out, "leave `$SUP_SCRATCH` to the supervisor") {
 			t.Errorf("%s: not told to leave $SUP_SCRATCH alone", n)
 		}
+		if !strings.Contains(out, "make a new one (`mktemp -d \"$SUP_SCRATCH/run.XXXX\"`)") {
+			t.Errorf("%s: not told how to get an empty dir without deleting", n)
+		}
 		if strings.Contains(out, "scratch files") {
 			t.Errorf("%s: told to delete scratch files", n)
 		}
@@ -141,8 +144,9 @@ func TestCleanupLeavesScratchToSupervisor(t *testing.T) {
 	}
 }
 
-// A path from a variable is deleted only if the variable is set: an empty
-// "$DIR" would turn rm -rf "$DIR"/* into rm -rf /*.
+// rm names what it deletes: a path from a variable is deleted only if the
+// variable is set (an empty "$DIR" turns rm -rf "$DIR"/* into rm -rf /*), and
+// nothing is deleted by a relative path after a cd that may have failed.
 func TestRmGuardsVariablePaths(t *testing.T) {
 	rs, err := Load("")
 	if err != nil {
@@ -158,6 +162,29 @@ func TestRmGuardsVariablePaths(t *testing.T) {
 		}
 		if !strings.Contains(out, "`rm -rf \"${DIR:?}\"`") {
 			t.Errorf("%s: no rule to guard variable paths in rm", n)
+		}
+		// cd there && rm -rf ./* deletes the worktree when the cd fails
+		if !strings.Contains(out, "delete a relative path (`rm -rf ./*`") {
+			t.Errorf("%s: no rule against deleting relative paths after cd", n)
+		}
+	}
+}
+
+// The coordinator, answering a worker's blocked rm, asks for the same form
+// the workers are told to use.
+func TestCoordinatorAsksForGuardedRm(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := rs["coordinator"].Render(Vars{Team: "tm", Agent: "tm-coord", Role: "coordinator", Repo: "/r", Sup: "/bin/sup",
+		Tracker: "gitea", IssueCmd: "gt issue", PRCmd: "gt pr", BaseBranch: "main", MaxRounds: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"When you turn down an `rm`", "`\"${DIR:?}\"`", "no `cd` followed by a", "nothing deleted in `$SUP_SCRATCH`"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("coordinator: blocked-dialog rule lacks %q", want)
 		}
 	}
 }

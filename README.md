@@ -481,7 +481,7 @@ supervisor 先自己數一次：有 finding 沒標嚴重度、或統計對不上
 - 刪 worktree 在背景進行，要等這筆紀錄確實寫進磁碟上的 state 才開始刪（存檔失敗時就先不刪），成功才移除紀錄，所以 daemon 刪到一半重啟，下次也會再刪一次。
 - 還在等刪、正在刪或等重試的 worktree 不會分給新的 agent，派工延後到刪完為止；別的 agent 正在用的 worktree 也不會被刪。pane 關不掉時，它的 worktree 要等 pane 確實關掉才刪，因為 agent 可能還在裡面工作。
 - 刪 worktree 只碰 `.supervisor/worktrees/` 下一層、而且 git 認得的 worktree。
-- 暫存檔：每個 agent 有自己的暫存目錄 `$SUP_SCRATCH`（`.supervisor/run/scratch/<agent>/`，在 worktree 外面），回報檔、PR 和 issue 內文等暫存檔都寫在這裡，不寫 `/tmp`。agent 被釋放時 supervisor 刪掉這個目錄，所以 reviewer 回報 `merged` 後馬上被收掉、來不及自己清也沒關係。agent 的指示也明寫不要自己刪這個目錄：收尾時跑 `rm -rf $SUP_SCRATCH/*` 這類指令，每次都會停下來等人確認。另外，刪除的路徑來自變數時，指示要求寫成 `rm -rf "${DIR:?}"`：變數是空的就直接失敗，不會變成從 `/` 開始刪。pane 關不掉時（agent 可能還在跑），目錄保留到 pane 確實關掉才刪。啟動時目錄一定是空的；啟動失敗或 daemon 當掉留下的，由每小時的掃描刪掉，但要目錄裡所有檔案 24 小時都沒有變動（只改寫既有檔案也算變動），而且沒有還關不掉、或無法確認身分的 pane 可能還在用它，才會刪。
+- 暫存檔：每個 agent 有自己的暫存目錄 `$SUP_SCRATCH`（`.supervisor/run/scratch/<agent>/`，在 worktree 外面），回報檔、PR 和 issue 內文等暫存檔都寫在這裡，不寫 `/tmp`。agent 被釋放時 supervisor 刪掉這個目錄，所以 reviewer 回報 `merged` 後馬上被收掉、來不及自己清也沒關係。agent 的指示也明寫不要自己刪這個目錄或裡面的檔案（需要空目錄就另建一個新的子目錄）：收尾時跑 `rm -rf $SUP_SCRATCH/*` 這類指令，每次都會停下來等人確認。另外，指示要求 `rm` 直接寫出要刪的路徑，不准先 `cd` 再刪 `./*` 這類相對路徑（`cd` 失敗就會刪到自己的 worktree）；路徑來自變數時寫成 `rm -rf "${DIR:?}"`：變數是空的就直接失敗，不會變成從 `/` 開始刪。coordinator 拒絕 worker 的 `rm` 確認時，也照同樣的寫法要求它重寫。pane 關不掉時（agent 可能還在跑），目錄保留到 pane 確實關掉才刪。啟動時目錄一定是空的；啟動失敗或 daemon 當掉留下的，由每小時的掃描刪掉，但要目錄裡所有檔案 24 小時都沒有變動（只改寫既有檔案也算變動），而且沒有還關不掉、或無法確認身分的 pane 可能還在用它，才會刪。
 - 孤兒 worktree：每小時掃一次 `.supervisor/worktrees/`。沒有任何 agent 或進行中的項目在用的 worktree 先記下來，24 小時後仍沒人用，才照下面的規則移除，例如舊版本漏掉的、或 daemon 當掉留下的。因為有改動而原地保留的，之後不再自動碰，留給你決定。
 - 停放時留下的 worktree：項目結束時（正常完成、在流程外被合併或關掉、被收掉），一起照下面的規則移除。
 

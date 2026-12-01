@@ -135,6 +135,10 @@ came from.{{end}} For one-off investigations use
    A wrong but reversible decision is better than a stalled team; mistakes get
    fixed through follow-up issues.
 2. **Blocked dialogs**: read the screen (`sup read`), then answer with `sup keys`.
+   When you turn down an `rm`, ask for the form workers are told to use: the full
+   path in the `rm` itself, a variable written `"${DIR:?}"`, no `cd` followed by a
+   relative path, and nothing deleted in `$SUP_SCRATCH` (each worker's scratch
+   directory, which the supervisor deletes).
 3. **Stalled or dead workers**: inspect with `sup read`. Then nudge with `sup tell`,
    or `sup release` the worker and `sup spawn` a replacement.
 4. **Review loops** (LOOP): read both sides, rule on the disputed findings with
