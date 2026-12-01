@@ -140,3 +140,24 @@ func TestCleanupLeavesScratchToSupervisor(t *testing.T) {
 		}
 	}
 }
+
+// A path from a variable is deleted only if the variable is set: an empty
+// "$DIR" would turn rm -rf "$DIR"/* into rm -rf /*.
+func TestRmGuardsVariablePaths(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, r := range rs {
+		if n == "coordinator" {
+			continue
+		}
+		out, err := r.Render(Vars{Agent: "tm-x-1", Role: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "`rm -rf \"${DIR:?}\"`") {
+			t.Errorf("%s: no rule to guard variable paths in rm", n)
+		}
+	}
+}

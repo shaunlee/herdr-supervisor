@@ -53,7 +53,9 @@ Rules:
 3. **Track the resources you create**: containers, databases, background processes,
    open ports, temp dirs, test accounts, cloud resources. You will be asked to clean
    them up, and you must leave nothing behind (`$SUP_SCRATCH` is the supervisor's
-   to delete).
+   to delete). When a path you delete comes from a variable, write
+   `rm -rf "${DIR:?}"` (or `"${DIR:?}"/*`), never `"$DIR"` or `$DIR`: if the variable is
+   empty, the command then fails instead of deleting from `/`.
 4. Non-blocking ideas or bugs found along the way should become follow-up issues
    (`{{.IssueCmd}} create ...`), not scope creep.{{if .IssueBranch}} **Give every issue you
    file the branch your work merges into, `{{.BaseBranch}}`** (`--ref {{.BaseBranch}}`): never
