@@ -941,6 +941,9 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		if t := scopeText(scopeBase(&it, p.head), p.head); t != "" {
 			b.WriteString(t + "\n")
 		}
+		if it.Direction != "" {
+			b.WriteString(reviewDirectionText(&it, e.Cfg.RunDir()))
+		}
 		fmt.Fprintf(&b, ""+
 			"Follow your role. If you find actionable issues, run `sup report findings --pr %d -m \"...\"`. "+
 			"If there are none, merge the PR, make sure the issue is closed, clean up your resources, and run `sup report merged --pr %d -m \"...\"`."+leaveScratch,
@@ -958,6 +961,10 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		}
 		fmt.Fprintf(&b, "PR #%d (branch %s, your worktree %s) has review findings to fix%s:\n\n%s\n\n"+
 			"Fix them, run the tests, push to the same branch, then run `sup report pushed --pr %d -m \"...\"`.", it.PR, branch, wt, tally, it.Findings, it.PR)
+		if e.directionMissing(&it) {
+			b.WriteString(" A human looks at the PR again before it is reviewed. First post what they asked for on the PR as a comment, so it is on record; " +
+				"when you push, show the new after screenshots in it as images (" + tracker.Images(e.Tracker.Name(), it.ID) + ").")
+		}
 		if len(it.Conflicts) > 0 && it.ConflictTold != "" && headOf(it.ConflictTold) == headOf(it.ConflictSeen) {
 			b.WriteString("\n\nAlso: " + e.conflictText(&it, false))
 		}
@@ -972,6 +979,8 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 			fmt.Fprintf(&b, " This work belongs on %s, not %s: open the PR against %s.", it.Base, e.WT.BaseBranch(), it.Base)
 		}
 		switch {
+		case it.OptionsAt > 0 && len(it.WorkerSessions) == it.OptionsAt:
+			b.WriteString(" The previous worker on this item only made design options, so there is no progress to continue: start from the issue and what the human said below.")
 		case it.Respawns > 0:
 			b.WriteString(" A previous worker on this item exited unexpectedly. Check `git status` and `git log` for existing progress and continue from there.")
 		case len(it.WorkerSessions) > 0:
@@ -987,8 +996,16 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 		if it.Kind != state.KindTask && it.Task != "" {
 			b.WriteString("\nExtra instructions from the coordinator: " + it.Task)
 		}
-		b.WriteString("\nFollow your role lifecycle. When the PR is open, run `sup report pr --pr <number> -m \"...\"`.")
-		if it.Kind == state.KindTask {
+		switch {
+		case e.directionMissing(&it):
+			b.WriteString(optionsText(&it, e.Tracker.Name(), filepath.Join(e.Cfg.RunDir(), p.name+"-shots")))
+		case it.Direction != "":
+			b.WriteString(directionText(&it, e.Tracker.Name(), e.Cfg.RunDir()))
+			fallthrough
+		default:
+			b.WriteString("\nFollow your role lifecycle. When the PR is open, run `sup report pr --pr <number> -m \"...\"`.")
+		}
+		if it.Kind == state.KindTask && !e.directionMissing(&it) {
 			b.WriteString(" If this task calls for no change to the repository, report the result with `sup report done -m \"...\"` instead.")
 		}
 	default:

@@ -18,7 +18,8 @@ configured through the `SUP_SOCKET` and `SUP_AGENT` environment variables.
 | Progress note for a long task (optional) | `sup report progress -m "..."` |
 | You can't continue (environment broken, task impossible) | `sup report failed -m "what happened, what you tried"` |
 
-Events: `pr`, `pushed`, `findings`, `merged`, `cleaned`, `done`, `progress`, `failed`.
+Events: `pr`, `pushed`, `findings`, `merged`, `cleaned`, `done`, `options` (design
+options posted, when your assignment asks for them), `progress`, `failed`.
 
 For anything longer than one line, or text containing backticks, `$` or quotes,
 write it to a file in `$SUP_SCRATCH` and pass `-F <file>` (`-F -` reads stdin, e.g.

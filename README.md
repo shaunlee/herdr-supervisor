@@ -56,7 +56,7 @@ sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab
 
 ## 一個 issue 怎麼走完
 
-1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder（對應可在 `[policy.role_by_label]` 改）。repo 自己的分類 label（例如 `infra`、`app`）不影響角色，所以協調者和 worker 開給 coder 以外角色的 issue 時，會在這些 label 之外再加上角色 label；repo 還沒有這個 label 就先建，因為 tracker 可能直接丟掉不認得的 label、不報錯。issue 還在等第一個 worker 時改了 label，角色會跟著改；用 `sup assign` 或 `sup spawn` 指定過角色的不受 label 影響。issue 標了「blocked by」別的 issue 時（Gitea、GitHub 的依賴），等那些 issue 都關了才派（見[開著的 issue 都要有著落](#開著的-issue-都要有著落)）。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
+1. **派工。** 新 issue 進來，按 label 選角色：`docs`、`writing`、`blog` 給 writer，`research` 給 researcher，`design`、`design-fix`、`ui`、`ux` 給 designer，`ux-audit` 給 ux-audit，其他給 coder（對應可在 `[policy.role_by_label]` 改）。repo 自己的分類 label（例如 `infra`、`app`）不影響角色，所以協調者和 worker 開給 coder 以外角色的 issue 時，會在這些 label 之外再加上角色 label；repo 還沒有這個 label 就先建，因為 tracker 可能直接丟掉不認得的 label、不報錯。issue 還在等第一個 worker 時改了 label，角色會跟著改；用 `sup assign` 或 `sup spawn` 指定過角色的不受 label 影響。issue 標了「blocked by」別的 issue 時（Gitea、GitHub 的依賴），等那些 issue 都關了才派（見[開著的 issue 都要有著落](#開著的-issue-都要有著落)）。supervisor 先認領 issue（見[認領](#認領單人與多人開發)），為 worker 建一個獨立的 worktree（`.supervisor/worktrees/<agent>`，分支 `sup/issue-N`），在角色的 tab 裡 split 一個 pane，啟動 agent，再送出任務。
 2. **開 PR。** worker 開 PR 後執行 `sup report pr --pr N`。supervisor 向 tracker 核對這個 PR（見 [PR 的核對](#pr-的核對)），也檢查它跟 base 有沒有衝突（見[衝突](#衝突)），通過後開 reviewer。reviewer 拿到 PR head 的 detached checkout，任務裡寫明這一輪要審的 commit。
 3. **review。** reviewer 把每條 finding 貼成 inline comment，開頭標嚴重度 `[P0]`～`[P3]`，review 摘要第一行寫這一輪的統計，然後 `sup report findings`，附上同樣的統計和每條 finding 的 comment id。supervisor 逐條核對（見 [review 回報的核對](#review-回報的核對)），通過後把 findings 轉給 coder、通知協調者。什麼算 finding 以 issue 為準（見 [review 的範圍](#review-的範圍)）。
 4. **修正與重審。** coder 修完，在每條 comment 的討論串裡回覆，再 `sup report pushed`。重審由同一個 reviewer 做，只看上一輪審完之後的改動（見[重審](#重審)）。
@@ -146,10 +146,19 @@ qa 不會一口氣做完整個範圍，而是先規劃、再分步驟進行：
 兩個角色的分工：
 
 - **designer** 負責設計和改 UI，走 PR 流程，跟 coder 一樣經過 review。改之前和改之後各評一次分，PR 附上前後截圖和評分對照。它照專案的設計系統（`DESIGN.md`、design tokens、元件庫）改，沒有 issue 要求的風格改動不做。專案還沒有設計系統時，先把現有的整理成 `DESIGN.md`。需要改業務邏輯、API 或資料時，designer 不自己改，而是開 issue 給 coder。
+- **先由人選方向**：designer 不會照自己的判斷直接做到合併。流程是：
+  1. 第一個 designer 拍下現況（before），做 2 到 3 個方向的 mockup（圖存在 `.supervisor/run/<agent>-shots/`，不會隨 agent 釋放刪掉），以圖片貼到 issue 上，回報 `sup report options` 後就被釋放，不佔名額。它的 worktree 必須保持乾淨，接手的 designer 從乾淨的狀態開始做。
+  2. 項目停在「等人選方向」（`sup status` 顯示 `choosing`），sup 通知你，協調者也會收到一則 `PICK A DESIGN DIRECTION` 訊息。這則訊息算是要你決定的事：之後的提醒發給你，不會一直催協調者（通知發不出去時例外：改由協調者在對話裡告訴你，它也會一直被提醒）；通知發得出去時，`sup ls` 也把它算在要人決定的事項裡。等待期間認領的心跳回報 `choosing`，別台機器的 sup 不會把它當成被丟下的工作。
+  3. 你看完 issue 上的圖告訴協調者，由它照你的話執行：`sup pick <item> "選 B，標誌小一點"` 會派新的 designer 照這個方向做；`sup pick <item> --again "都太花，要更簡潔"` 會帶著你的意見重出方向；想保留現在的設計就關掉 issue（已經有 PR 的話連 PR 一起關）。協調者的指示寫明只能轉達你的選擇、不能自己選，`sup answer`、`sup ack`、`sup unhold` 都結不掉這則訊息；但 sup 分不出指令是你還是協調者下的，這一點靠的是指示。
+  4. 做的 designer 先看選中的圖，把你選的方向留言到 issue 上留紀錄，再照著實作、開 PR，PR 裡同樣以圖片附上前後截圖和路徑。reviewer 會拿 after 截圖和你選的方向比對，不一致就當成 `[P1]` 退回。`--again` 的意見也由接手的 designer 先留言到 issue 或 PR 上。sup 自己不會在 tracker 上留言。
+
+  沒選方向之前，sup 不會派 reviewer，所以不會被合併：designer 沒出方向就開了 PR、PR 是被認領進來的、或是開這個功能前就已經在做的，都會停下來，把那支 PR 的 before/after 當成唯一的選項等你決定；`--again` 會派 designer 照你的意見改那支 PR，改完再給你看一次。開這個功能前已經在 review 的不受影響。item 結束後還開著、沒人選過的設計 PR，就算開了 `review_external_prs` 也不會被當成外部 PR 審查合併，而是請協調者關掉。用 `sup spawn designer -m` 指派的 task 沒有 issue 可以貼選項，不走這一關。issue 做完後又被重開，會重新出方向、重新選。小改動不需要選方向時，在 issue 加上 `design-fix` label（ux-audit 開的嚴重度 1、2 問題會自己加），或在派工前先 `sup pick <item> "照 issue 描述做"`，designer 就直接照 issue 實作，reviewer 拿 issue 的描述比對；這種情況不會被寫成「人選的方向」。label 只在 issue 還沒派出去時有效：designer 開始出選項之後才貼上的不算（免得 agent 自己貼 label 跳過選方向），這時要免選就用 `sup pick`。給 agent 看的 label 對照表裡不列 `design-fix`，其他 agent 開設計 issue 時不會順手貼上它而跳過選方向。這個關卡是 `[roles.<角色>] pick_direction`，designer 預設開，設 `false` 關掉；其他走 PR 的角色（writer、coder）也可以打開。
+
+  圖片放在 tracker 上，換一台裝置也看得到：Gitea 用 `gt issue attachment upload` 上傳成附件，在留言和 PR 內文裡直接顯示（圖片連結跟 Gitea 其他頁面的連結一樣，用它設定的 `ROOT_URL`）；GitHub 的 `gh` 不能上傳圖片，designer 把圖推到另一個分支 `sup-shots/<item>` 再連過去（未實測），這個分支不會自動刪；其他 tracker 還沒有驗證過的上傳方式，只會列出本機路徑。
 - **ux-audit** 在 base 分支的 detached checkout 上評分，什麼都不改。開一個加了 `ux-audit` label 的 issue，寫明要評哪些畫面或流程（或整個產品），就會派給它；也可以用 `sup spawn ux-audit -m "評分範圍"` 直接開。跟 qa 一樣先規劃、再分步驟做，報告寫在 `.supervisor/run/<agent>-ux-audit.md`。問題的開法：
   - 嚴重度 2 以上的，每個問題開一個 `UX: ` issue；
   - 嚴重度 1 的，同一個畫面合成一個 issue；
-  - UI 就能修的加 `design` label 交給 designer，要改邏輯的不加 label，交給 coder。
+  - UI 就能修的交給 designer：嚴重度 1、2 加 `design-fix`（修法已經寫清楚，直接做，不用先選方向），嚴重度 3、4 加 `design`（要重新設計，先出方向由你選）。要改邏輯的不加 label，交給 coder。
 
 **skill**：使用者或專案有裝 `ui-ux-pro-max`、`impeccable` 時，兩個角色會優先用它們，其次用其他設計類 skill；都沒有就照角色檔內建的檢查清單做，評分格式不變。
 
@@ -223,9 +232,9 @@ supervisor 只在協調者閒置、畫面幾秒內沒有變化、輸入框也是
 | `sup version` / `sup upgrade` / `sup reload` | 見[升級 sup](#升級-sup熱升級) |
 | `sup roles [export]` | 列出角色解析後的設定 / 把內建角色檔複製出來改 |
 
-**協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
+**協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`pick <item> "人的選擇" [--again]`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
 
-**worker**：`sup report <pr|pushed|findings|merged|cleaned|done|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
+**worker**：`sup report <pr|pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
 
 **離線：`sup offline` / `sup online [--force]`。** 筆電要離開網路（或闔上螢幕帶走）之前執行 `sup offline`，回到有網路的地方再執行 `sup online`。兩個指令預設作用在這台機器上你所有正在跑的 team，`--repo DIR` 只作用在一個。離線期間需要網路的事都停下來，也不打擾任何人；`sup online` 先核對所有權再讓 agent 繼續。細節見[離線與上線](#離線與上線)。
 
@@ -339,6 +348,7 @@ effort = "max"
 - `model`：傳給那個 CLI 的模型名稱，格式依 CLI 而定。pi 在多個 provider 都有同名模型時，要寫 `anthropic/claude-haiku-5-5` 這種形式。
 - `effort`：thinking level，例如 `low`、`medium`、`high`、`xhigh`、`max`，能用哪些值依 CLI 而定。
 - `max_agents`：這個角色最多同時幾個 agent，0 或沒寫就不限制（見[同時開幾個 agent](#同時開幾個-agent)）。不從 `[roles.default]` 繼承。
+- `pick_direction`：先出方向、由人選定後才實作和 review（見[設計與 UX 評分](#設計與-ux-評分designerux-audit)）。designer 預設開，其他角色預設關；只對走 PR 的角色有效，寫在不走 PR 的角色或 `[roles.default]` 會在 `sup status` 警告。不從 `[roles.default]` 繼承。
 - `args`：額外加給 worker 的 CLI 參數，接在 agent 種類的 `args` 和角色檔的 `args` 後面。只用在 worker，協調者用的是 `[agents.<種類>] coordinator_args`。跟 `model` 一樣，只有 agent 跟 default 相同時才繼承 `[roles.default]` 的 `args`；角色自己寫了 `args` 就整組取代 default 的，寫 `args = []` 等於不加。帶有接回舊對話的參數（`--resume`、`--continue` 等）時，worker 不會啟動。
 
 繼承規則：

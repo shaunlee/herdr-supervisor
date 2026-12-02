@@ -77,6 +77,23 @@ func NewIssue(trackerName, branch string) string {
 	return "create an issue with your tracker's CLI or API"
 }
 
+// Images says how an agent shows screenshots in an issue or PR comment, so
+// a human sees them on any device (ref names the item, e.g. issue-12).
+func Images(trackerName, ref string) string {
+	if IssueHost(trackerName) != CodeHost(trackerName) {
+		return "this tracker has no tested way to upload images: list each image's absolute path instead"
+	}
+	switch trackerName {
+	case "gitea":
+		return "upload each image with `gt issue attachment upload <N> <file> --json url` (N: the issue's or the PR's number), " +
+			"then show it with `![<caption>](<url>)`, the URL it prints"
+	case "github":
+		return "`gh` cannot upload images: commit them to the branch `sup-shots/" + ref + "` (not your work branch; `git worktree add` it outside your worktree), " +
+			"push it, and show each with `![<caption>](https://github.com/<owner>/<repo>/blob/sup-shots/" + ref + "/<file>?raw=true)` (untested)"
+	}
+	return "this tracker has no tested way to upload images: list each image's absolute path instead"
+}
+
 // Labels says how an agent puts a label on an issue it files (or on an
 // existing one), and how it creates a label the repository does not have yet
 // ("" where labels need no setup).

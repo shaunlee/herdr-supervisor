@@ -188,3 +188,39 @@ func TestCoordinatorAsksForGuardedRm(t *testing.T) {
 		}
 	}
 }
+
+// The designer shows its screenshots as images (the tracker's way), and the
+// coordinator passes on a human's pick, never makes one.
+func TestDesignDirectionInRoles(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := Vars{Team: "tm", Agent: "tm-des-1", Role: "designer", Repo: "/r", Sup: "/bin/sup", Tracker: "gitea",
+		IssueCmd: "gt issue", PRCmd: "gt pr", BaseBranch: "main", MaxRounds: 5, Images: "IMAGES-HOWTO"}
+	out, err := rs["designer"].Render(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"human can open on any device (IMAGES-HOWTO)", "`sup report options`", "`options` (design"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("designer lacks %q", want)
+		}
+	}
+	v.Role = "ux-audit"
+	if out, err = rs["ux-audit"].Render(v); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "severity 1 or 2, where your fix says exactly what to change") {
+		t.Error("ux-audit not told to label small fixes design-fix")
+	}
+	v.Role = "coordinator"
+	if out, err = rs["coordinator"].Render(v); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"`sup pick <item> \"the human's choice\"`", "yourself, not even to keep the team moving"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("coordinator lacks %q", want)
+		}
+	}
+}

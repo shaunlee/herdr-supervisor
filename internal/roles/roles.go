@@ -54,6 +54,7 @@ type Vars struct {
 	NewIssue                            string // how to file a follow-up issue
 	MergeCmd                            string // merge pinned to the reviewed commit
 	IssueRef                            string // how a report names an issue: "#<number>" or "PROJ-123"
+	Images                              string // how to show screenshots in an issue or PR comment (tracker.Images)
 	// Which label sends an issue to which role (config role_by_label), how to
 	// put a label on an issue, and how to create a missing one ("" if not needed).
 	RoleLabels, LabelAdd, LabelCreate string

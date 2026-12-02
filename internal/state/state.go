@@ -25,6 +25,7 @@ const (
 	PhasePROpen    = "pr_open"   // PR exists, reviewer pending
 	PhaseReviewing = "reviewing" // reviewer active
 	PhaseFixing    = "fixing"    // coder fixing findings
+	PhaseChoosing  = "choosing"  // waits for a human to pick the design direction (sup pick)
 	PhaseCleanup   = "cleanup"   // merged; coder cleaning up
 	PhaseDone      = "done"
 	PhaseFailed    = "failed" // needs coordinator decision
@@ -207,6 +208,18 @@ type Item struct {
 	// changed after a branch was made); it is not dispatched then.
 	Base    string `json:"base,omitempty"`
 	BaseWhy string `json:"base_why,omitempty"`
+	// Direction: the design direction a human picked (sup pick), for roles
+	// that pick one (pick_direction); nothing is reviewed before it is set.
+	// Redo: the human's feedback asking for new options.
+	Direction string `json:"direction,omitempty"`
+	Redo      string `json:"redo,omitempty"`
+	// OptionsAt: len(WorkerSessions) when the last options were posted. The
+	// worker that comes right after starts from the pick, not from its
+	// predecessor's progress: that one only made options.
+	OptionsAt int `json:"options_at,omitempty"`
+	// SpelledOut: no human picked the direction; the issue spells out the
+	// fix (design-fix) and is built as it says.
+	SpelledOut bool `json:"spelled_out,omitempty"`
 }
 
 // Seen is since when an open issue has been in one state nobody works on.

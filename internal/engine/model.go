@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"github.com/shaun/supervisor/internal/config"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/shaun/supervisor/internal/config"
 )
 
 // Claim comments name the model an agent runs on. Before the agent starts,
@@ -193,6 +196,11 @@ func (e *Engine) configWarnings() []string {
 	for _, k := range []string{"default", "coordinator"} {
 		if e.Cfg.Roles[k].MaxAgents != 0 {
 			out = append(out, fmt.Sprintf("[roles.%s] max_agents caps nothing: set it under each role ([roles.coder], [roles.reviewer], ...)", k))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(e.Cfg.Roles)) {
+		if v := e.Cfg.Roles[k].PickDirection; v != nil && *v && (k == "default" || k == "coordinator" || e.Roles[k] != nil && !e.prFlow(k)) {
+			out = append(out, fmt.Sprintf("[roles.%s] pick_direction does nothing: only roles that ship through a PR (designer, writer, coder) pick a direction", k))
 		}
 	}
 	for k := range e.Cfg.Roles {

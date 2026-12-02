@@ -36,6 +36,7 @@ type fakeHerdr struct {
 	closed        []string
 	tabs          map[string]string // tab id -> label
 	notes         []string
+	notifyErr     error                        // Notify fails with it (toasts off)
 	startArgs     map[string][]string          // launch args per agent
 	startStatus   string                       // agent status right after start (default idle)
 	defaultScreen string                       // screen of newly started agents
@@ -307,7 +308,7 @@ func (f *fakeHerdr) Notify(ctx context.Context, title, body, sound string) error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.notes = append(f.notes, title+": "+body)
-	return nil
+	return f.notifyErr
 }
 
 func (f *fakeHerdr) setStatus(name, st string) {

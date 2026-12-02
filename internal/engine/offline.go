@@ -36,7 +36,7 @@ func trackerBound(event string, it *state.Item) bool {
 // workflowEvent: a report that moves an item along (not progress, ask or failed).
 func workflowEvent(event string) bool {
 	switch event {
-	case EvPR, EvPushed, EvFindings, EvMerged, EvDone, EvCleaned:
+	case EvPR, EvPushed, EvFindings, EvMerged, EvDone, EvCleaned, EvOptions:
 		return true
 	}
 	return false

@@ -280,6 +280,12 @@ type heartbeat struct {
 
 // Heartbeats rewrites our active claim comments so other machines can tell a
 // long-running task (tests for hours) from an abandoned claim.
+// beatChoosing: the claim's item waits for a human to pick its design
+// direction. Like "working", that is no abandoned claim, however long.
+const beatChoosing = "choosing"
+
+func underWay(status string) bool { return status == "working" || status == beatChoosing }
+
 func (e *Engine) Heartbeats(ctx context.Context) {
 	e.mu.Lock()
 	off := e.offlineLocked()
@@ -313,6 +319,9 @@ func (e *Engine) heartbeats(ctx context.Context) {
 			status = "working"
 		} else if a := e.St.Agents[it.Reviewer]; a != nil && a.Ready {
 			status = "working"
+		}
+		if it.Phase == state.PhaseChoosing {
+			status = beatChoosing
 		}
 		if it.Held {
 			status = "held"
@@ -721,7 +730,7 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 	local := owner.Host == e.Host
 	solo := e.Cfg.Policy.Mode != "team"
 	hbTimeout := e.Cfg.Timing.HeartbeatTimeout.Duration
-	freshWorking := !owner.BeatAt.IsZero() && now.Sub(owner.BeatAt) <= hbTimeout && owner.Status == "working"
+	freshWorking := !owner.BeatAt.IsZero() && now.Sub(owner.BeatAt) <= hbTimeout && underWay(owner.Status)
 	ownAccount := owner.Login != "" && e.login != "" && strings.EqualFold(owner.Login, e.login)
 
 	// Unambiguous only when that sup's process is gone: the registry drops
@@ -754,7 +763,7 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 	if !owner.BeatAt.IsZero() {
 		age := now.Sub(owner.BeatAt)
 		switch {
-		case age <= hbTimeout && owner.Status == "working":
+		case age <= hbTimeout && underWay(owner.Status):
 			f.Since = now // alive and working: never stale
 			delete(e.St.Notices, key)
 		case age <= hbTimeout:

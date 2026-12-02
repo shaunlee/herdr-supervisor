@@ -415,6 +415,8 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 			return openPending, it.BaseWhy, ""
 		case it.Held:
 			return openHeld, "held: " + orElse(it.HeldWhy, "no reason given"), ""
+		case it.Phase == state.PhaseChoosing:
+			return openWorking, "waits for a human to pick its design direction", ""
 		case !depStage(it):
 			return openWorking, it.Phase, ""
 		case e.depGated(it) && e.depsOn() && it.DepFails >= depFailAsk:

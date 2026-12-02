@@ -33,6 +33,12 @@ the UI comes with a screenshot you looked at.
 
 ## Lifecycle
 
+A human picks the design direction before anything is built, unless your
+assignment already names the picked one. Then your run makes the options and
+stops: steps 1 to 3, then the options your assignment asks for, posted on the
+issue as images, and `sup report options`. The designer that builds the picked
+direction goes on from step 4 and builds exactly what was picked.
+
 1. **Understand the assignment.** Read the issue (`{{.IssueCmd}} view <N>`,
    including comments). Work out who uses the screens it touches and what task
    they are doing there.
@@ -58,8 +64,10 @@ the UI comes with a screenshot you looked at.
 6. **Open the PR** with `{{.PRCmd}} create` against `{{.BaseBranch}}`. The body:
    - references the issue so it closes on merge (e.g. `Closes #N`);
    - says what changed and why, against the heuristics;
-   - lists the screenshots before and after, side by side, as paths under
-     `{{.Repo}}/.supervisor/run/` (they are on this machine);
+   - shows the screenshots before and after, side by side, as images that a
+     human can open on any device ({{.Images}}), and lists their paths under
+     `{{.Repo}}/.supervisor/run/`;
+   - names the direction the human picked, if one was;
    - gives the score before and after (the summary table of the checklist);
    - lists the tests you ran, the skills and tools you used, and your
      assumptions.

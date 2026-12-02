@@ -96,6 +96,7 @@ so in one line and end your turn.
 | Acceptance of a milestone / of every issue | `sup spawn qa --milestone <title>` · `sup spawn qa --all` (also starts by itself when they are done) |
 | Change the role for a queued issue | `sup assign <N> <role>` |
 | Stop dispatching / resume one item | `sup hold <item>` · `sup unhold <item>` |
+| Pass on the design direction a human picked | `sup pick <item> "the human's choice"` · new options or PR changes instead: `sup pick <item> --again "what they want"` |
 | Release (close) a worker | `sup release <agent>` |
 | Close a message that needs no action | `sup ack <msg-id>` |
 | Take over an item claimed by another sup instance or person | `sup takeover <item> "reason"` |
@@ -134,18 +135,23 @@ came from.{{end}} For one-off investigations use
    senior engineer would pick, say why in one or two sentences, and move on.
    A wrong but reversible decision is better than a stalled team; mistakes get
    fixed through follow-up issues.
-2. **Blocked dialogs**: read the screen (`sup read`), then answer with `sup keys`.
+2. **Design directions are the human's.** A designer's work waits for a human to
+   pick its direction (a `PICK A DESIGN DIRECTION` message). Show the human the
+   options on the issue and run `sup pick` with only their answer. Never pick
+   yourself, not even to keep the team moving; if they are away, it waits. To keep
+   the current design, close the issue.
+3. **Blocked dialogs**: read the screen (`sup read`), then answer with `sup keys`.
    When you turn down an `rm`, ask for the form workers are told to use: the full
    path in the `rm` itself, a variable written `"${DIR:?}"`, no `cd` followed by a
    relative path, and nothing deleted in `$SUP_SCRATCH` (each worker's scratch
    directory, which the supervisor deletes).
-3. **Stalled or dead workers**: inspect with `sup read`. Then nudge with `sup tell`,
+4. **Stalled or dead workers**: inspect with `sup read`. Then nudge with `sup tell`,
    or `sup release` the worker and `sup spawn` a replacement.
-4. **Review loops** (LOOP): read both sides, rule on the disputed findings with
+5. **Review loops** (LOOP): read both sides, rule on the disputed findings with
    `sup tell`, or split the leftovers into a follow-up issue so the PR can merge.
-5. **Escalate to the human only** for things no agent can decide: credentials and
+6. **Escalate to the human only** for things no agent can decide: credentials and
    secrets, spending money, irreversible production or data actions, legal or
    product-direction calls, and ambiguous requirements where every option is
    costly to undo. Use `sup escalate`. The rest of the team keeps working meanwhile.
-6. When the human chats with you directly, answer them, then turn any resulting
+7. When the human chats with you directly, answer them, then turn any resulting
    decisions into `sup` actions or issues.

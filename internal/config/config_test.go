@@ -328,3 +328,42 @@ max_agents = -1
 		t.Fatal("capped by default")
 	}
 }
+
+// pick_direction: on for designer unless a layer turns it off, off for the
+// rest unless one turns it on; [roles.default] turns nothing on.
+func TestPickDirectionLayering(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`
+[roles.default]
+pick_direction = true
+[roles.writer]
+pick_direction = true
+[roles.ux-audit]
+pick_direction = true
+`), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-pick")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte(`
+[roles.designer]
+model = "sonnet"
+[roles.ux-audit]
+pick_direction = false
+`), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[string]bool{"designer": true, "writer": true, "ux-audit": false, "coder": false} {
+		if got := c.PicksDirection(role); got != want {
+			t.Errorf("%s: picks direction %v, want %v", role, got, want)
+		}
+	}
+	os.WriteFile(Path(root), []byte("[roles.designer]\npick_direction = false\n"), 0o644)
+	if c, err = Load(root); err != nil || c.PicksDirection("designer") {
+		t.Fatalf("designer still picks a direction after the repo turned it off (err %v)", err)
+	}
+	if !Default(root).PicksDirection("designer") || Default(root).PicksDirection("coder") {
+		t.Fatal("built-in default wrong")
+	}
+}

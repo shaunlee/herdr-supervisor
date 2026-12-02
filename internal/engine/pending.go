@@ -466,6 +466,7 @@ func (e *Engine) updateFromIssue(ctx context.Context, it *state.Item, is tracker
 	migrateTestScope(it)
 	it.FullTestsLabel = label
 	e.applyTestScope(ctx, it)
+	e.fixLabelDirection(it, is.Labels)
 }
 
 // baseSyncEvery: how often the local base branch is checked against origin

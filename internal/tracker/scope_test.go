@@ -82,3 +82,23 @@ func TestJiraWholeScopeIgnoresJQLFilter(t *testing.T) {
 		t.Fatalf("milestone count narrowed by jira_jql: %q", queries)
 	}
 }
+
+// Screenshots go where a human sees them on any device; where no way to
+// upload is tested, the agent lists paths and does not guess.
+func TestImages(t *testing.T) {
+	for name, want := range map[string]string{
+		"gitea":       "`gt issue attachment upload <N> <file> --json url`",
+		"github":      "sup-shots/issue-5",
+		"gitlab":      "list each image's absolute path",
+		"jira+gitea":  "list each image's absolute path",
+		"jira+github": "list each image's absolute path",
+		"none":        "list each image's absolute path",
+	} {
+		if got := Images(name, "issue-5"); !strings.Contains(got, want) {
+			t.Errorf("%s: %q lacks %q", name, got, want)
+		}
+	}
+	if !strings.Contains(Images("gitea", "issue-5"), "`![<caption>](<url>)`") {
+		t.Error("gitea images not shown inline")
+	}
+}

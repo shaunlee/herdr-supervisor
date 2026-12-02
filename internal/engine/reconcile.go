@@ -80,6 +80,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.checkDeps(ctx, anyOpen, sample)
 	}
 	e.retryLeftovers(ctx)
+	e.gateDirections(ctx)
 	e.dispatch(ctx, sample)
 	if e.trackerOK {
 		e.lastOpen = e.classifyOpen(issues)
@@ -130,6 +131,13 @@ func (e *Engine) itemWatchdog(now time.Time) {
 			continue
 		}
 		why := fmt.Sprintf("phase %s, worker %q, reviewer %q", it.Phase, it.Worker, it.Reviewer)
+		if it.Phase == state.PhaseChoosing {
+			e.notice(key, e.Cfg.Timing.Remind.Duration, state.MsgStalled, it.ID, fmt.Sprintf(
+				"%s waits for a human to pick its design direction (%s), and no question about it is open. "+
+					"Show the options on the issue to the human and pass on their answer with `sup pick %s \"...\"` (or `--again`); to keep the current design, close the issue.",
+				e.itemLabel(it), now.Sub(it.Stuck).Round(time.Minute), it.ID), true)
+			continue
+		}
 		if it.Phase == state.PhasePROpen && it.Reviewer == "" {
 			reason := e.lastCap.Reason
 			if e.gateReason != "" {
@@ -290,6 +298,7 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 		case !it.Active() && now.Sub(it.Closed) > 10*time.Minute:
 			// reopened after we finished it
 			it.Phase, it.PR, it.Rounds, it.Held, it.HeldWhy, it.Respawns = state.PhaseQueued, 0, 0, false, "", 0
+			it.Direction, it.Redo, it.OptionsAt, it.SpelledOut = "", "", 0, false // reopened: what was picked did not settle it
 			it.Title, it.Updated = is.Title, now
 			e.msg(state.MsgFYI, "supervisor", id, fmt.Sprintf("Issue #%s was reopened; re-queued for a %s.", is.Key, it.Role), false)
 		default:
@@ -459,6 +468,17 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			}
 		}
 		key := strconv.Itoa(p.Number)
+		if it := e.St.Items[strings.TrimPrefix(p.HeadRef, "sup/")]; strings.HasPrefix(p.HeadRef, "sup/") && it != nil && !it.Active() && e.directionMissing(it) {
+			// a design nobody picked, of an item closed meanwhile (the human
+			// kept the current design): never reviewed and merged as external
+			if !e.St.SeenPRs[key] {
+				e.St.SeenPRs[key] = true
+				e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
+					"Open PR #%d (branch %s) holds a design for %s that no human picked, and that item is closed. "+
+						"Close the PR via the tracker CLI (the current design stays), then `sup ack <this id>`.", p.Number, p.HeadRef, it.ID), true)
+			}
+			continue
+		}
 		if e.Cfg.Policy.ReviewExternalPRs {
 			id := "pr-" + key
 			if e.St.Items[id] == nil {
@@ -489,7 +509,7 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			continue
 		}
 		switch it.Phase {
-		case state.PhasePROpen, state.PhaseReviewing, state.PhaseFixing:
+		case state.PhasePROpen, state.PhaseReviewing, state.PhaseFixing, state.PhaseChoosing:
 		default:
 			continue
 		}
@@ -597,7 +617,7 @@ func (e *Engine) needs() []need {
 				out = append(out, need{it: it, role: role, slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
 			}
 		case state.PhasePROpen, state.PhaseReviewing:
-			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) {
+			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) && !e.directionMissing(it) {
 				out = append(out, need{it: it, role: "reviewer", slot: "reviewer", prio: base, inFlight: true})
 			}
 		}

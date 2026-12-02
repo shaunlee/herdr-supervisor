@@ -188,6 +188,10 @@ type RoleConf struct {
 	// work (reviewers, replacement workers) included. 0 = no cap. Only the
 	// role's own entry counts, not [roles.default].
 	MaxAgents int `toml:"max_agents"`
+	// PickDirection: a human picks the design direction before the role's
+	// work is implemented and reviewed (see PicksDirection). nil = the
+	// built-in default: on for designer.
+	PickDirection *bool `toml:"pick_direction"`
 }
 
 type AutoKey struct {
@@ -286,7 +290,7 @@ func Default(root string) *Config {
 			DefaultRole:          "coder",
 			RoleByLabel: map[string]string{"research": "researcher", "investigation": "researcher",
 				"docs": "writer", "documentation": "writer", "writing": "writer", "content": "writer", "blog": "writer",
-				"design": "designer", "ui": "designer", "ux": "designer", "ux-audit": "ux-audit"},
+				"design": "designer", FixLabel: "designer", "ui": "designer", "ux": "designer", "ux-audit": "ux-audit"},
 		},
 		Agents: map[string]AgentKind{
 			"claude": {
@@ -492,6 +496,9 @@ func overlay(c *Config, path string) error {
 		if set("max_agents") {
 			r.MaxAgents = fr.MaxAgents
 		}
+		if set("pick_direction") {
+			r.PickDirection = fr.PickDirection
+		}
 		c.Roles[name] = r
 	}
 	// merge agent kinds field by field so a partial override keeps the defaults
@@ -562,6 +569,12 @@ type Pick struct {
 	ModelInherited, EffortInherited bool
 }
 
+// FixLabel marks a design issue whose fix is spelled out (ux-audit files
+// its smaller findings with it): it is built as described, without a human
+// picking a direction first. Only ux-audit is told about it, so it is left
+// out of RoleLabels: an agent filing a design issue must not skip the pick.
+const FixLabel = "design-fix"
+
 // canonicalLabel is the label named first for a built-in role: the one agents
 // put on the issues they file for it.
 var canonicalLabel = map[string]string{"writer": "docs", "researcher": "research", "designer": "design", "ux-audit": "ux-audit"}
@@ -573,7 +586,7 @@ var canonicalLabel = map[string]string{"writer": "docs", "researcher": "research
 func (p Policy) RoleLabels(hasRole func(string) bool) string {
 	byRole := map[string][]string{}
 	for l, r := range p.RoleByLabel {
-		if hasRole(r) && r != p.DefaultRole {
+		if hasRole(r) && r != p.DefaultRole && l != FixLabel {
 			byRole[r] = append(byRole[r], l)
 		}
 	}
@@ -662,6 +675,20 @@ func (c *Config) Resolve(role, roleKind string) Pick {
 		p.Args = own.Args // an empty list drops [roles.default]'s
 	}
 	return p
+}
+
+// directionRoles pick their direction with a human unless the config
+// says otherwise.
+var directionRoles = map[string]bool{"designer": true}
+
+// PicksDirection: the role's work waits for a human to pick its direction
+// (options first, then the picked one is built and reviewed). Only the
+// role's own entry counts, not [roles.default].
+func (c *Config) PicksDirection(role string) bool {
+	if v := c.Roles[role].PickDirection; v != nil {
+		return *v
+	}
+	return directionRoles[role]
 }
 
 // RoleCap is how many agents of role may run at once (0 = no cap).
@@ -796,6 +823,7 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # effort = "max"
 # max_agents = 2         # at most this many of the role at once, reviews included (0 = no cap; not inherited from [roles.default])
 # [roles.designer]       # designer and ux-audit on claude default to opus, effort high, and drop --disable-slash-commands
+# pick_direction = true  # a human picks from the designer's options before it is built and reviewed (designer: on by default)
 # model = "opus"
 `
 

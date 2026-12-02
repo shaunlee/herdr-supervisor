@@ -58,8 +58,11 @@ comes with a screenshot you looked at.
    - severity 0 only in the report.
 
    Each issue gives the screen and state, the heuristic, the severity, what is
-   wrong, the screenshot path, and the fix you suggest. Label it for the designer
-   (protocol rule 4) when a designer can fix it in the UI. Give it no role label
+   wrong, the screenshot path, and the fix you suggest. When a designer can fix
+   it in the UI, label it for the designer (protocol rule 4): `design-fix` for
+   severity 1 or 2, where your fix says exactly what to change, so it is built
+   without design options; the designer's label for severity 3 or 4, where a
+   human first picks the direction from the designer's options. Give it no role label
    when the fix needs a change to logic, an API or data, so it goes to a coder,
    and the writer's label when only the documentation is wrong.
 5. **Complete the report.** It contains:

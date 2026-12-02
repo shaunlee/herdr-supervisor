@@ -62,6 +62,8 @@ Coordinator:
   sup spawn <role> [--issue N | --pr N] [-m "task"] [--keep]
   sup spawn qa --milestone <title> | --all   acceptance of a milestone / of every issue (also starts by itself when they are done)
   sup assign <issue> <role>     sup hold <item> ["why"]      sup unhold <item>
+  sup pick <item> "the human's choice" [--again]  pass on the design direction a human picked from the options
+                                (--again: the human wants new options, or changes to the PR, instead); never pick yourself
   sup release <agent>           sup pause | sup resume       sup kick
   sup offline | sup online [--force]  the machine leaves / rejoins the network (all teams; --repo DIR for one):
                                 stops tracker, claims, sync, dispatch and nudges; online re-checks ownership, then lets agents continue
@@ -69,7 +71,7 @@ Coordinator:
   sup tests <item> full|incremental|auto ["why"]  test scope; full/incremental override the labels, auto follows them (default incremental; full-test labels set full)
 
 Workers (identity from $SUP_AGENT):
-  sup report <pr|pushed|findings|merged|cleaned|done|progress|failed> [--pr N] [-m "text" | -F file]
+  sup report <pr|pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "text" | -F file]
   sup ask "question" | sup ask -F file
   (-F - reads stdin; use -F for multi-line text or text with backticks/$/quotes)
 `
@@ -82,7 +84,7 @@ type args struct {
 
 var valueFlags = map[string]string{"--pr": "pr", "-m": "m", "--message": "m", "--issue": "issue", "--lines": "lines",
 	"--repo": "repo", "--milestone": "milestone", "-F": "file", "--file": "file", "--tracker": "tracker", "--as": "as", "--coordinator": "coordinator", "--kind": "kind"}
-var boolFlags = map[string]string{"--json": "json", "--keep": "keep", "--force": "force", "-h": "help", "--help": "help", "--print-defaults": "print-defaults", "--global": "global", "--check": "check", "--upgrade": "upgrade", "--all": "all"}
+var boolFlags = map[string]string{"--json": "json", "--keep": "keep", "--force": "force", "-h": "help", "--help": "help", "--print-defaults": "print-defaults", "--global": "global", "--check": "check", "--upgrade": "upgrade", "--all": "all", "--again": "again"}
 
 func parse(in []string) args {
 	a := args{flags: map[string]string{}, bools: map[string]bool{}}
@@ -339,6 +341,9 @@ func main() {
 	case "unhold":
 		need(a, 1, "sup unhold <item>")
 		printText(a, ipc.Request{Cmd: "unhold", Key: a.pos[0]})
+	case "pick":
+		need(a, 1, "sup pick <item> \"the human's choice\" [--again] | -F file")
+		printText(a, ipc.Request{Cmd: "pick", Key: a.pos[0], Text: textArg(a, 1), Again: a.bools["again"]})
 	case "release":
 		need(a, 1, "sup release <agent>")
 		printText(a, ipc.Request{Cmd: "release", Agent: a.pos[0]})

@@ -28,6 +28,7 @@ type Request struct {
 	Keys  []string `json:"keys,omitempty"`
 	Lines int      `json:"lines,omitempty"`
 	Keep  bool     `json:"keep,omitempty"`
+	Again bool     `json:"again,omitempty"` // sup pick --again
 	// Caller and Token identify the process making the request: a worker's
 	// SUP_AGENT and SUP_TOKEN (empty for the coordinator and humans).
 	Caller string `json:"caller,omitempty"`

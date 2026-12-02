@@ -23,6 +23,7 @@ const (
 	EvDone     = "done"
 	EvProgress = "progress"
 	EvFailed   = "failed"
+	EvOptions  = "options" // design options posted; a human picks one (pick_direction)
 )
 
 func phases(ps ...string) map[string]bool {
@@ -62,6 +63,7 @@ var eventPhases = map[string]map[string]bool{
 	EvMerged:   phases(state.PhaseReviewing, state.PhaseFixing),
 	EvDone:     phases(state.PhaseWorking),
 	EvCleaned:  phases(state.PhaseCleanup),
+	EvOptions:  phases(state.PhaseWorking),
 }
 
 var phaseHint = map[string]string{
@@ -70,6 +72,7 @@ var phaseHint = map[string]string{
 	state.PhaseReviewing: "Your PR is under review; end your turn and wait.",
 	state.PhaseFixing:    "Fix the review findings, push, then report `pushed`.",
 	state.PhaseCleanup:   "The PR is merged: clean up and report `cleaned`." + leaveScratch,
+	state.PhaseChoosing:  "A human is picking the design direction; end your turn.",
 }
 
 // leaveScratch goes with every request to clean up: told to remove its temp
@@ -143,7 +146,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		if a.Session == "" || contains(it.WorkerSessions, a.Session) {
 			return "", fmt.Errorf("review rejected: reviewer session %q is not distinct from the implementer session(s) of %s", a.Session, it.ID)
 		}
-	case EvPR, EvPushed, EvCleaned:
+	case EvPR, EvPushed, EvCleaned, EvOptions:
 		if it.Worker != agent {
 			a.Expecting = true
 			return "", fmt.Errorf("%q is a worker event, and you are not the worker of %s", event, it.ID)
@@ -222,6 +225,11 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			a.Expecting, a.LastPrompt = true, now // it goes on working: nudged if it stops
 			return fmt.Sprintf("PR #%d registered, but it does not merge yet. %s", pr, e.conflictText(it, true)), nil
 		}
+		if e.directionMissing(it) && it.Reviewer == "" {
+			e.awaitPick(ctx, it, fmt.Sprintf("PR #%d was opened before anyone picked a direction. Its before/after screenshots are the option: "+
+				"pick it as it is, or ask for changes with --again.", pr))
+			return fmt.Sprintf("PR #%d registered. A human picks the design direction before it is reviewed, so you are being released.", pr), nil
+		}
 		return fmt.Sprintf("PR #%d registered; %s. End your turn and wait.", pr, e.awaitReview(it)), nil
 
 	case EvPushed:
@@ -260,6 +268,12 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		}
 		it.ConflictSeen, it.Conflicts = chk.ConflictSeen, chk.Conflicts
 		it.ConflictTold = "" // a new head: an earlier send-back is over (the scan tells again if needed)
+		// a human looks again first (a review begun before pick_direction applied runs on)
+		if e.directionMissing(it) && it.Reviewer == "" {
+			e.awaitPick(ctx, it, fmt.Sprintf("PR #%d was pushed again:\n%s\nLook at its before/after again: "+
+				"pick it, or ask for changes with --again.", it.PR, clip(text, 2000)))
+			return "noted. The human looks at it again before it is reviewed, so you are being released.", nil
+		}
 		// a push while a round is open (its prompt may not even be out yet)
 		// moves that round's target: the reviewer may cover only part of it
 		it.RoundMoved = it.Phase == state.PhaseReviewing
@@ -422,6 +436,18 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		e.finish(ctx, it)
 		return "cleanup recorded. You are being released.", nil
 
+	case EvOptions:
+		if !e.directionMissing(it) {
+			a.Expecting = true
+			if it.Direction != "" {
+				return "", fmt.Errorf("the direction for %s is set: %s. Build it, open the PR and report `pr`", it.ID, it.Direction)
+			}
+			return "", fmt.Errorf("%s does not wait for a design direction: build it, open the PR and report `pr`", it.ID)
+		}
+		it.Summary, it.OptionsAt = text, len(it.WorkerSessions)
+		e.awaitPick(ctx, it, "the options are on the issue:\n"+clip(text, 2000))
+		return "options recorded; a human picks one. You are being released.", nil
+
 	case EvDone:
 		if it.Kind == state.KindIssue && e.prFlow(a.Role) && e.Tracker.Name() != "none" {
 			a.Expecting = true
@@ -453,7 +479,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		return "result forwarded to the coordinator. You are being released.", nil
 	}
 	a.Expecting = true
-	return "", fmt.Errorf("unknown event %q (want pr|pushed|findings|merged|cleaned|done|progress|failed)", event)
+	return "", fmt.Errorf("unknown event %q (want pr|pushed|findings|merged|cleaned|done|options|progress|failed)", event)
 }
 
 // awaitReview puts a PR that waits for a reviewer to whoever starts one:
@@ -547,6 +573,9 @@ func (e *Engine) Answer(ctx context.Context, id int, text string) (string, error
 	m := e.St.Message(id)
 	if m == nil {
 		return "", fmt.Errorf("no message #%d", id)
+	}
+	if strings.HasPrefix(m.Text, pickAsk) && m.Closed.IsZero() {
+		return "", fmt.Errorf("message #%d waits for the human's pick: pass on their answer with `sup pick %s \"...\"` (or `--again`)", id, m.ItemID)
 	}
 	a := e.St.Agents[m.From]
 	if a == nil {
@@ -697,6 +726,9 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 		if it != nil && it.Active() && (it.Worker != "" || it.Reviewer != "") {
 			return "", fmt.Errorf("%s already has workers (%s %s); use sup tell/release", id, it.Worker, it.Reviewer)
 		}
+		if it != nil && it.Active() && it.Phase == state.PhaseChoosing {
+			return "", errWaitsForPick(it)
+		}
 		if it != nil && it.Active() && it.Phase != state.PhaseQueued {
 			// under way (a PR, fixes, cleanup): its next step stays what it
 			// is; the request only lets it go on now, and only with the role
@@ -736,6 +768,9 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 		// existing item tracking this PR?
 		for _, it := range e.St.Items {
 			if it.PR == r.PR && it.Active() {
+				if it.Phase == state.PhaseChoosing {
+					return "", errWaitsForPick(it)
+				}
 				// validate first: a refused request must not unhold the item
 				if r.Role == "reviewer" && it.Reviewer != "" {
 					return "", fmt.Errorf("PR #%d already has reviewer %s", r.PR, it.Reviewer)
@@ -838,7 +873,7 @@ func (e *Engine) Hold(ctx context.Context, key string, hold bool, why string) (s
 		it.HeldWhy = ""
 		it.Respawns = 0
 		for _, m := range e.St.OpenMessages() {
-			if m.ItemID == it.ID && (m.Kind == state.MsgLoop || m.Kind == state.MsgDied || m.Escalated) {
+			if m.ItemID == it.ID && (m.Kind == state.MsgLoop || m.Kind == state.MsgDied || m.Escalated) && !strings.HasPrefix(m.Text, pickAsk) {
 				m.Closed, m.Resolution = e.Now(), "unheld"
 			}
 		}
@@ -956,6 +991,9 @@ func (e *Engine) Ack(id int) (string, error) {
 	m := e.St.Message(id)
 	if m == nil {
 		return "", fmt.Errorf("no message #%d", id)
+	}
+	if strings.HasPrefix(m.Text, pickAsk) {
+		return "", fmt.Errorf("message #%d waits for the human's pick: pass on their answer with `sup pick %s \"...\"` (or `--again`); to keep the current design, close the issue", id, m.ItemID)
 	}
 	m.Closed, m.Resolution = e.Now(), "ack"
 	if a := e.St.Agents[m.From]; m.Kind == state.MsgFailed && a != nil && !a.Failed.IsZero() && !a.Expecting {

@@ -492,7 +492,12 @@ func (e *Engine) vars(agent, role string, it *state.Item) roles.Vars {
 	base := e.baseOf(it)
 	qaAll, qaMS, qaNew := tracker.QACommands(e.Tracker.Name(), base)
 	labelAdd, labelCreate := tracker.Labels(e.Tracker.Name())
+	ref := "<item>"
+	if it != nil {
+		ref = it.ID
+	}
 	return roles.Vars{
+		Images:     tracker.Images(e.Tracker.Name(), ref),
 		RoleLabels: e.Cfg.Policy.RoleLabels(e.hasRole), LabelAdd: labelAdd, LabelCreate: labelCreate,
 		DepAdd: tracker.Deps(e.Tracker.Name()), ParkLabel: e.Cfg.Tracker.ParkLabel(),
 		IssueBranch: tracker.IssueBranches(e.Tracker.Name()), Bases: e.basesText(),
