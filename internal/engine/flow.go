@@ -71,7 +71,7 @@ var phaseHint = map[string]string{
 	state.PhasePROpen:    "Your PR is waiting for a reviewer; end your turn.",
 	state.PhaseReviewing: "Your PR is under review; end your turn and wait.",
 	state.PhaseFixing:    "Fix the review findings, push, then report `pushed`.",
-	state.PhaseCleanup:   "The PR is merged: clean up and report `cleaned`." + leaveScratch,
+	state.PhaseCleanup:   "The work is over: clean up and report `cleaned`." + leaveScratch,
 	state.PhaseChoosing:  "A human is picking the design direction; end your turn.",
 }
 
@@ -155,6 +155,10 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 	if allowed, ok := eventPhases[event]; ok && !allowed[it.Phase] {
 		a.Expecting = true
 		return "", fmt.Errorf("event %q does not fit %s's current phase %q. %s", event, it.ID, it.Phase, phaseHint[it.Phase])
+	}
+	if err := e.unhandledRecord(agent, it, event); err != nil {
+		a.Expecting = true
+		return "", err
 	}
 	if event == EvPR && it.PR > 0 && pr != it.PR && e.Tracker.Name() != "none" {
 		p, err := e.Tracker.GetPR(ctx, it.PR)
@@ -495,6 +499,9 @@ func (e *Engine) awaitReview(it *state.Item) string {
 }
 
 func (e *Engine) finish(ctx context.Context, it *state.Item) {
+	if e.sweepLeftovers(ctx, it) {
+		return
+	}
 	note := "Work finished."
 	if it.PR > 0 {
 		note = fmt.Sprintf("Work finished: PR #%d.", it.PR)
@@ -522,6 +529,15 @@ func (e *Engine) finish(ctx context.Context, it *state.Item) {
 		e.release(ctx, rv, "item done")
 	}
 	it.Reviewer = ""
+	e.settleRecords(it)
+	if !e.draining {
+		done := *it
+		e.wg.Add(1) // under the lock that checked draining
+		go func() {
+			defer e.wg.Done()
+			e.settleShots(context.WithoutCancel(ctx), done)
+		}()
+	}
 	e.logf("item %s done", it.ID)
 	e.Kick()
 }

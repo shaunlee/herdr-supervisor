@@ -197,4 +197,8 @@ func TestR14KeptInAtticReported(t *testing.T) {
 	if !hasMsg(x, state.MsgFYI, "notes.txt") {
 		t.Fatal("the coordinator was not told")
 	}
+	// the coordinator passes it on: removing it is the human's call
+	if !hasMsg(x, state.MsgFYI, "For the human (not for agents): look at it, then `git worktree remove --force") {
+		t.Fatal("the attic note does not leave the removal to the human")
+	}
 }

@@ -88,8 +88,11 @@ func Images(trackerName, ref string) string {
 		return "upload each image with `gt issue attachment upload <N> <file> --json url` (N: the issue's or the PR's number), " +
 			"then show it with `![<caption>](<url>)`, the URL it prints"
 	case "github":
-		return "`gh` cannot upload images: commit them to the branch `sup-shots/" + ref + "` (not your work branch; `git worktree add` it outside your worktree), " +
-			"push it, and show each with `![<caption>](https://github.com/<owner>/<repo>/blob/sup-shots/" + ref + "/<file>?raw=true)` (untested)"
+		return "`gh` cannot upload images: commit them to the branch `sup-shots/" + ref + "` (not your work branch) in a second worktree in your scratch " +
+			"(`git worktree add \"$SUP_SCRATCH/shots-wt\" sup-shots/" + ref + "`, with `-b` when the branch is new; if git says the branch is checked out " +
+			"in a worktree that is missing, run `git worktree prune` first), push it, then `git worktree remove \"$SUP_SCRATCH/shots-wt\"` so the next " +
+			"designer can check the branch out (that is not deleting your scratch files). Show each image with " +
+			"`![<caption>](https://github.com/<owner>/<repo>/blob/sup-shots/" + ref + "/<file>?raw=true)` (untested)"
 	}
 	return "this tracker has no tested way to upload images: list each image's absolute path instead"
 }

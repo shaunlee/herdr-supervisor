@@ -101,4 +101,12 @@ func TestImages(t *testing.T) {
 	if !strings.Contains(Images("gitea", "issue-5"), "`![<caption>](<url>)`") {
 		t.Error("gitea images not shown inline")
 	}
+	// the images branch gets a worktree at a set place, freed for the next
+	// designer: one left behind keeps the branch checked out
+	gh := Images("github", "issue-5")
+	for _, want := range []string{"`git worktree add \"$SUP_SCRATCH/shots-wt\" sup-shots/issue-5`", "`git worktree prune`", "then `git worktree remove \"$SUP_SCRATCH/shots-wt\"`"} {
+		if !strings.Contains(gh, want) {
+			t.Errorf("github images lack %q", want)
+		}
+	}
 }

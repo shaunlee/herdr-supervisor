@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,9 @@ func (e *Engine) cleanupHandoff(ctx context.Context, a *state.Agent, text string
 	if n := len(a.Outbox); n > 0 {
 		e.logf("dropping %d stale queued prompt(s) for %s: its item is over", n, a.Name)
 		a.Outbox = nil
+	}
+	if it := e.St.Items[a.ItemID]; it != nil {
+		text += e.earlierRecordsNote(e.resourceRecords(slices.Concat(it.WorkerNames, it.ReviewerNames), a.Name))
 	}
 	return e.handoff(ctx, a, text)
 }
@@ -273,15 +277,15 @@ func (e *Engine) runRemoval(l state.Leftover) {
 	case res.Attic != "" && res.Kept != "":
 		// nothing is lost (it is all in the attic), but it is not deleted
 		// later either: someone has to look
-		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Moved worktree %s (from %s) to the attic at %s. It is kept there until you remove it: %s. "+
-			"Look at it, then `git worktree remove --force %s` when it is not needed.", l.Worktree, l.Agent, res.Attic, res.Kept, res.Attic), false)
+		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Moved worktree %s (from %s) to the attic at %s. It is kept there until the human removes it: %s. "+
+			"For the human (not for agents): look at it, then `git worktree remove --force %s` when it is not needed.", l.Worktree, l.Agent, res.Attic, res.Kept, res.Attic), false)
 	case res.Attic != "":
 		e.logf("worktree %s moved to the attic at %s (not judged yet, or git would not remove it); the hourly sweep deletes it if nothing in it needs keeping", l.Worktree, res.Attic)
 	case left == "" && err == nil:
 		e.logf("worktree %s removed (nothing in it but ignored files)", l.Worktree)
 	}
 	if res.Branch != "" {
-		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Kept branch %s (from %s): %s. Delete it by hand when it is not needed: `git branch -D %s`.",
+		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Kept branch %s (from %s): %s. For the human (not for agents): delete it by hand when it is not needed, `git branch -D %s`.",
 			l.Branch, l.Agent, res.Branch, l.Branch), false)
 	}
 	i := leftoverAt(e.St.Leftovers, l.Worktree)
@@ -294,7 +298,7 @@ func (e *Engine) runRemoval(l state.Leftover) {
 			e.St.Orphans = map[string]state.Orphan{}
 		}
 		e.St.Orphans[l.Worktree] = state.Orphan{Seen: e.Now(), Left: left}
-		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Left worktree %s (from %s) in place: %s. Look at it and remove it by hand when it is not needed: `git worktree remove --force %s`.",
+		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Left worktree %s (from %s) in place: %s. For the human (not for agents): look at it and remove it by hand when it is not needed, `git worktree remove --force %s`.",
 			l.Worktree, l.Agent, left, l.Worktree), false)
 		return
 	}
@@ -350,7 +354,7 @@ func (e *Engine) failedLeftover(l state.Leftover, err error) state.Leftover {
 	l.Tries++
 	l.Err = err.Error()
 	if l.Tries == 3 {
-		e.msg(state.MsgFailed, "supervisor", "", fmt.Sprintf("Cleaning up %s (from %s) keeps failing: %v. The supervisor keeps retrying; remove it by hand if it persists.",
+		e.msg(state.MsgFailed, "supervisor", "", fmt.Sprintf("Cleaning up %s (from %s) keeps failing: %v. The supervisor keeps retrying; if it persists, the human (not an agent) removes it by hand.",
 			leftoverName(l), l.Agent, err), true)
 	}
 	return l
@@ -388,7 +392,7 @@ func (e *Engine) retryLeftovers(ctx context.Context) {
 					kept = fmt.Sprintf(" Its worktree %s is kept too, and not given to anyone else.", l.Worktree)
 				}
 				e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Pane %s (from %s) could not be closed earlier, and which terminal it holds now cannot be told. "+
-					"It was not closed: if it is still %s's, close it by hand; cleanup goes on once it is gone.%s", l.Pane, l.Agent, l.Agent, kept), false)
+					"It was not closed: if it is still %s's, the human (not an agent) closes it by hand; cleanup goes on once it is gone.%s", l.Pane, l.Agent, l.Agent, kept), false)
 			}
 			keep = append(keep, l)
 			continue
@@ -566,7 +570,7 @@ func (e *Engine) purgeAttic(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for p, why := range kept {
-		e.notice("attic-"+p, 0, state.MsgFYI, "", fmt.Sprintf("The attic keeps %s: %s. Look at it, then `git worktree remove --force %s` when it is not needed.",
+		e.notice("attic-"+p, 0, state.MsgFYI, "", fmt.Sprintf("The attic keeps %s: %s. For the human (not for agents): look at it, then `git worktree remove --force %s` when it is not needed.",
 			p, why, p), false)
 	}
 }

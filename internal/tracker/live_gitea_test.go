@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 )
@@ -86,5 +87,29 @@ func TestLiveGiteaMilestone(t *testing.T) {
 	}
 	if n, err := g.OpenInMilestone(ctx, "v9"); err == nil && n != 0 {
 		t.Fatalf("open in a milestone with no issue: %d", n)
+	}
+}
+
+// Attachments reads what `gt <kind> attachment list` returns on a real
+// Gitea: names and sizes, for an issue and a PR (SUP_LIVE_GITEA_PR, holding
+// the same file as the issue: SUP_LIVE_GITEA_FILE=name:size).
+func TestLiveGiteaAttachments(t *testing.T) {
+	repo, key, pr, file := os.Getenv("SUP_LIVE_GITEA"), os.Getenv("SUP_LIVE_GITEA_ISSUE"), os.Getenv("SUP_LIVE_GITEA_PR"), os.Getenv("SUP_LIVE_GITEA_FILE")
+	if repo == "" || key == "" || pr == "" || file == "" {
+		t.Skip("set SUP_LIVE_GITEA=owner/repo, SUP_LIVE_GITEA_ISSUE=N, SUP_LIVE_GITEA_PR=N and SUP_LIVE_GITEA_FILE=name:size (throwaway repo)")
+	}
+	g := &Gitea{r: runner{dir: t.TempDir(), bin: "gt"}, repo: repo}
+	for kind, k := range map[string]string{"issue": key, "pr": pr} {
+		as, err := g.Attachments(context.Background(), kind, k)
+		if err != nil {
+			t.Fatalf("%s %s: %v", kind, k, err)
+		}
+		found := false
+		for _, a := range as {
+			found = found || fmt.Sprintf("%s:%d", a.Name, a.Size) == file
+		}
+		if !found {
+			t.Fatalf("%s %s: %s not among %+v", kind, k, file, as)
+		}
 	}
 }

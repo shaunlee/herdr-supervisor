@@ -140,7 +140,7 @@ qa 不會一口氣做完整個範圍，而是先規劃、再分步驟進行：
 兩個角色都照 NN/g 的十項可用性原則（Nielsen's 10 heuristics），再加上無障礙（WCAG 2.2 AA）、響應式、空白／載入／錯誤狀態和視覺一致性來評分：
 
 - 每個問題標出違反哪一項，用 Nielsen 的嚴重度分級：0 不算問題、1 外觀、2 小、3 大、4 災難性。
-- 每個問題都附截圖當證據，存在 `.supervisor/run/<agent>-shots/`。web UI 用無頭瀏覽器（專案的 Playwright，沒有就用 `npx playwright`）在 390、768、1440 三種寬度拍；原生或手機 app 用模擬器拍。拍不到的畫面記為「沒驗到」，不從程式碼推測打分。這些截圖會一直留著，不會自動刪除；agent 也被要求不刪不清空這個目錄，重拍時每一輪放一個新的子目錄（`before/`、`after/`、`round-2/` 等），舊圖照樣留著，PR 和 issue 裡的連結不會失效，也不會因為清目錄而停下來等人確認 `rm`。
+- 每個問題都附截圖當證據，存在 `.supervisor/run/<agent>-shots/`。web UI 用無頭瀏覽器（專案的 Playwright，沒有就用 `npx playwright`）在 390、768、1440 三種寬度拍；原生或手機 app 用模擬器拍。拍不到的畫面記為「沒驗到」，不從程式碼推測打分。截圖也以圖片貼在開出的 issue 上；項目結束時，tracker 確定有同一份的本機截圖由 supervisor 刪掉（見下面的「收尾資源」），其餘留著。agent 被要求不刪不清空這個目錄，重拍時每一輪放一個新的子目錄（`before/`、`after/`、`round-2/` 等），舊圖照樣留著，PR 和 issue 裡的連結不會失效，也不會因為清目錄而停下來等人確認 `rm`。
 - 最後按每項原則彙總問題數和最高嚴重度，並寫下驗的 commit，兩次評分可以直接比較。
 
 兩個角色的分工：
@@ -154,7 +154,7 @@ qa 不會一口氣做完整個範圍，而是先規劃、再分步驟進行：
 
   沒選方向之前，sup 不會派 reviewer，所以不會被合併：designer 沒出方向就開了 PR、PR 是被認領進來的、或是開這個功能前就已經在做的，都會停下來，把那支 PR 的 before/after 當成唯一的選項等你決定；`--again` 會派 designer 照你的意見改那支 PR，改完再給你看一次。開這個功能前已經在 review 的不受影響。item 結束後還開著、沒人選過的設計 PR，就算開了 `review_external_prs` 也不會被當成外部 PR 審查合併，而是請協調者關掉。用 `sup spawn designer -m` 指派的 task 沒有 issue 可以貼選項，不走這一關。issue 做完後又被重開，會重新出方向、重新選。小改動不需要選方向時，在 issue 加上 `design-fix` label（ux-audit 開的嚴重度 1、2 問題會自己加），或在派工前先 `sup pick <item> "照 issue 描述做"`，designer 就直接照 issue 實作，reviewer 拿 issue 的描述比對；這種情況不會被寫成「人選的方向」。label 只在 issue 還沒派出去時有效：designer 開始出選項之後才貼上的不算（免得 agent 自己貼 label 跳過選方向），這時要免選就用 `sup pick`。給 agent 看的 label 對照表裡不列 `design-fix`，其他 agent 開設計 issue 時不會順手貼上它而跳過選方向。這個關卡是 `[roles.<角色>] pick_direction`，designer 預設開，設 `false` 關掉；其他走 PR 的角色（writer、coder）也可以打開。
 
-  圖片放在 tracker 上，換一台裝置也看得到：Gitea 用 `gt issue attachment upload` 上傳成附件，在留言和 PR 內文裡直接顯示（圖片連結跟 Gitea 其他頁面的連結一樣，用它設定的 `ROOT_URL`）；GitHub 的 `gh` 不能上傳圖片，designer 把圖推到另一個分支 `sup-shots/<item>` 再連過去（未實測），這個分支不會自動刪；其他 tracker 還沒有驗證過的上傳方式，只會列出本機路徑。
+  圖片放在 tracker 上，換一台裝置也看得到：Gitea 用 `gt issue attachment upload` 上傳成附件，在留言和 PR 內文裡直接顯示（圖片連結跟 Gitea 其他頁面的連結一樣，用它設定的 `ROOT_URL`）；GitHub 的 `gh` 不能上傳圖片，designer 在自己暫存區裡另開一個 worktree（`$SUP_SCRATCH/shots-wt`），把圖推到另一個分支 `sup-shots/<item>` 再連過去，推完就 `git worktree remove` 掉，讓下一個 designer 能再 checkout 這個分支（未實測），這個分支不會自動刪；其他 tracker 還沒有驗證過的上傳方式，只會列出本機路徑。
 - **ux-audit** 在 base 分支的 detached checkout 上評分，什麼都不改。開一個加了 `ux-audit` label 的 issue，寫明要評哪些畫面或流程（或整個產品），就會派給它；也可以用 `sup spawn ux-audit -m "評分範圍"` 直接開。跟 qa 一樣先規劃、再分步驟做，報告寫在 `.supervisor/run/<agent>-ux-audit.md`。問題的開法：
   - 嚴重度 2 以上的，每個問題開一個 `UX: ` issue；
   - 嚴重度 1 的，同一個畫面合成一個 issue；
@@ -492,6 +492,14 @@ supervisor 先自己數一次：有 finding 沒標嚴重度、或統計對不上
 - 還在等刪、正在刪或等重試的 worktree 不會分給新的 agent，派工延後到刪完為止；別的 agent 正在用的 worktree 也不會被刪。pane 關不掉時，它的 worktree 要等 pane 確實關掉才刪，因為 agent 可能還在裡面工作。
 - 刪 worktree 只碰 `.supervisor/worktrees/` 下一層、而且 git 認得的 worktree。
 - 暫存檔：每個 agent 有自己的暫存目錄 `$SUP_SCRATCH`（`.supervisor/run/scratch/<agent>/`，在 worktree 外面），回報檔、PR 和 issue 內文等暫存檔都寫在這裡，不寫 `/tmp`。agent 被釋放時 supervisor 刪掉這個目錄，所以 reviewer 回報 `merged` 後馬上被收掉、來不及自己清也沒關係。agent 的指示也明寫不要自己刪這個目錄或裡面的檔案（需要空目錄就另建一個新的子目錄）：收尾時跑 `rm -rf $SUP_SCRATCH/*` 這類指令，每次都會停下來等人確認。另外，指示要求 `rm` 直接寫出要刪的路徑，不准先 `cd` 再刪 `./*` 這類相對路徑（`cd` 失敗就會刪到自己的 worktree）；路徑來自變數時寫成 `rm -rf "${DIR:?}"`：變數是空的就直接失敗，不會變成從 `/` 開始刪。這些規則適用於每一個 `rm`，包括 agent 寫進腳本裡的（例如截圖前先清掉舊圖）；腳本裡的 `rm` 停下來等確認過一次，就要先改腳本再重跑，不然每跑一次都會再停一次：自己寫的腳本直接改；專案裡的腳本在 PR 範圍內就在 PR 裡改，不在範圍內就開 follow-up issue，同時自己照正確寫法跑那一行。要乾淨的目錄時，路徑由 agent 自己決定的就另建新的（新子目錄，或在 `$SUP_SCRATCH` 底下 `mktemp -d`），不清空舊的，舊的等收尾時再刪；路徑由工具固定的（build 產物、`test-results/`）才用完整路徑刪掉那個目錄。`$SUP_SCRATCH` 裡什麼都不刪，截圖收尾時也保留。coordinator 拒絕 worker 的 `rm` 確認時，也照同樣的寫法要求它重寫；為了重複使用而清空目錄、或刪截圖的 `rm`，不管怎麼寫都拒絕，叫它改開新的子目錄；`rm` 來自 worker 自己寫的腳本時，叫它改腳本，不開 issue，也不問人。pane 關不掉時（agent 可能還在跑），目錄保留到 pane 確實關掉才刪。啟動時目錄一定是空的；啟動失敗或 daemon 當掉留下的，由每小時的掃描刪掉，但要目錄裡所有檔案 24 小時都沒有變動（只改寫既有檔案也算變動），而且沒有還關不掉、或無法確認身分的 pane 可能還在用它，才會刪。
+- 收尾資源：目標是開發和測試留下的東西一用完就清掉，而且不誤刪。
+  - **記錄**：同一台機器上同時有好幾個 agent，所以 agent 建立容器、compose 專案、資料庫、測試帳號時，名字要帶上自己的 agent 名，建好就馬上記一行到 `.supervisor/run/<agent>-resources.md`（是什麼、怎麼移除：容器或專案名、路徑，port 只用來辨認；行程記 `ps -p <pid> -o pid=,lstart=,command=` 印出的那一行）。移除後在那行開頭加 `[removed]`；移除不了就加 `[left: <原因>]`，之後會轉告人。
+  - **怎麼刪**：停止和移除只照記下來的 PID 或名字做，不用名稱比對或 port 去找（`pkill -f node`、`kill $(lsof -ti :3000)`、`docker rm -f $(docker ps -aq)` 這類會停到別的 agent 的服務）。行程結束後 PID 會被重用，所以停之前要再跑一次同樣的 `ps` 比對啟動時間和指令，不一樣就表示原行程已經不在，只標 `[removed]`，什麼都不停。coordinator 遇到用名稱比對或 port 找目標的停止或刪除，或刪共用快取的確認，一律拒絕；這類指令出自腳本時，跟 `rm` 一樣叫它先改腳本。
+  - **port 和共用快取**：起服務時用空的 port（讓工具自己挑，或先檢查），並記下 port；port 被佔了就換一個，不去停佔著的行程；專案把 port 寫死的（e2e 設定、compose 檔），只在這次執行用環境變數或參數覆寫，不 commit，覆寫不了就等一下再試，試幾次不行就 `sup ask`。共用的快取和工具不算自己的資源，就算是自己下載的也不記、不刪：Playwright 的瀏覽器、npm、pip 等套件快取、拉下來的 docker image。放在 `$SUP_SCRATCH` 裡的東西（venv、log）也不記，supervisor 會在釋放時刪掉。
+  - **回報前要清完**：agent 回報工作結束（`cleaned`、`done`、`merged`、`options`）時，supervisor 會檢查它的記錄檔，以及它接手的、已經不在的 agent 的記錄檔，只要還有沒標記的行就退回，要它先清完再回報。
+  - **沒收尾就結束的 agent**：項目會記下每個在它上面做過事的 agent（worker 和 reviewer 分開記）。之後在同一個位置上接手的 agent（出選項之後做實作的 designer、替補的 worker 或 reviewer），以及收到清理通知的 worker，都會收到前面已經不在的 agent 的記錄檔路徑，記錄裡沒標記的由它一起收。項目要結束時如果還有沒標記的行（agent 中途掛掉），supervisor 不直接結束，而是開一個 agent（用 base 的 detached checkout，不碰原本的分支；issue 已經關了，所以不認領）照記錄去清，清完才結束；這只試一次，那個 agent 起不來或中途掛掉，項目照樣結束。項目被暫停（hold）、被別的 sup 認領、或認領還在確認時不會開這個 agent，直接結束並發 FYI。清理階段開的 agent 一律不認領 issue（工作已經做完，issue 通常已關）。記錄裡沒有的不刪，寫進回報；完全沒有記錄時，只移除確定屬於這項工作的東西（以它的 agent 名或分支命名、在它的 worktree 裡），其餘寫進回報。
+  - **supervisor 自己刪的**：項目結束時，每一行都標了 `[removed]` 的記錄檔由 supervisor 刪掉；還有沒標記或 `[left: …]` 的行，記錄檔留著，發一則 FYI 給 coordinator 列出來，請它轉告人。截圖只有在 tracker 確定有同一份時才刪：項目結束時，supervisor 向 tracker 列出項目的 issue、PR 和報告裡提到的 issue 上的附件，本機的截圖檔名和大小都對得上才刪（symlink 一律不刪），刪完再移除變空的子目錄；問不到 tracker、或對不上的都保留。目前只有 Gitea 能這樣核對（`gt issue/pr attachment list`），其他 tracker 的截圖都保留。designer、qa、ux-audit 都把截圖以圖片放到 issue 或 PR 上，所以通常都能刪。
+  - **agent 不刪的**：`.supervisor/run/` 底下的東西（暫存區、截圖、報告、記錄檔）agent 一律不刪，收尾時也一樣；記錄檔只加標記。coordinator 遇到刪這些東西的 `rm` 也會拒絕。報告（研究、qa、ux-audit）是交付的成果，會一直保留。designer 做選項時的原型建在 `$SUP_SCRATCH` 底下的新目錄，由 supervisor 在釋放時刪掉；它回報 `options` 之前要自己停掉開過的伺服器和瀏覽器，因為之後沒有清理階段。
 - 孤兒 worktree：每小時掃一次 `.supervisor/worktrees/`。沒有任何 agent 或進行中的項目在用的 worktree 先記下來，24 小時後仍沒人用，才照下面的規則移除，例如舊版本漏掉的、或 daemon 當掉留下的。因為有改動而原地保留的，之後不再自動碰，留給你決定。
 - 停放時留下的 worktree：項目結束時（正常完成、在流程外被合併或關掉、被收掉），一起照下面的規則移除。
 
@@ -509,7 +517,7 @@ supervisor 先自己數一次：有 finding 沒標嚴重度、或統計對不上
    - 有 worktree 自己的 ref；
    - checkout 的 commit 不在任何 ref 上。這裡的 ref 指本地分支或 tag、origin 上現存的分支、origin 列出的任何 ref（包括 PR 的 ref），或搬進 attic 時記下的合併 PR head。
 
-   判斷不了時（例如連不上 origin）也不刪，留到下次。保留的會通知協調者，附上 attic 裡的路徑。
+   判斷不了時（例如連不上 origin）也不刪，留到下次。保留的會通知協調者，附上 attic 裡的路徑；通知寫明這是人的事，協調者只轉告，不自己刪，也不叫 worker 刪（留著的分支、留在原處的 worktree 和 pane 也一樣）。
 4. **attic 不設等待天數。** 留在 attic 的都是真的有東西的，一直保留到你看過、自己刪掉。每小時的定期清理會在當下重新判斷一次，不沿用先前的結果，通過的才刪；保留的只通知協調者一次。
    - git 列不出 worktree 清單時（例如 daemon 正在停止、git 逾時），這一輪什麼都不刪。
    - 有 `.git`、但 git 沒列出的目錄，或 git 列出、卻讀不到 `.git` 的，都保留並說明原因。
@@ -605,7 +613,7 @@ issue 可以各自屬於不同的 branch，例如有的做在 `main`、有的做
   - 每個 issue 都存在、開著，而且在團隊的處理範圍內（不會被 `authors`、label 過濾掉）；
   - milestone 驗收的 FAIL issue 必須在這個 milestone 裡。
 
-  PASS 可以附非阻擋的後續 issue，但不能開在這個 milestone 裡。不符合規則的回報會被退回。結果、驗收時的 commit 和報告會轉給協調者；完整報告寫在 `.supervisor/run/<agent>-acceptance.md`。
+  PASS 可以附非阻擋的後續 issue，但不能開在這個 milestone 裡。不符合規則的回報會被退回。結果、驗收時的 commit 和報告會轉給協調者；完整報告寫在 `.supervisor/run/<agent>-acceptance.md`，截圖存在 `.supervisor/run/<agent>-shots/`（每個驗收步驟一個子目錄，agent 不刪也不清空），也以圖片貼在開出的 issue 上；驗收結束時，tracker 確定有同一份的本機截圖由 supervisor 刪掉。
 - **輪數上限**：連續 `qa_max_rounds` 輪（預設 3）都還在開 issue，下一輪會暫停，等協調者決定（`sup unhold`）。只要有一輪 PASS 而且沒開任何 issue，計數就歸零。
 - **多台機器**：team 模式下，或有別的 supervisor 在這個 repo 上工作（看到別人的認領）時，不會自動開始驗收，只通知協調者在其中一台機器上手動開始。否則每台機器都會各開一個 qa，各自開出重複的 issue。
 - **暫停和離線**：暫停或離線時不會開始驗收，恢復後才開始。

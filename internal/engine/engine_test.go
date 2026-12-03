@@ -333,20 +333,22 @@ func (f *fakeHerdr) promptCount(t string) int {
 }
 
 type fakeTracker struct {
-	mu       sync.Mutex
-	issues   map[string]*tracker.Issue
-	prs      map[int]*tracker.PR
-	closes   []string
-	hidden   map[string]bool // open issues missing from list results (list limits)
-	getErr   error           // GetIssue fails (rate limit, auth blip)
-	closeErr error           // CloseIssue fails
-	prErr    map[int]error   // GetPR fails for these PRs
-	listErr  error           // ListOpenIssues fails (network down)
-	msErr    error           // OpenInMilestone fails
-	openErr  error           // OpenIssues fails
-	msHidden map[string]int  // open issues of a milestone missing from the list (limits)
-	onList   func()          // runs while ListOpenIssues reads (outside the lock)
-	lists    int             // ListOpenIssues/ListOpenPRs calls
+	mu        sync.Mutex
+	attach    map[string][]tracker.Attachment // "issue 5" / "pr 10" -> files held there
+	attachErr map[string]error                // Attachments fails for these ("issue 5")
+	issues    map[string]*tracker.Issue
+	prs       map[int]*tracker.PR
+	closes    []string
+	hidden    map[string]bool // open issues missing from list results (list limits)
+	getErr    error           // GetIssue fails (rate limit, auth blip)
+	closeErr  error           // CloseIssue fails
+	prErr     map[int]error   // GetPR fails for these PRs
+	listErr   error           // ListOpenIssues fails (network down)
+	msErr     error           // OpenInMilestone fails
+	openErr   error           // OpenIssues fails
+	msHidden  map[string]int  // open issues of a milestone missing from the list (limits)
+	onList    func()          // runs while ListOpenIssues reads (outside the lock)
+	lists     int             // ListOpenIssues/ListOpenPRs calls
 }
 
 // claimTracker adds tracker.Claimer to fakeTracker.
@@ -570,6 +572,7 @@ type fakeWT struct {
 	careful       []string            // RemoveIfSaved calls: "path branch merged=<sha>"
 	remoteDel     []string            // DeleteRemoteBranch calls: "branch sha"
 	detached      []string            // Detached calls: checkout names
+	detachErr     error               // Detached fails
 	onBase        func()              // runs on each BaseBranch call (no lock held)
 	atticKept     map[string]string   // PurgeAttic's kept result
 	kept          map[string]string   // RemoveSafely: the moved checkout holds this (Kept)
@@ -748,9 +751,12 @@ func (w *fakeWT) Branch(_ context.Context, name, branch, base string) (string, e
 func (w *fakeWT) Path(name string) string { return "/repo/.supervisor/worktrees/" + name }
 func (w *fakeWT) Detached(_ context.Context, name, head string) (string, error) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.detachErr != nil {
+		return "", w.detachErr
+	}
 	w.detached = append(w.detached, name)
 	w.made(name, head)
-	w.mu.Unlock()
 	return "/repo/.supervisor/worktrees/" + name, nil
 }
 func (w *fakeWT) PRHead(_ context.Context, name string, n int, head, sha string) (string, error) {

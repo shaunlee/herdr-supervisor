@@ -59,7 +59,9 @@ comes with a screenshot you looked at.
    - severity 0 only in the report.
 
    Each issue gives the screen and state, the heuristic, the severity, what is
-   wrong, the screenshot path, and the fix you suggest. When a designer can fix
+   wrong, the screenshots as images ({{.Images}}) with their paths, and the
+   fix you suggest. Once the issue holds them, the supervisor deletes your
+   local copies when the audit is done. When a designer can fix
    it in the UI, label it for the designer (protocol rule 4): `design-fix` for
    severity 1 or 2, where your fix says exactly what to change, so it is built
    without design options; the designer's label for severity 3 or 4, where a

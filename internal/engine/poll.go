@@ -148,6 +148,18 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 	}
 	e.logf("agent %s gone (pane %s)", a.Name, a.PaneID)
 	label := e.itemLabel(it)
+	if it != nil && it.LeftoverSweep && it.Worker == a.Name {
+		// the sweep is tried once: what it did not remove is named when the item is done
+		e.msg(state.MsgFYI, a.Name, a.ItemID, fmt.Sprintf("%s, removing what agents left on %s, exited unexpectedly; %s is done without it.\nLast screen:\n%s",
+			a.Name, label, it.ID, screen), false)
+		workerLeft(it)
+		if pane.PaneID == "" {
+			e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
+		}
+		e.forgetAgent(a, true)
+		e.finish(ctx, it)
+		return
+	}
 	auto := it != nil && it.Active() && it.Respawns < 1 && !it.Held
 	what := "Its pane was kept for inspection."
 	if auto {

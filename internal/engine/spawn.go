@@ -164,8 +164,9 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 	p.roleText = text
 	e.mu.Unlock()
 
-	// claim the issue before spending an agent on it
-	if slot == "worker" && p.item.Kind == state.KindIssue && e.claimer() != nil {
+	// claim the issue before spending an agent on it; cleanup comes after
+	// the work (the issue is closed by then, and a claim refuses a closed one)
+	if slot == "worker" && p.item.Kind == state.KindIssue && p.item.Phase != state.PhaseCleanup && e.claimer() != nil {
 		won, owner, mine, err := e.claimIssue(ctx, p.item.Key, who{name, p.role, p.session, p.kind, p.model, p.effort}, p.item.Takeover,
 			p.item.Priority || p.item.Takeover != "")
 		if won && mine > 0 {
@@ -373,6 +374,11 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 		if it := e.St.Items[p.item.ID]; it != nil {
 			releaseSlot(it, name, prevPhase)
 		}
+		if it := e.St.Items[p.item.ID]; it != nil && it.Active() && it.LeftoverSweep {
+			e.logf("%s: the sweep agent could not start (%v): done without it", it.ID, err)
+			e.finish(ctx, it) // the records stay and are named to the coordinator
+			return
+		}
 		if it := e.St.Items[p.item.ID]; it != nil && it.Active() {
 			it.Held, it.HeldWhy = true, "spawn failed"
 			e.msg(state.MsgFailed, "supervisor", it.ID, fmt.Sprintf("Could not start a %s for %s: %v\nFix the cause, then `sup unhold %s`.", p.role, e.itemLabel(it), err, it.ID), true)
@@ -387,6 +393,11 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 	e.gateReason = ""
 	a.Session = p.session
 	if it := e.St.Items[p.item.ID]; it != nil {
+		if slot == "reviewer" {
+			it.ReviewerNames = append(it.ReviewerNames, p.name)
+		} else {
+			it.WorkerNames = append(it.WorkerNames, p.name)
+		}
 		if slot == "worker" {
 			it.WorkerSessions = append(it.WorkerSessions, p.session)
 			it.Takeover, it.WaitedFor = "", nil
@@ -418,7 +429,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 		if it.Phase == state.PhaseCleanup && p.item.Phase != state.PhaseCleanup {
 			// merged or retired after the task prompt went out: it is stale
 			e.handoff(ctx, a, fmt.Sprintf("[supervisor] Change of plan: %s no longer needs that work (its PR was merged or the item was retired). "+
-				"Do not change the code. Clean up every resource created for this work (containers, databases, servers, temp data)."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", it.ID))
+				"Do not change the code. Clean up every resource created for this work (containers, databases, servers, temp data)."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.%s", it.ID, e.earlierRecordsNote(e.resourceRecords(it.WorkerNames, a.Name))))
 		}
 	}
 	if tabID != "" {
@@ -560,6 +571,11 @@ func releaseSlot(it *state.Item, name, prevPhase string) {
 }
 
 func (e *Engine) prepareWorktree(ctx context.Context, p spawnPlan) (path, branch, head string, err error) {
+	if p.item.LeftoverSweep {
+		// the work is over: its branch and PR may be gone; the sweep changes no code
+		path, err = e.WT.Detached(ctx, p.name, e.baseOf(&p.item))
+		return path, "", "", err
+	}
 	if p.item.Base != "" && p.r.Worktree != roles.WorktreeBranch { // Branch fetches its own
 		// what this agent compares with: a PR into it may come from outside
 		_ = e.WT.FetchBranch(ctx, p.item.Base)
@@ -948,9 +964,15 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 			"Follow your role. If you find actionable issues, run `sup report findings --pr %d -m \"...\"`. "+
 			"If there are none, merge the PR, make sure the issue is closed, clean up your resources, and run `sup report merged --pr %d -m \"...\"`."+leaveScratch,
 			it.PR, it.PR)
+	case it.Phase == state.PhaseCleanup && it.LeftoverSweep:
+		b.WriteString(e.sweepText(&it, ref))
+	case it.Phase == state.PhaseCleanup && it.PR == 0:
+		fmt.Fprintf(&b, "The work on %s is over. The previous worker exited before cleaning up. Remove every resource created for this work "+
+			"(containers, databases, servers, temp data). %s"+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", e.itemLabel(&it), e.resourceRecordsText(&it))
 	case it.Phase == state.PhaseCleanup:
-		fmt.Fprintf(&b, "PR #%d for %s is merged. The previous worker exited before cleaning up. Find and remove every resource created for this work "+
-			"(containers, databases, servers, temp data), and leave the worktree with no uncommitted changes or untracked files."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", it.PR, ref)
+		fmt.Fprintf(&b, "PR #%d for %s is merged. The previous worker exited before cleaning up. Remove every resource created for this work "+
+			"(containers, databases, servers, temp data), and leave the worktree with no uncommitted changes or untracked files. %s"+leaveScratch+" Then run `sup report cleaned -m \"...\"`.",
+			it.PR, ref, e.resourceRecordsText(&it))
 	case it.Phase == state.PhaseFixing && it.Findings == "" && it.ConflictTold != "":
 		// sent back before review: only the conflict with the base
 		fmt.Fprintf(&b, "PR #%d (branch %s, your worktree %s): %s", it.PR, branch, wt, e.conflictText(&it, true))
@@ -1022,6 +1044,12 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 			}
 		}
 		b.WriteString("Follow your role. When finished, run `sup report done -m \"...\"`.")
+	}
+	switch {
+	case p.slot == "reviewer":
+		b.WriteString(e.earlierRecordsNote(e.resourceRecords(it.ReviewerNames, p.name)))
+	case it.Phase != state.PhaseCleanup:
+		b.WriteString(e.earlierRecordsNote(e.resourceRecords(it.WorkerNames, p.name)))
 	}
 	if !changesNothing[p.role] {
 		b.WriteString("\n\nTests: " + testScopeText(&it))

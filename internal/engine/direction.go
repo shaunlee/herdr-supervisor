@@ -172,10 +172,13 @@ func optionsText(it *state.Item, trackerName, shots string) string {
 	var b strings.Builder
 	b.WriteString("\nA human picks the design direction first. Do not implement anything or open a PR yet. " +
 		"Capture the screens the issue touches as they are now (before), then make 2 or 3 clearly different options as images " +
-		"(mockups, or screenshots of a prototype built outside your worktree). Save every image under " + shots + "/. " +
+		"(mockups, or screenshots of a prototype built in a new directory of your scratch, `mktemp -d \"$SUP_SCRATCH/proto.XXXX\"`, " +
+		"which the supervisor deletes when you are released: don't delete it yourself). Save every image under " + shots + "/options/ " +
+		"(the before ones under " + shots + "/before/), and never delete or empty anything there. " +
 		"Post one comment on the issue that shows the before and every option as images, each option named (A, B, C) with a sentence or two " +
 		"on its idea and what it costs, and the images' paths. Images: " + tracker.Images(trackerName, it.ID) + ". " +
 		"Leave your worktree as you found it (no commits, no changed or untracked files): the designer that builds the pick starts from it. " +
+		"Stop the servers and browsers you started, by the PID or name you recorded (protocol rule 3): nobody cleans up after this run. " +
 		"Then run `sup report options -F <file>`: the comment's link and one line per option. You are released then, " +
 		"and a designer builds the direction the human picks.")
 	if it.Redo != "" {

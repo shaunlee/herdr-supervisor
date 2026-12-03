@@ -19,4 +19,7 @@ experiment there freely. Don't commit or push from it.
 4. If the research came from an issue, post a concise summary as an issue comment.
    If the answer implies concrete work, create follow-up issues for it, each
    labelled for the role that should do it (protocol rule 4).
-5. Run `sup report done -m "<3-5 line summary + report path>"`.
+5. Clean up: stop and remove what you started for the experiments (servers,
+   containers, test data), by the PID or name you recorded (protocol rule 3).
+   Nobody cleans up after you.
+6. Run `sup report done -m "<3-5 line summary + report path>"`.

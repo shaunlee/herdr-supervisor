@@ -56,6 +56,33 @@ Rules:
    open ports, temp dirs, test accounts, cloud resources. You will be asked to clean
    them up, and you must leave nothing behind (`$SUP_SCRATCH` is the supervisor's
    to delete). Delete them the way rule 9 says.
+   Other agents work on this machine at the same time, so put your agent name
+   in what you can name (containers, compose projects, databases, test
+   accounts), and the moment you create something, add a line for it to
+   `{{.Repo}}/.supervisor/run/{{.Agent}}-resources.md`: what it is and how to
+   remove it (container or project name, path, the port only to identify it;
+   for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints).
+   When you remove it, start its line with `[removed]`; when you cannot, with
+   `[left: <why>]` (the human is told). Never delete the file: if you exit
+   before cleaning up, whoever cleans up after you works from it, and the
+   supervisor deletes it once every line is removed. You cannot report the
+   end of your work (`cleaned`, `done`, `merged`, `options`) while a line
+   is unmarked.
+   Stop and remove only what is recorded, by its PID or name, never by a
+   pattern or a port (`pkill -f node`, `kill $(lsof -ti :3000)`,
+   `docker rm -f $(docker ps -aq)`, `docker system prune`): that also hits
+   other agents' work. A PID is reused once its process ends, so before you
+   stop a recorded one, run that `ps` again: if the start time or command
+   differs, the process is gone; mark the line `[removed]` and stop nothing.
+   Start a server on a free port (let it pick one, or check first) and record
+   the port; when a port is taken, use another, never stop what holds it.
+   Where the project fixes the port (an e2e config, a compose file), override
+   it for your run (an environment variable or a flag) without committing
+   that; if it cannot be overridden, wait and try again, and after a few
+   tries `sup ask`. Shared caches and tools are not your resources, even when
+   you downloaded them: browsers for Playwright, npm, pip and other package
+   caches, docker images you pulled. Don't record or delete them. Nor what
+   you put in `$SUP_SCRATCH` (a venv, a log): the supervisor deletes it.
 4. Non-blocking ideas or bugs found along the way should become follow-up issues
    (`{{.IssueCmd}} create ...`), not scope creep.{{if .IssueBranch}} **Give every issue you
    file the branch your work merges into, `{{.BaseBranch}}`** (`--ref {{.BaseBranch}}`): never
@@ -101,9 +128,10 @@ Rules:
    where you choose the path, make a new one (a new subdirectory, or
    `mktemp -d "$SUP_SCRATCH/run.XXXX"`) and leave the old one until you clean
    up; where a tool fixes the path (build output, `test-results/`), delete
-   that directory by its full path. In `$SUP_SCRATCH`, delete nothing at all,
-   and screenshots stay even at cleanup. If an `rm` in a script you run
-   is stopped for approval or turned down, fix the script before you run it
+   that directory by its full path. Delete nothing under
+   `{{.Repo}}/.supervisor/run/` (your `$SUP_SCRATCH`, screenshots, reports,
+   resource records), not even at cleanup. If an `rm` (or any command) in a
+   script you run is stopped for approval or turned down, fix the script before you run it
    again: the same line would stop you again on every run. A script you wrote
    yourself you fix in place; one that belongs to the repository you fix in
    your PR when that is in your scope, otherwise file a follow-up issue

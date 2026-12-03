@@ -118,6 +118,9 @@ type Item struct {
 
 	// Claims
 	WorkerSessions  []string      `json:"worker_sessions,omitempty"` // every implementer session (reviewers must differ)
+	WorkerNames     []string      `json:"worker_names,omitempty"`    // every implementer agent, and
+	ReviewerNames   []string      `json:"reviewer_names,omitempty"`  // every reviewer: whoever comes after them reads their resource records
+	LeftoverSweep   bool          `json:"leftover_sweep,omitempty"`  // sent back to cleanup once, for what exited agents left
 	Foreign         *ForeignClaim `json:"foreign,omitempty"`         // claimed by another sup instance
 	Takeover        string        `json:"takeover,omitempty"`        // instance whose claim our next claim supersedes
 	OwnerChecked    time.Time     `json:"owner_checked,omitempty"`

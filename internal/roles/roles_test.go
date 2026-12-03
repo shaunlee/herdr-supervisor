@@ -179,8 +179,28 @@ func TestRmGuardsVariablePaths(t *testing.T) {
 			t.Errorf("%s: no rule for an rm stopped in the repository's own script", n)
 		}
 		// the guarded form is still a delete in scratch, which the coordinator turns down
-		if !strings.Contains(out, "In `$SUP_SCRATCH`, delete nothing at all,") {
+		if !strings.Contains(out, "`/.supervisor/run/` (your `$SUP_SCRATCH`, screenshots, reports,") {
 			t.Errorf("%s: the rm rule does not keep deletes out of $SUP_SCRATCH", n)
+		}
+		// other agents share the machine: resources are named, recorded where a
+		// successor finds them, and stopped by what was recorded, not by pattern
+		for _, want := range []string{"put your agent name", "`/.supervisor/run/tm-x-1-resources.md`: what it is and how to",
+			"before cleaning up, whoever cleans up after you works from it, and the", "When you remove it, start its line with `[removed]`; when you cannot, with",
+			"`[left: <why>]` (the human is told). Never delete the file: if you exit",
+			"end of your work (`cleaned`, `done`, `merged`, `options`) while a line",
+			"Stop and remove only what is recorded, by its PID or name, never by a", "`kill $(lsof -ti :3000)`",
+			// a PID is reused: it is recorded with its start time and checked before a kill
+			"for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints", "the port only to identify it",
+			"differs, the process is gone; mark the line `[removed]` and stop nothing.",
+			// ports collide between agents; caches are shared
+			"Start a server on a free port (let it pick", "Where the project fixes the port (an e2e config, a compose file), override",
+			"it for your run (an environment variable or a flag) without committing", "the port; when a port is taken, use another, never stop what holds it.", "Shared caches and tools are not your",
+			"you downloaded them: browsers for Playwright, npm, pip and other package",
+			// recorded, it could only be marked left: a needless note to the human
+			"you put in `$SUP_SCRATCH` (a venv, a log): the supervisor deletes it."} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: resource rule lacks %q", n, want)
+			}
 		}
 		// clearing a directory to reuse it is what puts rm into scripts
 		if !strings.Contains(out, "To start clean, never empty a directory:") {
@@ -214,8 +234,11 @@ func TestCoordinatorAsksForGuardedRm(t *testing.T) {
 	}
 	for _, want := range []string{"When you turn down an `rm`", "`\"${DIR:?}\"`", "no `cd` followed by a", "nothing deleted in `$SUP_SCRATCH`",
 		"fix that line in the script before", "is its to fix: no issue for it, and nothing to ask the",
-		"otherwise it files a follow-up issue", "Turn down an `rm` that empties a", "or deletes screenshots (`.supervisor/run/*-shots/`),",
-		"tell the worker to make a new subdirectory instead."} {
+		"otherwise it files a follow-up issue", "Turn down an `rm` that empties a", "directory to use it again, or deletes anything under `.supervisor/run/`",
+		"(screenshots, reports, resource records, scratch), however it is written:",
+		"tell the worker to make a new subdirectory instead, or to mark a record's", "line `[removed]`.", "Turn down too any stop or delete that finds its target by a pattern or a",
+		"`docker system prune`), or that deletes a shared cache or tool (Playwright", "the PID or name the worker recorded instead.", "When the command you turn down",
+		"What a message marks as the human's (a worktree in the attic, a kept branch,", "a worktree or pane left in place) you pass on; never remove it yourself, and"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("coordinator: blocked-dialog rule lacks %q", want)
 		}
@@ -258,6 +281,45 @@ func TestDesignDirectionInRoles(t *testing.T) {
 	}
 }
 
+// Every role that runs things cleans up before it is released: nobody comes
+// after a researcher or an options run to stop what it started.
+func TestResearcherCleansUp(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := rs["researcher"].Render(Vars{Team: "tm", Agent: "tm-res-1", Role: "researcher", Repo: "/r", Sup: "/bin/sup", Tracker: "gitea",
+		IssueCmd: "gt issue", PRCmd: "gt pr", BaseBranch: "main", MaxRounds: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "5. Clean up: stop and remove what you started for the experiments") {
+		t.Error("researcher: no cleanup step before the report")
+	}
+}
+
+// Audits put their screenshots on the issues they file (the tracker's way),
+// so the local copies can go once the tracker holds them.
+func TestAuditScreenshotsGoOnTheIssues(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range map[string]string{
+		"ux-audit": "wrong, the screenshots as images (IMAGES-HOWTO) with their paths, and the",
+		"qa":       "- the evidence, with screenshots as images (IMAGES-HOWTO) and their paths.",
+	} {
+		out, err := rs[n].Render(Vars{Team: "tm", Agent: "tm-x-1", Role: n, Repo: "/r", Sup: "/bin/sup", Tracker: "gitea",
+			IssueCmd: "gt issue", PRCmd: "gt pr", BaseBranch: "main", MaxRounds: 5, Images: "IMAGES-HOWTO"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("%s: screenshots not put on the filed issues", n)
+		}
+	}
+}
+
 // A screenshot directory is the record and is never cleared for a retake:
 // a script that empties it first (rm -f "$S"/*) loses the before shots and
 // stops for approval on every run.
@@ -269,6 +331,7 @@ func TestScreenshotsAreNeverCleared(t *testing.T) {
 	wants := map[string][]string{
 		"designer": {"one subdirectory per round (`before/`, `options/`, `after/`,", "and look at it. Never delete or empty anything there:", "A new round gets a new"},
 		"ux-audit": {"Open each image and look at it. Never delete or empty anything there:", "To capture again, use a new subdirectory."},
+		"qa":       {"Save screenshots under `/r/.supervisor/run/tm-x-1-shots/`, one", "are released). Never delete or empty anything there:"},
 	}
 	for n, ws := range wants {
 		out, err := rs[n].Render(Vars{Team: "tm", Agent: "tm-x-1", Role: n, Repo: "/r", Sup: "/bin/sup", Tracker: "gitea",

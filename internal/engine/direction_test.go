@@ -51,7 +51,14 @@ func TestDesignerOptionsWaitForTheHumansPick(t *testing.T) {
 	it := designIssue(t, x)
 	first := x.h.lastPrompt("tm-des-1")
 	mustContain(t, first, "A human picks the design direction first. Do not implement anything or open a PR yet.")
-	mustContain(t, first, "Save every image under "+x.e.Cfg.RunDir()+"/tm-des-1-shots/")
+	mustContain(t, first, "Save every image under "+x.e.Cfg.RunDir()+"/tm-des-1-shots/options/ (the before ones under "+x.e.Cfg.RunDir()+"/tm-des-1-shots/before/), and never delete or empty anything there.")
+	// a prototype goes where the supervisor cleans up, not /tmp or a directory the designer must delete
+	mustContain(t, first, "prototype built in a new directory of your scratch, `mktemp -d \"$SUP_SCRATCH/proto.XXXX\"`")
+	// released right after the options, with no cleanup phase
+	mustContain(t, first, "Stop the servers and browsers you started, by the PID or name you recorded (protocol rule 3): nobody cleans up after this run.")
+	if strings.Contains(first, "outside your worktree)") {
+		t.Fatal("the prototype's place is left open")
+	}
 	if strings.Contains(first, "When the PR is open, run `sup report pr") {
 		t.Fatalf("the options round is told to open a PR:\n%s", first)
 	}

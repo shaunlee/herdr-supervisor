@@ -131,6 +131,9 @@ func TestOrphanSweep(t *testing.T) {
 	if o := x.e.St.Orphans["/repo/.supervisor/worktrees/wip"]; o.Left == "" || !hasMsg(x, state.MsgFYI, "Left worktree") {
 		t.Fatalf("wip not left alone: %+v", o)
 	}
+	if !hasMsg(x, state.MsgFYI, "For the human (not for agents): look at it and remove it by hand") {
+		t.Fatal("the left-in-place note does not leave the removal to the human")
+	}
 	n := len(x.wt.careful)
 	x.c.add(orphanGrace + orphanSweepEvery)
 	x.reconcile()

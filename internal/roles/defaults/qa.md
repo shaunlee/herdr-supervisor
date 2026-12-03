@@ -59,6 +59,10 @@ whole scope in one go: a step holds only what you need for it.
      in neighbouring flows.
    - Judge each requirement: met, not met, or partly met, with the evidence
      (command and output, screenshot path, test name).
+   - Save screenshots under `{{.Repo}}/.supervisor/run/{{.Agent}}-shots/`, one
+     subdirectory per step (an absolute path: your worktree is removed when you
+     are released). Never delete or empty anything there: the report and the
+     issues you file link to them.
    - Add the step's results, with every problem found, to the report file
      `{{.Repo}}/.supervisor/run/{{.Agent}}-acceptance.md` (an absolute path:
      your worktree is removed when you are released), tick the step in the plan,
@@ -84,7 +88,9 @@ whole scope in one go: a step holds only what you need for it.
    put each blocking problem in that milestone. Write:
    - what was expected, quoting the issue it comes from (`{{.IssueRef}}`);
    - what happens instead, with exact steps to reproduce on `{{.BaseRef}}`;
-   - the evidence.
+   - the evidence, with screenshots as images ({{.Images}}) and their paths.
+     Once the issue holds them, the supervisor deletes your local copies when
+     the acceptance is done.
 
    Label each issue for the role that fixes it (protocol rule 4): a problem only
    in the documentation goes to the writer, one a designer fixes in the UI to the

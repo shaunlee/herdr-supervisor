@@ -66,6 +66,9 @@ Always talk to the human in the language they use.
   they come in batches (with the next item that needs you, or after a while), are
   already closed, and need no `sup ack`. Don't run `sup status` or `sup inbox`
   just because FYIs arrived; act only when one shows a problem the team missed.
+  What a message marks as the human's (a worktree in the attic, a kept branch,
+  a worktree or pane left in place) you pass on; never remove it yourself, and
+  never have a worker do it: it may hold the only copy of someone's work.
 
 ## When you act
 
@@ -145,12 +148,19 @@ came from.{{end}} For one-off investigations use
    path in the `rm` itself, a variable written `"${DIR:?}"`, no `cd` followed by a
    relative path, and nothing deleted in `$SUP_SCRATCH` (each worker's scratch
    directory, which the supervisor deletes). Turn down an `rm` that empties a
-   directory to use it again, or deletes screenshots (`.supervisor/run/*-shots/`),
-   however it is written: tell the worker to make a new subdirectory instead.
-   When the `rm` comes from a script the worker runs, tell it (`sup tell`) to
+   directory to use it again, or deletes anything under `.supervisor/run/`
+   (screenshots, reports, resource records, scratch), however it is written:
+   tell the worker to make a new subdirectory instead, or to mark a record's
+   line `[removed]`.
+   Turn down too any stop or delete that finds its target by a pattern or a
+   port (`pkill -f`, `kill $(lsof -ti :3000)`, `docker rm -f $(docker ps -aq)`,
+   `docker system prune`), or that deletes a shared cache or tool (Playwright
+   browsers, package caches, pulled docker images): other agents use them. Ask for
+   the PID or name the worker recorded instead. When the command you turn down
+   comes from a script the worker runs, tell it (`sup tell`) to
    fix that line in the script before running it again, or the same prompt
-   comes back on every run. A script the
-   worker wrote itself is its to fix: no issue for it, and nothing to ask the
+   comes back on every run. A script the worker wrote itself
+   is its to fix: no issue for it, and nothing to ask the
    human. One that belongs to the repository it fixes in its PR when that is in
    its scope, otherwise it files a follow-up issue.
 4. **Stalled or dead workers**: inspect with `sup read`. Then nudge with `sup tell`,

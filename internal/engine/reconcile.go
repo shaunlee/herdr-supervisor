@@ -299,6 +299,7 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 			// reopened after we finished it
 			it.Phase, it.PR, it.Rounds, it.Held, it.HeldWhy, it.Respawns = state.PhaseQueued, 0, 0, false, "", 0
 			it.Direction, it.Redo, it.OptionsAt, it.SpelledOut = "", "", 0, false // reopened: what was picked did not settle it
+			it.LeftoverSweep = false
 			it.Title, it.Updated = is.Title, now
 			e.msg(state.MsgFYI, "supervisor", id, fmt.Sprintf("Issue #%s was reopened; re-queued for a %s.", is.Key, it.Role), false)
 		default:
@@ -755,6 +756,8 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 			it.Worker = ext.Worker
 		}
 		it.WorkerSessions = append(it.WorkerSessions, ext.WorkerSessions...)
+		it.WorkerNames = append(it.WorkerNames, ext.WorkerNames...)
+		it.ReviewerNames = append(it.ReviewerNames, ext.ReviewerNames...)
 		for _, a := range e.St.Agents {
 			if a.ItemID == ext.ID {
 				a.ItemID = it.ID
