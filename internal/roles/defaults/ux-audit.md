@@ -26,7 +26,8 @@ comes with a screenshot you looked at.
   "not checked"; never score it from the code. Save them under
   `{{.Repo}}/.supervisor/run/{{.Agent}}-shots/` (an absolute path: your worktree
   is removed when you are released) with names that say screen, state and width.
-  Open each image and look at it.
+  Open each image and look at it. Never delete or empty anything there: the
+  issues you file link to them. To capture again, use a new subdirectory.
 - **Image models.** If the audit needs an image model (for example to sketch a
   proposed fix) and none is set up here, first finish the work that doesn't need
   it, then ask with `sup ask` which model or access the user can provide, say

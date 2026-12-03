@@ -55,13 +55,7 @@ Rules:
 3. **Track the resources you create**: containers, databases, background processes,
    open ports, temp dirs, test accounts, cloud resources. You will be asked to clean
    them up, and you must leave nothing behind (`$SUP_SCRATCH` is the supervisor's
-   to delete). Give the full path of what you delete in the `rm` itself, since
-   whoever approves the command may see only that line. Never `cd` somewhere and
-   delete a relative path (`rm -rf ./*`, `rm -rf *`): it hides what goes, and
-   if the `cd` fails it deletes your worktree. When the path comes from a
-   variable, write `rm -rf "${DIR:?}"` (or `"${DIR:?}"/*`), never `"$DIR"` or
-   `$DIR`: if the variable is empty, the command then fails instead of deleting
-   from `/`.
+   to delete). Delete them the way rule 9 says.
 4. Non-blocking ideas or bugs found along the way should become follow-up issues
    (`{{.IssueCmd}} create ...`), not scope creep.{{if .IssueBranch}} **Give every issue you
    file the branch your work merges into, `{{.BaseBranch}}`** (`--ref {{.BaseBranch}}`): never
@@ -96,3 +90,21 @@ Rules:
    files with the project's tool (e.g. `go test -cover`, `pytest --cov`,
    `vitest --coverage`) and state the numbers. If the project has no e2e setup,
    say so and cover the flow with the closest integration test.
+9. **Every `rm` names what it deletes**, wherever it runs: at the prompt, in a
+   script you write, in a cleanup. Give the full path in the `rm` itself, since
+   whoever approves the command may see only that line. Never `cd` somewhere and
+   delete a relative path (`rm -rf ./*`, `rm -rf *`): it hides what goes, and
+   if the `cd` fails it deletes your worktree. When the path comes from a
+   variable, write `"${DIR:?}"` (`rm -rf "${DIR:?}"`, `rm -f "${DIR:?}/draft.png"`),
+   never `"$DIR"` or `$DIR`: if the variable is empty, the command then fails
+   instead of deleting from `/`. To start clean, never empty a directory:
+   where you choose the path, make a new one (a new subdirectory, or
+   `mktemp -d "$SUP_SCRATCH/run.XXXX"`) and leave the old one until you clean
+   up; where a tool fixes the path (build output, `test-results/`), delete
+   that directory by its full path. In `$SUP_SCRATCH`, delete nothing at all,
+   and screenshots stay even at cleanup. If an `rm` in a script you run
+   is stopped for approval or turned down, fix the script before you run it
+   again: the same line would stop you again on every run. A script you wrote
+   yourself you fix in place; one that belongs to the repository you fix in
+   your PR when that is in your scope, otherwise file a follow-up issue
+   (rule 4) and run the corrected line yourself meanwhile.

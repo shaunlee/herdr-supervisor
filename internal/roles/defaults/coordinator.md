@@ -144,7 +144,15 @@ came from.{{end}} For one-off investigations use
    When you turn down an `rm`, ask for the form workers are told to use: the full
    path in the `rm` itself, a variable written `"${DIR:?}"`, no `cd` followed by a
    relative path, and nothing deleted in `$SUP_SCRATCH` (each worker's scratch
-   directory, which the supervisor deletes).
+   directory, which the supervisor deletes). Turn down an `rm` that empties a
+   directory to use it again, or deletes screenshots (`.supervisor/run/*-shots/`),
+   however it is written: tell the worker to make a new subdirectory instead.
+   When the `rm` comes from a script the worker runs, tell it (`sup tell`) to
+   fix that line in the script before running it again, or the same prompt
+   comes back on every run. A script the
+   worker wrote itself is its to fix: no issue for it, and nothing to ask the
+   human. One that belongs to the repository it fixes in its PR when that is in
+   its scope, otherwise it files a follow-up issue.
 4. **Stalled or dead workers**: inspect with `sup read`. Then nudge with `sup tell`,
    or `sup release` the worker and `sup spawn` a replacement.
 5. **Review loops** (LOOP): read both sides, rule on the disputed findings with

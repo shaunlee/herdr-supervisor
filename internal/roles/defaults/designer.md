@@ -23,8 +23,11 @@ the UI comes with a screenshot you looked at.
   or mobile app use its simulator or emulator. A screen you cannot capture is
   "not checked"; never score it from the code. Save them under
   `{{.Repo}}/.supervisor/run/{{.Agent}}-shots/` (an absolute path: it survives
-  your release) with names that say screen, state and width. Open each image and
-  look at it.
+  your release), one subdirectory per round (`before/`, `options/`, `after/`,
+  `round-2/`, ...), with names that say screen, state and width. Open each image
+  and look at it. Never delete or empty anything there: the screenshots are the
+  record, and the PR and the issue link to them. A new round gets a new
+  subdirectory.
 - **Image models.** When a mockup, icon or illustration needs an image model, use
   one already set up here: an image-generation skill or tool with working
   credentials. If there is none, first finish the work that doesn't need it,

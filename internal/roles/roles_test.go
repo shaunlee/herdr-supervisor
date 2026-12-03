@@ -163,6 +163,36 @@ func TestRmGuardsVariablePaths(t *testing.T) {
 		if !strings.Contains(out, "`rm -rf \"${DIR:?}\"`") {
 			t.Errorf("%s: no rule to guard variable paths in rm", n)
 		}
+		// a script that clears old files with rm -f "$S"/* is not a cleanup:
+		// the rule covers every rm, and a script stopped once is fixed, not rerun
+		if !strings.Contains(out, "**Every `rm` names what it deletes**, wherever it runs") {
+			t.Errorf("%s: the rm rule does not cover every rm", n)
+		}
+		if !strings.Contains(out, "`rm -f \"${DIR:?}/draft.png\"`") {
+			t.Errorf("%s: no rm -f example of a guarded variable path", n)
+		}
+		if !strings.Contains(out, "fix the script before you run it") {
+			t.Errorf("%s: no rule to fix a script whose rm was stopped", n)
+		}
+		// a repository's script is not the worker's own to change in place
+		if !strings.Contains(out, "in your scope, otherwise file a follow-up issue") {
+			t.Errorf("%s: no rule for an rm stopped in the repository's own script", n)
+		}
+		// the guarded form is still a delete in scratch, which the coordinator turns down
+		if !strings.Contains(out, "In `$SUP_SCRATCH`, delete nothing at all,") {
+			t.Errorf("%s: the rm rule does not keep deletes out of $SUP_SCRATCH", n)
+		}
+		// clearing a directory to reuse it is what puts rm into scripts
+		if !strings.Contains(out, "To start clean, never empty a directory:") {
+			t.Errorf("%s: no rule to make a new directory instead of emptying one", n)
+		}
+		// a new directory goes in scratch, not /tmp; a tool's fixed output path is deleted by name
+		if !strings.Contains(out, "`mktemp -d \"$SUP_SCRATCH/run.XXXX\"`) and leave the old one until you clean") {
+			t.Errorf("%s: the new directory to start clean is not made in $SUP_SCRATCH", n)
+		}
+		if !strings.Contains(out, "where a tool fixes the path (build output, `test-results/`), delete") {
+			t.Errorf("%s: no rule for directories at a path a tool fixes", n)
+		}
 		// cd there && rm -rf ./* deletes the worktree when the cd fails
 		if !strings.Contains(out, "delete a relative path (`rm -rf ./*`") {
 			t.Errorf("%s: no rule against deleting relative paths after cd", n)
@@ -182,7 +212,10 @@ func TestCoordinatorAsksForGuardedRm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"When you turn down an `rm`", "`\"${DIR:?}\"`", "no `cd` followed by a", "nothing deleted in `$SUP_SCRATCH`"} {
+	for _, want := range []string{"When you turn down an `rm`", "`\"${DIR:?}\"`", "no `cd` followed by a", "nothing deleted in `$SUP_SCRATCH`",
+		"fix that line in the script before", "is its to fix: no issue for it, and nothing to ask the",
+		"otherwise it files a follow-up issue", "Turn down an `rm` that empties a", "or deletes screenshots (`.supervisor/run/*-shots/`),",
+		"tell the worker to make a new subdirectory instead."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("coordinator: blocked-dialog rule lacks %q", want)
 		}
@@ -221,6 +254,32 @@ func TestDesignDirectionInRoles(t *testing.T) {
 	for _, want := range []string{"`sup pick <item> \"the human's choice\"`", "yourself, not even to keep the team moving"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("coordinator lacks %q", want)
+		}
+	}
+}
+
+// A screenshot directory is the record and is never cleared for a retake:
+// a script that empties it first (rm -f "$S"/*) loses the before shots and
+// stops for approval on every run.
+func TestScreenshotsAreNeverCleared(t *testing.T) {
+	rs, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants := map[string][]string{
+		"designer": {"one subdirectory per round (`before/`, `options/`, `after/`,", "and look at it. Never delete or empty anything there:", "A new round gets a new"},
+		"ux-audit": {"Open each image and look at it. Never delete or empty anything there:", "To capture again, use a new subdirectory."},
+	}
+	for n, ws := range wants {
+		out, err := rs[n].Render(Vars{Team: "tm", Agent: "tm-x-1", Role: n, Repo: "/r", Sup: "/bin/sup", Tracker: "gitea",
+			IssueCmd: "gt issue", PRCmd: "gt pr", BaseBranch: "main", MaxRounds: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range ws {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: screenshot rule lacks %q", n, w)
+			}
 		}
 	}
 }
