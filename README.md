@@ -31,7 +31,12 @@ sup doctor    # 檢查 tracker 輸出、herdr、容量、PATH
 sup start     # 開 coordinator tab（claude + 角色說明）和 supervisor tab（daemon）
 ```
 
-如果你已經在某個 pane 跟 claude 聊著，讓它跑 `sup up`。這會把目前的 pane 設為協調者、啟動 daemon，並印出協調者說明給它讀。daemon 已經在跑時，會直接改用新的協調者 pane，確認 daemon 真的換過去才回報成功。
+如果你已經在某個 pane 跟 claude 聊著，讓它跑 `sup up`。這會把這個 pane 裡的 agent 設為協調者、啟動 daemon，並印出協調者說明給它讀。daemon 已經在跑時，會直接改用這個協調者，確認 daemon 真的換過去才回報成功。協調者已經在別的 pane 跑著時，`sup up` 會拒絕，請先結束那一個，或直接到那個 pane 跟它說話。
+
+這些都不用設定，sup 自己判斷：
+
+- **team 名稱**取自 repo 的目錄名。這台機器上已經有別的 repo 用了同一個名字（例如兩個都叫 `app` 的目錄）時，自動在後面加上由路徑算出的短碼，例如 `app-3fa2`。哪個 repo 用哪個名字記在 `~/.local/state/sup/names/`，repo 被刪掉後名字就空出來。
+- **分頁開在哪個 herdr workspace**：開 agent 的當下才問 herdr 協調者在哪個 workspace；找不到協調者時用 daemon 所在的 workspace；兩個都找不到就先不開，用通知請你執行 `sup start`。herdr 的 workspace 和 pane 編號會變，所以 sup 不記這些編號。
 
 之後只要跟協調者說話，或直接在 tracker 開 issue。
 
@@ -270,7 +275,7 @@ claude 啟動時帶 `--session-id`，session id 由 supervisor 事先決定，�
   [machine]
   max_agents_total = 10          # 所有 repo 加起來最多幾個 agent（0 表示不設總上限）
   [machine.priority]
-  "ledger" = 10                  # 資源緊張時優先開 agent；鍵可用 team 名或 repo 絕對路徑
+  "/Users/me/devel/ledger" = 10  # 資源緊張時優先開 agent；鍵是 repo 的絕對路徑
   [limits]
   max_mem = 0.85                 # 資源門檻寫在這裡，所有 repo 一起適用
   ```

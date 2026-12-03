@@ -134,21 +134,6 @@ func TestG04TakeoverSeenWithParkedCoder(t *testing.T) {
 	}
 }
 
-// G06a: a `sup up` coordinator (a pane id) is not some other terminal that got
-// the same pane id later; its record is not overwritten either.
-func TestG06PaneIDCoordinatorNeedsSameTerminal(t *testing.T) {
-	x := newHarness(t, nil)
-	x.e.Cfg.Coordinator = "w1:p0"
-	x.e.St.Coord = state.CoordRecord{Name: "w1:p0", Pane: "w1:p0", Terminal: "term-0", Kind: "claude"}
-	x.h.mu.Lock()
-	x.h.agents["tm-coord"].TerminalID = "term-9" // a new terminal in a reused pane id
-	x.h.mu.Unlock()
-	x.poll()
-	if x.e.coordSeen || x.e.St.Coord.Terminal != "term-0" {
-		t.Fatalf("seen %v record %+v", x.e.coordSeen, x.e.St.Coord)
-	}
-}
-
 // G06b: the restart checks the terminal before typing into the pane: a
 // different terminal under the recorded pane id stops it.
 func TestG06RestartChecksTerminal(t *testing.T) {
@@ -275,6 +260,7 @@ func TestG05QuiesceReportsSaveFailure(t *testing.T) {
 	x := newHarness(t, nil)
 	dir := filepath.Join(t.TempDir(), "state")
 	x.e.St = state.New("tm", filepath.Join(dir, "state.json"))
+	x.e.St.Coord = state.CoordRecord{Name: "tm-coord"}
 	x.e.mu.Lock()
 	x.e.save()
 	x.e.mu.Unlock()

@@ -36,24 +36,13 @@ func (e *Engine) Poll(ctx context.Context) {
 
 	// coordinator
 	e.coordSeen = false
-	if c := e.Cfg.Coordinator; c != "" {
+	if c := e.St.Coord.Name; c != "" {
 		ha, ok := byName[c]
-		if !ok {
-			// a `sup up` coordinator is a pane id; herdr hands pane ids out
-			// again, so the terminal in it must be the one recorded
-			ha, ok = byPane[c]
-			if r := e.St.Coord; ok && r.Name == c && r.Terminal != "" && ha.TerminalID != "" && ha.TerminalID != r.Terminal {
-				if e.coordStatus != "missing" {
-					e.logf("coordinator %s: pane %s now holds another terminal (%s, recorded %s); not using it", c, c, ha.TerminalID, r.Terminal)
-				}
-				ok = false
-			}
-		}
 		if !ok && e.coordRestart == "" {
 			ha, ok = e.reattachCoordinator(ctx, c, byPane)
 		}
 		if ok {
-			e.noteCoordinator(c, ha)
+			e.noteCoordinator(ha)
 			if ha.Status != e.coordStatus {
 				e.coordSince = now
 			}
@@ -441,7 +430,8 @@ func (e *Engine) noteHold(why string, now time.Time) {
 // deliverOnce sends due messages to the coordinator. It returns why messages
 // that should go out now did not ("" when sent, or when nothing was due).
 func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
-	if e.Cfg.Coordinator == "" {
+	coordinator := e.St.Coord.Name
+	if coordinator == "" {
 		if len(e.St.OpenMessages()) > 0 {
 			return "no coordinator configured (`sup start` or `sup up`)"
 		}
@@ -477,7 +467,7 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 			_ = e.notify(ctx, "["+e.Cfg.Team+"] coordinator not running",
 				fmt.Sprintf("%d supervisor message(s) waiting. Start the coordinator (sup start) or run `sup inbox`.", len(fresh)+len(due)))
 		}
-		return fmt.Sprintf("coordinator %q not found in herdr", e.Cfg.Coordinator)
+		return fmt.Sprintf("coordinator %q not found in herdr", coordinator)
 	}
 	if e.coordStatus != "idle" && e.coordStatus != "done" {
 		return fmt.Sprintf("coordinator status is %q, waiting for idle", e.coordStatus)
@@ -491,9 +481,9 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 		return why
 	}
 	text := e.composeDigest(fresh, due)
-	err := e.Herdr.AgentPrompt(ctx, e.Cfg.Coordinator, text)
+	err := e.Herdr.AgentPrompt(ctx, coordinator, text)
 	if (herdr.IsCode(err, "agent_not_ready") || herdr.IsCode(err, "agent_not_found")) && e.rebindCoordinator(ctx, now) {
-		err = e.Herdr.AgentPrompt(ctx, e.Cfg.Coordinator, text)
+		err = e.Herdr.AgentPrompt(ctx, coordinator, text)
 	}
 	if err != nil {
 		e.logf("deliver to coordinator: %v", err)
@@ -522,7 +512,7 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 // handed out again), never in a worker's pane, and at most once a minute.
 // Caller holds e.mu.
 func (e *Engine) rebindCoordinator(ctx context.Context, now time.Time) bool {
-	pane, want := e.coordPane, e.St.Coord.Terminal
+	name, pane, want := e.St.Coord.Name, e.coordPane, e.St.Coord.Terminal
 	if pane == "" {
 		pane = e.St.Coord.Pane
 	}
@@ -541,14 +531,14 @@ func (e *Engine) rebindCoordinator(ctx context.Context, now time.Time) bool {
 	pn, err := e.Herdr.PaneGet(ctx, pane)
 	if err != nil || pn.TerminalID != want {
 		e.logf("coordinator %s: herdr refuses prompts to it, and pane %s cannot be confirmed as its own (terminal %q, recorded %q, %v); not re-binding",
-			e.Cfg.Coordinator, pane, pn.TerminalID, want, err)
+			name, pane, pn.TerminalID, want, err)
 		return false
 	}
-	if err := e.Herdr.AgentRename(ctx, pane, e.Cfg.Coordinator); err != nil {
-		e.logf("coordinator %s: re-binding its name in pane %s: %v", e.Cfg.Coordinator, pane, err)
+	if err := e.Herdr.AgentRename(ctx, pane, name); err != nil {
+		e.logf("coordinator %s: re-binding its name in pane %s: %v", name, pane, err)
 		return false
 	}
-	e.logf("coordinator %s: herdr refused prompts to its name; re-bound it to the agent in pane %s", e.Cfg.Coordinator, pane)
+	e.logf("coordinator %s: herdr refused prompts to its name; re-bound it to the agent in pane %s", name, pane)
 	return true
 }
 

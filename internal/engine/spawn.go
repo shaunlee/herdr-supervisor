@@ -49,7 +49,8 @@ func itemBranch(it *state.Item) string {
 }
 
 // startSpawn reserves an agent for a need and launches it asynchronously. Caller holds e.mu.
-func (e *Engine) startSpawn(ctx context.Context, nd need) {
+// startSpawn starts an agent for nd in the herdr workspace ws.
+func (e *Engine) startSpawn(ctx context.Context, nd need, ws string) {
 	r := e.Roles[nd.role]
 	if r == nil {
 		e.logf("spawn: unknown role %q for %s", nd.role, nd.it.ID)
@@ -77,7 +78,7 @@ func (e *Engine) startSpawn(ctx context.Context, nd need) {
 	e.spawning++
 	e.wg.Add(1)
 	e.logf("spawn %s (%s) for %s", name, nd.role, it.ID)
-	go e.runSpawn(name, nd.slot, prevPhase)
+	go e.runSpawn(name, nd.slot, prevPhase, ws)
 }
 
 type spawnPlan struct {
@@ -94,7 +95,7 @@ type spawnPlan struct {
 	token                  string // SUP_TOKEN for the agent's pane
 }
 
-func (e *Engine) runSpawn(name, slot, prevPhase string) {
+func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	defer e.wg.Done()
 	e.spawnMu.Lock() // one spawn at a time: avoids tab-creation races
 	defer e.spawnMu.Unlock()
@@ -142,7 +143,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase string) {
 		return
 	}
 	it := e.St.Items[a.ItemID]
-	p := spawnPlan{name: name, role: a.Role, slot: slot, kind: a.Kind, r: e.Roles[a.Role], tabID: e.St.Tabs[a.Role], ws: e.Cfg.Workspace, token: a.Token}
+	p := spawnPlan{name: name, role: a.Role, slot: slot, kind: a.Kind, r: e.Roles[a.Role], tabID: e.St.Tabs[a.Role], ws: ws, token: a.Token}
 	if it != nil {
 		p.item = *it
 	}

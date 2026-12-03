@@ -206,14 +206,12 @@ type Machine struct {
 }
 
 type Config struct {
-	Team        string               `toml:"team"`
-	Coordinator string               `toml:"coordinator"` // herdr pane id or agent name
-	Workspace   string               `toml:"workspace"`   // herdr workspace id for role tabs
-	Tracker     Tracker              `toml:"tracker"`
-	Limits      Limits               `toml:"limits"`
-	Timing      Timing               `toml:"timing"`
-	Policy      Policy               `toml:"policy"`
-	Agents      map[string]AgentKind `toml:"agents"`
+	Team    string               `toml:"-"` // see teamFor
+	Tracker Tracker              `toml:"tracker"`
+	Limits  Limits               `toml:"limits"`
+	Timing  Timing               `toml:"timing"`
+	Policy  Policy               `toml:"policy"`
+	Agents  map[string]AgentKind `toml:"agents"`
 	// Roles picks the coding agent, model and thinking level per role:
 	// [roles.default] for every agent (coordinator included),
 	// [roles.coordinator], and role names ([roles.coder], [roles.reviewer]...).
@@ -252,7 +250,7 @@ func (t Tracker) ParkLabel() string {
 
 func Default(root string) *Config {
 	return &Config{
-		Team: TeamName(filepath.Base(root)),
+		Team: teamFor(root),
 		Tracker: Tracker{
 			Kind:          "auto",
 			ExcludeLabels: []string{"backlog", "sup:skip", "wontfix", "blocked", "question"},
@@ -390,12 +388,10 @@ func GlobalPath() string { return filepath.Join(GlobalDir(), "config.toml") }
 // config, then the repo's .supervisor/config.toml.
 func Load(root string) (*Config, error) {
 	c := Default(root)
-	// machine-wide layer: repo identity keys are ignored there
-	team, coord, ws := c.Team, c.Coordinator, c.Workspace
+	// machine-wide layer
 	if err := overlay(c, GlobalPath()); err != nil {
 		return nil, err
 	}
-	c.Team, c.Coordinator, c.Workspace = team, coord, ws
 	// repo layer: [machine] is machine-wide only
 	machine := c.Machine
 	machine.Priority = maps.Clone(machine.Priority) // the repo overlay must not write into the global map
@@ -404,7 +400,6 @@ func Load(root string) (*Config, error) {
 	}
 	c.Machine = machine
 	c.Root = root
-	c.Team = TeamName(c.Team)
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -696,12 +691,9 @@ func (c *Config) RoleCap(role string) int {
 	return max(c.Roles[role].MaxAgents, 0)
 }
 
-// Priority returns this repo's machine-wide priority (by team name or repo path).
+// Priority returns this repo's machine-wide priority (by repo path).
 func (c *Config) Priority() int {
-	if p, ok := c.Machine.Priority[c.Root]; ok {
-		return p
-	}
-	return c.Machine.Priority[c.Team]
+	return c.Machine.Priority[c.Root]
 }
 
 // GlobalTemplate is written by `sup init --global`.
@@ -713,9 +705,9 @@ const GlobalTemplate = `# Machine-wide supervisor config, shared by every repo's
 max_agents_total = 0
 
 # When resources are tight, teams with a higher priority start agents first.
-# Key: team name (shown by "sup ls") or absolute repo path. Default 0.
+# Key: absolute repo path. Default 0.
 [machine.priority]
-# "my-main-repo" = 10
+# "/Users/me/devel/main-repo" = 10
 # "/Users/me/devel/side-project" = -5
 
 # Resource limits apply to every launch on this machine.
@@ -755,9 +747,6 @@ func WriteGlobalTemplate() (bool, error) {
 // default improvements keep reaching existing repos.
 const Template = `# Supervisor config. Anything not set here uses the built-in defaults
 # (see: sup init --print-defaults).
-team = %q
-coordinator = ""   # set by "sup start" / "sup up"
-workspace = ""     # herdr workspace for role tabs; set by "sup start" / "sup up"
 
 [tracker]
 kind = %q          # auto | github | gitea | gitlab | jira | none
@@ -828,14 +817,14 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 `
 
 // WriteTemplate creates the starter config if none exists.
-func WriteTemplate(root, team, trackerKind string) (bool, error) {
+func WriteTemplate(root, trackerKind string) (bool, error) {
 	if _, err := os.Stat(Path(root)); err == nil {
 		return false, nil
 	}
 	if err := os.MkdirAll(filepath.Join(root, Dir), 0o755); err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(Path(root), []byte(fmt.Sprintf(Template, team, trackerKind)), 0o644)
+	return true, os.WriteFile(Path(root), []byte(fmt.Sprintf(Template, trackerKind)), 0o644)
 }
 
 // DefaultsTOML renders the full built-in defaults (for reference).
@@ -845,50 +834,10 @@ func DefaultsTOML(root string) string {
 	return buf.String()
 }
 
-var topKeyRe = regexp.MustCompile(`^([a-z_]+)\s*=`)
-
-// SetTopLevel updates (or inserts) top-level string keys, leaving the rest of the file untouched.
-func SetTopLevel(root string, kv map[string]string) error {
-	b, err := os.ReadFile(Path(root))
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(b), "\n")
-	done := map[string]bool{}
-	firstSection := len(lines)
-	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "[") {
-			firstSection = i
-			break
-		}
-		if m := topKeyRe.FindStringSubmatch(t); m != nil {
-			if v, ok := kv[m[1]]; ok {
-				lines[i] = fmt.Sprintf("%s = %q", m[1], v)
-				done[m[1]] = true
-			}
-		}
-	}
-	var add []string
-	for k, v := range kv {
-		if !done[k] {
-			add = append(add, fmt.Sprintf("%s = %q", k, v))
-		}
-	}
-	sort.Strings(add)
-	lines = append(lines[:firstSection], append(add, lines[firstSection:]...)...)
-	return os.WriteFile(Path(root), []byte(strings.Join(lines, "\n")), 0o644)
-}
-
 // SocketPath is the daemon's control socket. Kept short for macOS sun_path limits.
 func SocketPath(root string) string {
 	h := sha1.Sum([]byte(root))
-	dir := os.Getenv("SUP_STATE_DIR")
-	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".local", "state", "sup")
-	}
-	return filepath.Join(dir, TeamName(filepath.Base(root))+"-"+hex.EncodeToString(h[:4])+".sock")
+	return filepath.Join(StateBase(), TeamName(filepath.Base(root))+"-"+hex.EncodeToString(h[:4])+".sock")
 }
 
 func (c *Config) StateDir() string    { return filepath.Join(c.Root, Dir) }

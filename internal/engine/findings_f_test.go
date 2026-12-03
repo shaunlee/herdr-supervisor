@@ -685,6 +685,7 @@ func TestF28SaveFailureSurfaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.e.St = st
+	x.e.St.Coord = state.CoordRecord{Name: "tm-coord"}
 	x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
 	x.reconcile()
 	if err := x.e.SaveErr(); err != nil {
@@ -707,7 +708,7 @@ func TestF28SaveFailureSurfaced(t *testing.T) {
 func TestF27SwitchCoordinator(t *testing.T) {
 	x := newHarness(t, nil)
 	x.h.agents["tm-coord2"] = &herdr.Agent{Name: "tm-coord2", Status: "idle", PaneID: "w1:p9"}
-	if _, err := x.e.SetCoordinator("tm-coord2", "w1", nil); err != nil {
+	if _, err := x.e.SetCoordinator(state.CoordRecord{Name: "tm-coord2", Pane: "w1:p9"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := x.e.Status(); s.Coordinator != "tm-coord2" {
@@ -819,6 +820,7 @@ func TestF29RecordOnDiskBeforeRemoval(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state", "state.json")
 	x.e.St = state.New("tm", path)
+	x.e.St.Coord = state.CoordRecord{Name: "tm-coord"}
 	x.tr.issues["3"] = &tracker.Issue{Key: "3", State: "open", Labels: []string{"research"}}
 	x.reconcile()
 	a := *x.e.St.Agents[x.e.St.Items["issue-3"].Worker]

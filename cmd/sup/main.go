@@ -44,7 +44,7 @@ Setup (run inside herdr, in the repository):
   sup coordinator restart [--upgrade]
                        quit the coordinator when it is idle, optionally run [agents.<kind>] upgrade_cmd in
                        its pane, start it again there and resume its conversation (sup start coordinators)
-  sup init --global    write the machine-wide ~/.config/sup/config.toml (total cap, team priorities, limits)
+  sup init --global    write the machine-wide ~/.config/sup/config.toml (total cap, repo priorities, limits)
   sup ls [--json]      list every team (repo) on this machine with agents, waits, decisions
   sup daemon           run the daemon in the foreground
   sup down             stop the daemon (workers keep running)
@@ -83,7 +83,7 @@ type args struct {
 }
 
 var valueFlags = map[string]string{"--pr": "pr", "-m": "m", "--message": "m", "--issue": "issue", "--lines": "lines",
-	"--repo": "repo", "--milestone": "milestone", "-F": "file", "--file": "file", "--tracker": "tracker", "--as": "as", "--coordinator": "coordinator", "--kind": "kind"}
+	"--repo": "repo", "--milestone": "milestone", "-F": "file", "--file": "file", "--tracker": "tracker", "--as": "as", "--kind": "kind"}
 var boolFlags = map[string]string{"--json": "json", "--keep": "keep", "--force": "force", "-h": "help", "--help": "help", "--print-defaults": "print-defaults", "--global": "global", "--check": "check", "--upgrade": "upgrade", "--all": "all", "--again": "again"}
 
 func parse(in []string) args {
@@ -374,7 +374,7 @@ func cmdInit(a args) {
 	if k := a.flags["tracker"]; k != "" {
 		cfg.Tracker.Kind = k
 	}
-	if wrote, err := config.WriteTemplate(root, cfg.Team, cfg.Tracker.Kind); err != nil {
+	if wrote, err := config.WriteTemplate(root, cfg.Tracker.Kind); err != nil {
 		die("%v", err)
 	} else if wrote {
 		fmt.Println("wrote", config.Path(root))
@@ -533,22 +533,21 @@ func requireHerdr() {
 	}
 }
 
-// ensureDaemon starts `sup daemon` in a "supervisor" tab if not already
-// running. A running daemon is switched to coord (written to the config
-// already) and the switch is confirmed before this returns. rec (nil: keep
-// what the daemon knows) is how sup finds the coordinator's pane again after
-// its CLI restarts; a freshly started daemon gets it too.
-func ensureDaemon(ctx context.Context, hc *herdr.Client, root, ws, coord string, rec *state.CoordRecord) {
+// ensureDaemon starts `sup daemon` in a "supervisor" tab of the workspace
+// sup runs in, if not already running. rec (nil: the daemon keeps what it
+// knows) is the coordinator: a running daemon is switched to it, and the
+// switch confirmed before this returns.
+func ensureDaemon(ctx context.Context, hc *herdr.Client, root string, rec *state.CoordRecord) {
 	sock := config.SocketPath(root)
 	if ipc.Ping(sock) == nil {
 		fmt.Println("daemon already running:", sock)
-		if err := switchCoordinator(sock, coord, ws, rec); err != nil {
+		if err := switchCoordinator(sock, rec); err != nil {
 			die("%v", err)
 		}
 		return
 	}
 	exe, _ := os.Executable()
-	_, pane, err := hc.TabCreate(ctx, ws, "supervisor", root, nil)
+	_, pane, err := hc.TabCreate(ctx, os.Getenv("HERDR_WORKSPACE_ID"), "supervisor", root, nil)
 	if err != nil {
 		die("create supervisor tab: %v", err)
 	}
@@ -560,10 +559,8 @@ func ensureDaemon(ctx context.Context, hc *herdr.Client, root, ws, coord string,
 	for i := 0; i < 40; i++ {
 		if ipc.Ping(sock) == nil {
 			fmt.Printf("daemon started in pane %s\n", pane.PaneID)
-			if rec != nil {
-				if err := switchCoordinator(sock, coord, ws, rec); err != nil {
-					die("%v", err)
-				}
+			if err := switchCoordinator(sock, rec); err != nil {
+				die("%v", err)
 			}
 			return
 		}
@@ -572,26 +569,17 @@ func ensureDaemon(ctx context.Context, hc *herdr.Client, root, ws, coord string,
 	die("daemon did not come up; check pane %s and %s", pane.PaneID, filepath.Join(root, config.Dir, "daemon.log"))
 }
 
-// switchCoordinator makes a running daemon use coord, and confirms it. A
-// daemon too old for the "coordinator" command is reloaded instead (it reads
-// the config, which already names coord).
-func switchCoordinator(sock, coord, ws string, rec *state.CoordRecord) error {
-	if coord == "" {
+// switchCoordinator makes a running daemon use rec's coordinator, and
+// confirms it (nil: nothing changes; the daemon is only woken).
+func switchCoordinator(sock string, rec *state.CoordRecord) error {
+	if rec == nil {
 		_, _ = ipc.Call(sock, ipc.Request{Cmd: "kick"}, 5*time.Second)
 		return nil
 	}
-	req := ipc.Request{Cmd: "coordinator", Agent: coord, Key: ws}
-	if rec != nil {
-		b, _ := json.Marshal(rec)
-		req.Text = string(b)
-	}
-	r, err := ipc.Call(sock, req, 5*time.Second)
-	if err != nil && strings.Contains(err.Error(), "unknown command") {
-		fmt.Println("the running daemon predates `sup up` switching; reloading it")
-		_, err = ipc.Call(sock, ipc.Request{Cmd: "reexec", Text: "coordinator changed"}, 10*time.Second)
-	}
+	b, _ := json.Marshal(rec)
+	r, err := ipc.Call(sock, ipc.Request{Cmd: "coordinator", Text: string(b)}, 5*time.Second)
 	if err != nil {
-		return fmt.Errorf("could not switch the running daemon to coordinator %s: %v (run `sup reload`)", coord, err)
+		return fmt.Errorf("could not switch the running daemon to coordinator %s: %v (run `sup reload`)", rec.Name, err)
 	}
 	if r.Text != "" {
 		fmt.Println(r.Text)
@@ -599,13 +587,13 @@ func switchCoordinator(sock, coord, ws string, rec *state.CoordRecord) error {
 	for i := 0; i < 60; i++ {
 		if s, err := ipc.Call(sock, ipc.Request{Cmd: "status"}, 5*time.Second); err == nil {
 			var st engine.Status
-			if json.Unmarshal(s.Data, &st) == nil && st.Coordinator == coord {
+			if json.Unmarshal(s.Data, &st) == nil && st.Coordinator == rec.Name {
 				return nil
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return fmt.Errorf("the running daemon still does not use coordinator %s; check `sup status` and its log", coord)
+	return fmt.Errorf("the running daemon still does not use coordinator %s; check `sup status` and its log", rec.Name)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -615,7 +603,7 @@ func loadOrInit(root string) *config.Config {
 	if err != nil {
 		die("%v", err)
 	}
-	if wrote, err := config.WriteTemplate(root, cfg.Team, cfg.Tracker.Kind); err != nil {
+	if wrote, err := config.WriteTemplate(root, cfg.Tracker.Kind); err != nil {
 		die("%v", err)
 	} else if wrote {
 		fmt.Println("wrote", config.Path(root))
@@ -628,19 +616,31 @@ func cmdUp(a args) {
 	requireHerdr()
 	root := repoRoot(a)
 	cfg := loadOrInit(root)
-	pane := a.flags["coordinator"]
-	if pane == "" {
-		pane = os.Getenv("HERDR_PANE_ID")
-	}
-	cfg.Coordinator = pane
-	cfg.Workspace = os.Getenv("HERDR_WORKSPACE_ID")
-	if err := config.SetTopLevel(root, map[string]string{"coordinator": cfg.Coordinator, "workspace": cfg.Workspace}); err != nil {
-		die("%v", err)
-	}
 	ctx := context.Background()
-	// a coordinator started by hand: sup re-attaches it but does not restart it
-	ensureDaemon(ctx, herdr.New(""), root, cfg.Workspace, pane, &state.CoordRecord{Name: pane})
-	fmt.Printf("coordinator = %s\n\n", pane)
+	hc := herdr.New("")
+	// the agent in this pane, started by hand, becomes the coordinator
+	pane := os.Getenv("HERDR_PANE_ID")
+	ag, err := hc.AgentGet(ctx, pane)
+	if err != nil || ag.Agent == "" {
+		die("no agent found in this pane (%s): run `sup up` from the agent that is to coordinate, or `sup start` to open one", pane)
+	}
+	name := coordName(cfg)
+	for _, n := range []string{lastCoord(cfg).Name, name} {
+		if other, ok := runningAgent(ctx, hc.AgentGet, n); ok && other.PaneID != pane {
+			die("coordinator %s already runs in pane %s; quit it first, or talk to it there", n, other.PaneID)
+		}
+	}
+	if ag.Name != name {
+		if err := hc.AgentRename(ctx, pane, name); err != nil {
+			die("name the agent in this pane %s: %v", name, err)
+		}
+	}
+	rec := &state.CoordRecord{Name: name, Pane: pane, Terminal: ag.TerminalID, Kind: ag.Agent}
+	if ag.AgentSession != nil {
+		rec.Session = ag.AgentSession.Value
+	}
+	ensureDaemon(ctx, hc, root, rec)
+	fmt.Printf("coordinator = %s (this pane)\n\n", name)
 	fmt.Println(guide(root))
 }
 
@@ -650,36 +650,45 @@ func cmdStart(a args) {
 	cfg := loadOrInit(root)
 	ctx := context.Background()
 	hc := herdr.New("")
-	ws := os.Getenv("HERDR_WORKSPACE_ID")
-	if cfg.Workspace == "" {
-		cfg.Workspace = ws
-	}
 	if st := daemonStatus(config.SocketPath(root)); st != nil && st.CoordRestart != "" {
 		die("a coordinator restart is in progress (%s); wait for it (`sup status`)", st.CoordRestart)
 	}
-	name, rec := startCoordinator(ctx, hc, cfg, root, a)
-	cfg.Coordinator = name
-	if err := config.SetTopLevel(root, map[string]string{"coordinator": cfg.Coordinator, "workspace": cfg.Workspace}); err != nil {
-		die("%v", err)
-	}
-	ensureDaemon(ctx, hc, root, cfg.Workspace, cfg.Coordinator, rec)
+	ensureDaemon(ctx, hc, root, startCoordinator(ctx, hc, cfg, root, a))
 	fmt.Println("team is up. Talk to the coordinator; watch workers in the role tabs; `sup status` for an overview.")
 }
+
+// runningAgent finds the live agent named name. herdr also takes a pane id
+// for a name, and hands pane ids out again: only an agent that carries the
+// name counts.
+func runningAgent(ctx context.Context, get func(context.Context, string) (herdr.Agent, error), name string) (herdr.Agent, bool) {
+	if name == "" {
+		return herdr.Agent{}, false
+	}
+	ag, err := get(ctx, name)
+	return ag, err == nil && ag.Status != "" && ag.Name == name
+}
+
+// coordName is the herdr name of the team's coordinator.
+func coordName(cfg *config.Config) string { return cfg.Team + "-coord" }
 
 // startCoordinator makes sure exactly one coordinator runs. A live one is kept
 // (nil record: the daemon keeps what it knows). Otherwise the pane sup last
 // started it in is reused when it is still the same terminal: an agent
 // restarted there by hand is adopted (named), an idle shell gets the
 // coordinator again with its old conversation resumed. Only then a new tab.
-func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config, root string, a args) (string, *state.CoordRecord) {
-	if cfg.Coordinator != "" {
-		if ag, err := hc.AgentGet(ctx, cfg.Coordinator); err == nil && ag.Status != "" {
-			fmt.Println("coordinator already running:", cfg.Coordinator)
-			return cfg.Coordinator, nil
-		}
-	}
-	name := cfg.Team + "-coord"
+func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config, root string, a args) *state.CoordRecord {
+	name := coordName(cfg)
 	old := lastCoord(cfg)
+	// a live one is kept: the one the daemon knows (it may carry an older
+	// name), or one under this team's name
+	if _, ok := runningAgent(ctx, hc.AgentGet, old.Name); ok {
+		fmt.Println("coordinator already running:", old.Name)
+		return nil
+	}
+	if ag, ok := runningAgent(ctx, hc.AgentGet, name); ok {
+		fmt.Println("coordinator already running:", name)
+		return &state.CoordRecord{Name: name, Pane: ag.PaneID, Terminal: ag.TerminalID, Kind: ag.Agent}
+	}
 	reuse := ""
 	if old.Launched && old.Pane != "" && old.Terminal != "" {
 		if pn, err := hc.PaneGet(ctx, old.Pane); err == nil && pn.TerminalID == old.Terminal {
@@ -695,7 +704,7 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 				if ag.AgentSession != nil && ag.AgentSession.Value != "" {
 					r.Session = ag.AgentSession.Value
 				}
-				return name, &r
+				return &r
 			case err == nil:
 				fmt.Printf("pane %s now runs %s (%s); leaving it alone\n", old.Pane, ag.Name, ag.Agent)
 			case paneBusy(ctx, hc, old.Pane):
@@ -725,7 +734,7 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 	if tr, err := tracker.New(cfg.Tracker.Kind, root, cfg.Tracker.Repo, tracker.JiraConfig{CodeHost: cfg.Tracker.CodeHost}); err == nil {
 		issueCmd, prCmd = tr.IssueCmd(), tr.PRCmd()
 	}
-	res, err := coord.Launch(ctx, hc, coord.Plan{Root: root, Workspace: cfg.Workspace, Name: name, Kind: kind, Model: pk.Model, Effort: pk.Effort,
+	res, err := coord.Launch(ctx, hc, coord.Plan{Root: root, Workspace: os.Getenv("HERDR_WORKSPACE_ID"), Name: name, Kind: kind, Model: pk.Model, Effort: pk.Effort,
 		Cfg: cfg, Guide: guide(root), Allow: coord.Allowed(kind, filepath.Base(os.Args[0]), issueCmd, prCmd), Pane: reuse, Terminal: reuseTerminal(reuse, old), Resume: resume,
 		Log: func(f string, v ...any) { fmt.Fprintf(os.Stderr, f+"\n", v...) }})
 	if err != nil {
@@ -746,7 +755,7 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 	default:
 		fmt.Printf("coordinator %s started in pane %s\n", name, res.Rec.Pane)
 	}
-	return name, &res.Rec
+	return &res.Rec
 }
 
 func reuseTerminal(reuse string, old state.CoordRecord) string {

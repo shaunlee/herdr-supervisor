@@ -9,29 +9,30 @@ import (
 	"time"
 )
 
-func TestTemplateLoadsAndSetTopLevel(t *testing.T) {
+// The template loads, and the keys sup used to write there (team,
+// coordinator, workspace) are ignored: sup works them out itself.
+func TestTemplateLoadsAndOldKeysAreIgnored(t *testing.T) {
 	t.Setenv("SUP_CONFIG_HOME", t.TempDir())
-	root := t.TempDir()
-	if _, err := WriteTemplate(root, "myrepo", "gitea"); err != nil {
+	t.Setenv("SUP_STATE_DIR", t.TempDir())
+	root := filepath.Join(t.TempDir(), "myrepo")
+	if _, err := WriteTemplate(root, "gitea"); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetTopLevel(root, map[string]string{"coordinator": "w1:p2", "workspace": "w1"}); err != nil {
-		t.Fatal(err)
+	b, _ := os.ReadFile(Path(root))
+	if regexp.MustCompile(`(?m)^(team|coordinator|workspace)\s*=`).Match(b) || !strings.Contains(string(b), "# [roles.coordinator]") {
+		t.Fatalf("template:\n%s", b)
 	}
+	os.WriteFile(Path(root), append([]byte("team = \"other\"\ncoordinator = \"w1:p2\"\nworkspace = \"wA\"\n"), b...), 0o644)
 	c, err := Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Team != "myrepo" || c.Coordinator != "w1:p2" || c.Workspace != "w1" || c.Tracker.Kind != "gitea" {
-		t.Fatalf("bad config: %+v", c)
+	if c.Team != "myrepo" || c.Tracker.Kind != "gitea" {
+		t.Fatalf("bad config: team %q tracker %q", c.Team, c.Tracker.Kind)
 	}
 	// defaults survive: they were never written into the file
 	if c.Limits.MaxAgents != 6 || c.Agents["claude"].InputLine == "" || len(c.Agents["claude"].AutoKeys) == 0 {
 		t.Fatalf("defaults lost: %+v", c.Limits)
-	}
-	b, _ := os.ReadFile(Path(root))
-	if n := len(regexp.MustCompile(`(?m)^coordinator =`).FindAllString(string(b), -1)); n != 1 || !strings.Contains(string(b), "# [roles.coordinator]") {
-		t.Fatalf("duplicate keys:\n%s", b)
 	}
 }
 
@@ -46,18 +47,20 @@ func TestTeamName(t *testing.T) {
 func TestGlobalLayering(t *testing.T) {
 	g := t.TempDir()
 	t.Setenv("SUP_CONFIG_HOME", g)
+	t.Setenv("SUP_STATE_DIR", t.TempDir())
+	root := filepath.Join(t.TempDir(), "repo-a")
 	os.WriteFile(filepath.Join(g, "config.toml"), []byte(`team = "ignored"
 [machine]
 max_agents_total = 9
 [machine.priority]
-"repo-a" = 10
+"repo-a" = 3
+"`+root+`" = 10
 [limits]
 max_mem = 0.7
 max_agents = 3
 [agents.claude]
 args = ["--model", "sonnet"]
 `), 0o644)
-	root := filepath.Join(t.TempDir(), "repo-a")
 	os.MkdirAll(filepath.Join(root, Dir), 0o755)
 	os.WriteFile(Path(root), []byte(`[limits]
 max_agents = 5
@@ -78,7 +81,7 @@ max_agents_total = 99
 		t.Fatalf("repo must not override [machine]: %d", c.Machine.MaxAgentsTotal)
 	}
 	if c.Priority() != 10 {
-		t.Fatalf("priority by team name: %d", c.Priority())
+		t.Fatalf("priority by repo path (not by name): %d", c.Priority())
 	}
 	k := c.Agents["claude"]
 	if len(k.Args) != 2 || k.RoleFlag == "" {
@@ -94,10 +97,11 @@ max_agents_total = 99
 func TestRepoCannotOverrideMachinePriority(t *testing.T) {
 	g := t.TempDir()
 	t.Setenv("SUP_CONFIG_HOME", g)
-	os.WriteFile(filepath.Join(g, "config.toml"), []byte("[machine.priority]\n\"repo-a\" = 3\n"), 0o644)
+	t.Setenv("SUP_STATE_DIR", t.TempDir())
 	root := filepath.Join(t.TempDir(), "repo-a")
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte("[machine.priority]\n\""+root+"\" = 3\n"), 0o644)
 	os.MkdirAll(filepath.Join(root, Dir), 0o755)
-	os.WriteFile(Path(root), []byte("[machine.priority]\n\"repo-a\" = 8\n\"other\" = 1\n"), 0o644)
+	os.WriteFile(Path(root), []byte("[machine.priority]\n\""+root+"\" = 8\n\"other\" = 1\n"), 0o644)
 	c, err := Load(root)
 	if err != nil {
 		t.Fatal(err)

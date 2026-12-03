@@ -159,6 +159,10 @@ type Engine struct {
 	Priority int
 	SupBin   string // absolute path of the sup binary (for prompts/env)
 	Socket   string // this daemon's control socket (exported to workers)
+	// Home is the herdr pane the daemon runs in, with the terminal it held at
+	// start (herdr hands pane ids out again): where agents go while no
+	// coordinator is found. Zero outside herdr.
+	Home struct{ Pane, Terminal string }
 
 	coordStatus string
 	// coordRestart: what `sup coordinator restart` is doing ("" = idle);
@@ -262,13 +266,12 @@ func (e *Engine) save() {
 	}
 }
 
-// SetCoordinator switches the running daemon to another coordinator pane
-// (`sup up` in a new pane); messages not yet delivered go to the new one.
-// rec (nil: keep) is what `sup start` / `sup up` know about it: where it
-// runs, and whether sup may start it again.
-func (e *Engine) SetCoordinator(pane, ws string, rec *state.CoordRecord) (string, error) {
-	if pane == "" {
-		return "", fmt.Errorf("no coordinator pane given")
+// SetCoordinator switches the running daemon to the coordinator `sup start`
+// or `sup up` set up (rec: its name, where it runs, and whether sup may
+// start it again); messages not yet delivered go to it.
+func (e *Engine) SetCoordinator(rec state.CoordRecord) (string, error) {
+	if rec.Name == "" {
+		return "", fmt.Errorf("no coordinator name given")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -276,20 +279,30 @@ func (e *Engine) SetCoordinator(pane, ws string, rec *state.CoordRecord) (string
 		return "", fmt.Errorf("a coordinator restart is in progress (%s)", e.coordRestart)
 	}
 	defer e.save()
-	if rec != nil {
-		e.St.Coord = *rec
-	} else if e.St.Coord.Name != pane {
-		e.St.Coord = state.CoordRecord{Name: pane}
-	}
-	old := e.Cfg.Coordinator
-	e.Cfg.Coordinator = pane
-	if ws != "" {
-		e.Cfg.Workspace = ws
-	}
+	old := e.St.Coord.Name
+	e.St.Coord = rec
 	e.coordStatus, e.coordSeen, e.coordPane, e.coordKind = "", false, "", ""
-	e.logf("coordinator %q -> %q", old, pane)
+	e.logf("coordinator %q -> %q", old, rec.Name)
 	e.Kick()
-	return fmt.Sprintf("daemon now uses coordinator %s (was %q)", pane, old), nil
+	return fmt.Sprintf("daemon now uses coordinator %s (was %q)", rec.Name, old), nil
+}
+
+// teamWorkspace is the herdr workspace the team's tabs go in, asked from
+// herdr now (its ids are handed out again, so none is kept): the
+// coordinator's, else the one the daemon runs in; "" when neither is found.
+func (e *Engine) teamWorkspace(ctx context.Context, coordinator string) string {
+	if coordinator != "" {
+		// (herdr also takes a pane id there: only the agent of that name counts)
+		if ha, err := e.Herdr.AgentGet(ctx, coordinator); err == nil && ha.Name == coordinator && ha.WorkspaceID != "" {
+			return ha.WorkspaceID
+		}
+	}
+	if e.Home.Pane != "" {
+		if pn, err := e.Herdr.PaneGet(ctx, e.Home.Pane); err == nil && pn.TerminalID == e.Home.Terminal {
+			return pn.WorkspaceID
+		}
+	}
+	return ""
 }
 
 // CheckRoles renders every role file the way a spawn would.
@@ -622,7 +635,7 @@ func (e *Engine) Status() Status {
 	defer e.mu.Unlock()
 	now := e.Now()
 	s := Status{Team: e.Cfg.Team, Tracker: e.Tracker.Name(), TrackerOK: e.trackerOK, Paused: e.St.Paused,
-		Coordinator: e.Cfg.Coordinator, CoordStatus: e.coordStatus, Counts: map[string]int{}, NotifyError: e.notifyErr, GateReason: e.gateReason,
+		Coordinator: e.St.Coord.Name, CoordStatus: e.coordStatus, Counts: map[string]int{}, NotifyError: e.notifyErr, GateReason: e.gateReason,
 		ConfigWarn: e.configWarnings(), CoordRestart: e.coordRestart, DeliveryHold: e.holdWhy}
 	if e.holdWhy != "" {
 		t := e.holdSince
@@ -709,7 +722,7 @@ func (e *Engine) TeamInfo() registry.Team {
 	defer e.mu.Unlock()
 	t := registry.Team{
 		Team: e.Cfg.Team, Repo: e.Cfg.Root, Socket: e.Socket, PID: os.Getpid(), Updated: e.Now(),
-		Priority: e.Priority, Items: map[string]int{}, Coordinator: e.Cfg.Coordinator, CoordStatus: e.coordStatus,
+		Priority: e.Priority, Items: map[string]int{}, Coordinator: e.St.Coord.Name, CoordStatus: e.coordStatus,
 		Tracker: e.Tracker.Name(), TrackerOK: e.trackerOK, Paused: e.St.Paused, GateReason: e.gateReason,
 		Instance: e.St.Instance, Host: e.Host, Offline: e.St.Offline,
 	}

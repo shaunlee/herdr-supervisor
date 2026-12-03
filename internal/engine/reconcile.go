@@ -175,7 +175,7 @@ func (e *Engine) channelWatchdog(ctx context.Context, now time.Time) {
 		e.St.Notices["human-stale"] = now
 		_ = e.notify(ctx, fmt.Sprintf("[%s] %d decision(s) stuck", e.Cfg.Team, len(stale)),
 			fmt.Sprintf("The coordinator (%s, status %s) has not handled them for %s+. Check its pane or run `sup inbox`.",
-				e.Cfg.Coordinator, e.coordStatus, (2*remind).Round(time.Minute)))
+				e.St.Coord.Name, e.coordStatus, (2*remind).Round(time.Minute)))
 	}
 	pending := 0
 	for _, m := range e.St.OpenMessages() {
@@ -638,10 +638,20 @@ func (e *Engine) dispatch(ctx context.Context, sample capacity.Sample) {
 	b := e.budget(sample)
 	e.lastCap, e.lastSample = b.dNew, sample
 	slotWaits, roleWaits := 0, map[string]int{}
-	for _, nd := range e.needs() {
+	defer func() { e.logRoleWaits(roleWaits) }()
+	nds := e.needs()
+	if len(nds) == 0 {
+		return
+	}
+	ws := e.teamWorkspace(ctx, e.St.Coord.Name)
+	if ws == "" {
+		e.noWorkspace(ctx, len(nds))
+		return
+	}
+	for _, nd := range nds {
 		switch b.admit(nd) {
 		case startNow:
-			e.startSpawn(ctx, nd)
+			e.startSpawn(ctx, nd, ws)
 		case waitSlot:
 			slotWaits++
 		case waitRole:
@@ -651,7 +661,20 @@ func (e *Engine) dispatch(ctx context.Context, sample capacity.Sample) {
 	if slotWaits > 0 {
 		e.logf("capacity: %d need(s) waiting (%s)", slotWaits, b.slotReason())
 	}
-	e.logRoleWaits(roleWaits)
+}
+
+// noWorkspace: dispatch found no herdr workspace to start agents in (no
+// coordinator, and the daemon runs outside herdr). The work waits; the
+// human is told, since the coordinator is what is missing.
+func (e *Engine) noWorkspace(ctx context.Context, waiting int) {
+	now := e.Now()
+	if now.Sub(e.St.Notices["no-workspace"]) < 30*time.Minute {
+		return
+	}
+	e.St.Notices["no-workspace"] = now
+	e.logf("%d agent(s) to start, but no herdr workspace for them: no coordinator found, and the daemon is not in a herdr pane", waiting)
+	_ = e.notify(ctx, "["+e.Cfg.Team+"] agents wait for the coordinator",
+		fmt.Sprintf("%d agent(s) wait to start: sup opens them where the coordinator runs. Run `sup start` in this repo.", waiting))
 }
 
 func (e *Engine) watchdog(now time.Time) {

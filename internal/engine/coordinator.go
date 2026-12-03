@@ -45,14 +45,8 @@ func (e *Engine) reattachCoordinator(ctx context.Context, c string, byPane map[s
 
 // noteCoordinator keeps the record of where the coordinator runs current.
 // Caller holds e.mu.
-func (e *Engine) noteCoordinator(c string, ha herdr.Agent) {
+func (e *Engine) noteCoordinator(ha herdr.Agent) {
 	rec := &e.St.Coord
-	if rec.Name != c {
-		if rec.Name != "" {
-			return // recorded for another coordinator: SetCoordinator decides
-		}
-		*rec = state.CoordRecord{Name: c}
-	}
 	rec.Pane, rec.Kind = ha.PaneID, ha.Agent
 	if ha.TerminalID != "" {
 		rec.Terminal = ha.TerminalID
@@ -84,9 +78,9 @@ func (e *Engine) RestartCoordinator(upgrade bool) (string, error) {
 		return "", fmt.Errorf("the daemon is restarting; try again in a moment")
 	}
 	rec := e.St.Coord
-	if !rec.Launched || rec.Name == "" || rec.Name != e.Cfg.Coordinator || rec.Pane == "" || rec.Terminal == "" {
+	if !rec.Launched || rec.Name == "" || rec.Pane == "" || rec.Terminal == "" {
 		return "", fmt.Errorf("coordinator %q was not started by `sup start` (or its pane is unknown), so sup cannot start it again. "+
-			"Quit it, upgrade, and start it again in the same pane: the supervisor re-attaches it", e.Cfg.Coordinator)
+			"Quit it, upgrade, and start it again in the same pane: the supervisor re-attaches it", rec.Name)
 	}
 	kc := e.Cfg.Agents[rec.Kind]
 	if kc.ExitCommand == "" {
@@ -249,7 +243,7 @@ func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd
 		stop("checking the coordinator's pane", err, false)
 		return
 	}
-	plan, err := e.coordPlan(rec)
+	plan, err := e.coordPlan(ctx, rec)
 	if err != nil {
 		stop("preparing the coordinator", err, false)
 		return
@@ -283,7 +277,7 @@ func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd
 }
 
 // coordPlan is how the daemon starts the recorded coordinator again.
-func (e *Engine) coordPlan(rec state.CoordRecord) (coord.Plan, error) {
+func (e *Engine) coordPlan(ctx context.Context, rec state.CoordRecord) (coord.Plan, error) {
 	guide, err := coord.Guide(e.Cfg.Root, e.SupBin)
 	if err != nil {
 		return coord.Plan{}, err
@@ -297,7 +291,7 @@ func (e *Engine) coordPlan(rec state.CoordRecord) (coord.Plan, error) {
 	if pk.Agent == rec.Kind {
 		model, effort = pk.Model, pk.Effort
 	}
-	return coord.Plan{Root: e.Cfg.Root, Workspace: e.Cfg.Workspace, Name: rec.Name, Kind: rec.Kind, Model: model, Effort: effort,
+	return coord.Plan{Root: e.Cfg.Root, Workspace: e.teamWorkspace(ctx, rec.Name), Name: rec.Name, Kind: rec.Kind, Model: model, Effort: effort,
 		Cfg: e.Cfg, Guide: guide, Allow: coord.Allowed(rec.Kind, filepath.Base(e.SupBin), e.Tracker.IssueCmd(), e.Tracker.PRCmd()),
 		Pane: rec.Pane, Terminal: rec.Terminal, Resume: rec.Session, Log: e.logf}, nil
 }

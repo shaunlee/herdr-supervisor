@@ -280,7 +280,7 @@ type Message struct {
 // A pane id alone is no identity (herdr hands the same ids out again), so
 // the terminal id must match too.
 type CoordRecord struct {
-	Name     string `json:"name,omitempty"`     // the configured coordinator (agent name or pane id)
+	Name     string `json:"name,omitempty"`     // the coordinator's herdr agent name
 	Pane     string `json:"pane,omitempty"`     // pane it last ran in
 	Terminal string `json:"terminal,omitempty"` // herdr terminal id of that pane
 	Kind     string `json:"kind,omitempty"`     // agent kind (claude, codex, ...)

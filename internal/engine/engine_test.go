@@ -36,6 +36,7 @@ type fakeHerdr struct {
 	closed        []string
 	tabs          map[string]string // tab id -> label
 	notes         []string
+	tabWS         []string                     // the workspace of each tab created
 	notifyErr     error                        // Notify fails with it (toasts off)
 	startArgs     map[string][]string          // launch args per agent
 	startStatus   string                       // agent status right after start (default idle)
@@ -278,6 +279,7 @@ func (f *fakeHerdr) TabCreate(ctx context.Context, ws, label, cwd string, env ma
 	f.n++
 	id := fmt.Sprintf("w1:t%d", f.n)
 	f.tabs[id] = label
+	f.tabWS = append(f.tabWS, ws)
 	np := f.newPane(id)
 	f.recordEnv(np.PaneID, env)
 	return herdr.Tab{TabID: id, Label: label}, np, nil
@@ -785,8 +787,6 @@ func newHarness(t *testing.T, mut func(*config.Config)) *harness {
 	t.Helper()
 	cfg := config.Default(t.TempDir())
 	cfg.Team = "tm"
-	cfg.Coordinator = "tm-coord"
-	cfg.Workspace = "w1"
 	cfg.Timing.StartupWait.Duration = time.Hour
 	if mut != nil {
 		mut(cfg)
@@ -796,10 +796,12 @@ func newHarness(t *testing.T, mut func(*config.Config)) *harness {
 		t.Fatal(err)
 	}
 	h := newFakeHerdr()
-	h.agents["tm-coord"] = &herdr.Agent{Name: "tm-coord", Status: "idle", PaneID: "w1:p0"}
+	h.agents["tm-coord"] = &herdr.Agent{Name: "tm-coord", Status: "idle", PaneID: "w1:p0", WorkspaceID: "w1"}
 	tr := &fakeTracker{issues: map[string]*tracker.Issue{}, prs: map[int]*tracker.PR{}}
 	wt := &fakeWT{}
-	e := New(cfg, state.New("tm", ""), rs, tr, h, wt)
+	st := state.New("tm", "")
+	st.Coord = state.CoordRecord{Name: "tm-coord"}
+	e := New(cfg, st, rs, tr, h, wt)
 	e.Log = log.New(io.Discard, "", 0)
 	if testing.Verbose() {
 		e.Log = log.New(testWriter{t}, "", 0)

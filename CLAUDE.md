@@ -21,9 +21,9 @@
 
 1. 建暫存目錄 `E=$(mktemp -d /tmp/supasg.XXXX)`，把 `bin/sup` 複製到 `$E/bin/sup`（用 cp 加 mv）。
 2. 在 Gitea 建暫存 repo（`gt repo create sup-asg-e2e`）並 clone 到 `$E/repo`。在 repo 內設定本地身分 `git config user.name "sup e2e"`、`git config user.email "sup-e2e@localhost"`，不改全域 git 設定。放一個小專案和一個 issue（目前用 Python 小計算機加 `sub`）。
-3. 啟動隔離的 herdr：先 `env -u HERDR_SOCKET_PATH -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID`，再 `herdr --session suptest server`。
+3. 啟動隔離的 herdr：先 `env -u HERDR_SOCKET_PATH -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u SUP_AGENT -u SUP_TOKEN`，帶上 `SUP_STATE_DIR=$E/state SUP_CONFIG_HOME=$E/cfg PATH=$E/bin:$PATH`，再 `herdr --session suptest server`。pane 的環境來自 herdr server，不是你的 shell；server 沒帶這些變數，sup 在 pane 裡開的 daemon 和 agent 就會用到預設的 `~/.local/state/sup/`。
 4. 環境變數：`HERDR_SOCKET_PATH=~/.config/herdr/sessions/suptest/herdr.sock`、`SUP_STATE_DIR=$E/state`、`SUP_CONFIG_HOME=$E/cfg`，並把 `$E/bin` 放到 PATH 最前面；清掉 `HERDR_PANE_ID` 等 pane 變數和 `SUP_AGENT`、`SUP_TOKEN` 等 agent 變數。
-5. `herdr workspace create --cwd $E/repo` 取得 workspace id，寫 `$E/repo/.supervisor/config.toml`（tracker 用 gitea，開 `auto_dispatch`、`auto_review`、`claims`，關 `auto_upgrade`），然後在 `$E/repo` 跑 `sup daemon`。
+5. 寫 `$E/repo/.supervisor/config.toml`（tracker 用 gitea，開 `auto_dispatch`、`auto_review`、`claims`，關 `auto_upgrade`；不寫 workspace，sup 不存 herdr 的編號）。`herdr workspace create --cwd $E/repo` 取得它的 root pane，用 `herdr pane run <pane> "cd $E/repo && sup daemon"` 在那個 pane 裡跑 daemon：沒有協調者時，agent 開在 daemon 所在的 workspace。daemon.log 第一行的 socket 路徑必須在 `$E` 底下，不是的話立刻停掉 daemon，並清理 `~/.local/state/sup/` 裡這次產生的檔案。
 6. 等 `.supervisor/daemon.log` 出現 "All issues and PRs are closed"，再檢查結果（`sup status`、`git worktree list`、log）。
 
 **測完立刻清理**，並逐項確認都不在了：

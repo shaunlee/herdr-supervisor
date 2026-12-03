@@ -105,6 +105,9 @@ func Run(ctx context.Context, root string) error {
 	}
 	defer lock.Close()
 	hc := herdr.New("")
+	if _, err := config.BookTeam(root); err != nil {
+		return fmt.Errorf("book the team name: %w", err)
+	}
 	e, err := Build(root, hc)
 	if err != nil {
 		return err
@@ -130,22 +133,16 @@ func Run(ctx context.Context, root string) error {
 	defer lf.Close()
 	e.Log = log.New(io.MultiWriter(os.Stderr, lf), "", log.LstdFlags)
 
-	if e.Cfg.Workspace == "" {
-		if c := e.Cfg.Coordinator; c != "" {
-			if p, err := hc.PaneGet(ctx, c); err == nil {
-				e.Cfg.Workspace = p.WorkspaceID
-			} else if a, err := hc.AgentGet(ctx, c); err == nil {
-				e.Cfg.Workspace = a.WorkspaceID
-			}
-		}
-		if e.Cfg.Workspace == "" {
-			e.Cfg.Workspace = os.Getenv("HERDR_WORKSPACE_ID")
+	// the pane this daemon runs in, while it holds the terminal it holds now
+	if pane := os.Getenv("HERDR_PANE_ID"); pane != "" {
+		if pn, err := hc.PaneGet(ctx, pane); err == nil && pn.TerminalID != "" {
+			e.Home.Pane, e.Home.Terminal = pane, pn.TerminalID
 		}
 	}
-	e.Log.Printf("supervisor %s: repo=%s tracker=%s coordinator=%q workspace=%s socket=%s",
-		e.Cfg.Team, root, e.Tracker.Name(), e.Cfg.Coordinator, e.Cfg.Workspace, e.Socket)
-	if e.Cfg.Coordinator == "" {
-		e.Log.Printf("WARNING: no coordinator configured; messages queue until `sup up` / `sup start` sets one")
+	e.Log.Printf("supervisor %s: repo=%s tracker=%s coordinator=%q socket=%s",
+		e.Cfg.Team, root, e.Tracker.Name(), e.St.Coord.Name, e.Socket)
+	if e.St.Coord.Name == "" {
+		e.Log.Printf("WARNING: no coordinator yet; messages queue until `sup start` / `sup up` sets one")
 	}
 	if wt, ok := e.WT.(*gitwt.Manager); ok && e.Cfg.Policy.Rerere {
 		if on, err := wt.EnableRerere(ctx); err != nil {
@@ -440,14 +437,11 @@ func handler(e *engine.Engine, shutdown func(), reexec chan<- string) ipc.Handle
 			e.Kick()
 			return ok("reconcile scheduled")
 		case "coordinator":
-			var rec *state.CoordRecord
-			if r.Text != "" {
-				rec = &state.CoordRecord{}
-				if err := json.Unmarshal([]byte(r.Text), rec); err != nil {
-					return fail(fmt.Errorf("coordinator record: %v", err))
-				}
+			var rec state.CoordRecord
+			if err := json.Unmarshal([]byte(r.Text), &rec); err != nil {
+				return fail(fmt.Errorf("coordinator record: %v", err))
 			}
-			return wrap(e.SetCoordinator(r.Agent, r.Key, rec))
+			return wrap(e.SetCoordinator(rec))
 		case "coordinator-restart":
 			return wrap(e.RestartCoordinator(r.Key == "upgrade"))
 		}
