@@ -272,7 +272,7 @@ supervisor 只在協調者閒置、畫面幾秒內沒有變化、輸入框也是
 
 **協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`pick <item> "人的選擇" [--again]`、`lessons [keep <n>… [-m "人的說法"] | reject <n>… | remove <L-id>…]`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
 
-**worker**：`sup report pr --pr N [-m "…" | -F file]`（`pr` 一定要帶 PR 編號）、`sup report <pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
+**worker**：`sup report pr --pr N [-m "…" | -F file]`（`pr` 一定要帶 PR 編號）、`sup report <pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。要人決定，或有東西做好了要人看、要人確認（例如截圖頁）而工作要等回覆時，用 `sup ask`：`progress` 只記在 `daemon.log`，不會告訴任何人。例外是 sup 當時沒在等這個 worker 回報（例如它的 PR 正在等 review）：這時它送來的 `progress` 會當成問題轉給協調者，協調者的回覆會傳回給它。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
 
 **離線：`sup offline` / `sup online [--force]`。** 筆電要離開網路（或闔上螢幕帶走）之前執行 `sup offline`，回到有網路的地方再執行 `sup online`。兩個指令預設作用在這台機器上你所有正在跑的 team，`--repo DIR` 只作用在一個。離線期間需要網路的事都停下來，也不打擾任何人；`sup online` 先核對所有權再讓 agent 繼續。細節見[離線與上線](#離線與上線)。
 

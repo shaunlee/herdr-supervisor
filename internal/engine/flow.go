@@ -104,6 +104,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 	now := e.Now()
 	a.LastReport = now
 	a.Nudges = 0
+	expected := a.Expecting
 	a.Expecting = false
 	a.Failed = time.Time{}
 	it := e.itemOf(a)
@@ -111,9 +112,19 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 
 	switch event {
 	case EvProgress:
+		if !expected {
+			// nothing was asked of it (its PR waits for review, say): what it
+			// says now is for someone to see, often something ready for the
+			// human to look at, and it waits for the answer
+			m := e.msg(state.MsgQuestion, agent, a.ItemID, fmt.Sprintf("%s (%s, %s), from which the supervisor expects nothing now, reports:\n%s\n\n"+
+				"Bring it to whoever has to look at it or decide (the human: show them, or `sup escalate` this message), then pass on the answer with `sup answer`; "+
+				"`sup ack` it if nothing is needed.", agent, a.Role, e.itemLabel(it), text), true)
+			return fmt.Sprintf("the supervisor was not waiting for a report from you, so this went to the coordinator as question #%d. "+
+				"End your turn now; the answer will arrive as a [supervisor] prompt.", m.ID), nil
+		}
 		a.Expecting = true
 		a.LastPrompt = now // treat progress as activity
-		return "progress noted; continue", nil
+		return "progress logged; nobody is told. If someone has to look at or confirm something before you go on, use `sup ask` instead. Otherwise continue.", nil
 
 	case EvFailed:
 		if it != nil && it.Retro && it.Worker == agent {

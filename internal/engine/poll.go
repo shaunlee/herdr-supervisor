@@ -317,7 +317,8 @@ func (e *Engine) handleIdle(ctx context.Context, a *state.Agent, now time.Time) 
 		e.logf("nudge %s (%d)", a.Name, a.Nudges)
 		n := a.Nudges
 		_ = e.prompt(ctx, a, "[supervisor] You stopped without reporting. If your current step is finished, run the matching "+
-			"`sup report <event>` now. If you need a decision, run `sup ask \"...\"`. Otherwise, continue working on: "+e.itemLabel(it)+".")
+			"`sup report <event>` now. If you need a decision, or wait for someone to look at or confirm something, run `sup ask \"...\"`: "+
+			"a progress report tells nobody. Otherwise, continue working on: "+e.itemLabel(it)+".")
 		a.Nudges = n
 		return
 	}

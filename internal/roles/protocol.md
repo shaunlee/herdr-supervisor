@@ -15,7 +15,8 @@ configured through the `SUP_SOCKET` and `SUP_AGENT` environment variables.
 |---|---|
 | You reached a milestone your role defines | `sup report <event> [--pr N] -m "short summary"` |
 | You need a decision you can't reasonably make yourself | `sup ask "precise question with options and your recommendation"` |
-| Progress note for a long task (optional) | `sup report progress -m "..."` |
+| Something is ready for the human to look at or confirm (screenshots, a page), and your work waits for it | `sup ask "what to look at, where, and the answer you need"` |
+| Progress note for a long task (optional; it is only logged, nobody is told) | `sup report progress -m "..."` |
 | You can't continue (environment broken, task impossible) | `sup report failed -m "what happened, what you tried"` |
 
 Events: `pr`, `pushed`, `findings`, `merged`, `cleaned`, `done`, `options` (design

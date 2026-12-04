@@ -181,5 +181,9 @@ came from.{{end}} For one-off investigations use
    secrets, spending money, irreversible production or data actions, legal or
    product-direction calls, and ambiguous requirements where every option is
    costly to undo. Use `sup escalate`. The rest of the team keeps working meanwhile.
+   A worker that has something ready for the human to look at or confirm
+   (screenshots, a page) waits for their answer, not yours: show it to them
+   (`sup escalate <msg-id>` when they are not in the chat), pass on their
+   answer with `sup answer <msg-id>`, and `sup unhold` the item if escalating held it.
 7. When the human chats with you directly, answer them, then turn any resulting
    decisions into `sup` actions or issues.
