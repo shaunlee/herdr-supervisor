@@ -92,9 +92,17 @@ func (e *Engine) Report(ctx context.Context, agent, event string, pr int, text s
 		return "", ErrUnknownAgent
 	}
 	prevExp, prevNudges, prevReport, prevFailed := a.Expecting, a.Nudges, a.LastReport, a.Failed
+	it := e.itemOf(a)
+	prevTurn := ""
+	if it != nil {
+		prevTurn = it.AnswerTurn
+	}
 	out, err := e.report(ctx, a, agent, event, pr, text)
 	if err != nil { // a rejected report changes nothing
 		a.Expecting, a.Nudges, a.LastReport, a.Failed = prevExp, prevNudges, prevReport, prevFailed
+		if it != nil {
+			it.AnswerTurn = prevTurn
+		}
 		e.noteRefused(a, event, err)
 	}
 	return out, err
@@ -119,6 +127,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			m := e.msg(state.MsgQuestion, agent, a.ItemID, fmt.Sprintf("%s (%s, %s), from which the supervisor expects nothing now, reports:\n%s\n\n"+
 				"Bring it to whoever has to look at it or decide (the human: show them, or `sup escalate` this message), then pass on the answer with `sup answer`; "+
 				"`sup ack` it if nothing is needed.", agent, a.Role, e.itemLabel(it), text), true)
+			e.workerAsked(ctx, a, m)
 			return fmt.Sprintf("the supervisor was not waiting for a report from you, so this went to the coordinator as question #%d. "+
 				"End your turn now; the answer will arrive as a [supervisor] prompt.", m.ID), nil
 		}
@@ -197,6 +206,9 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		}
 	}
 
+	if it.AnswerTurn == agent {
+		it.AnswerTurn = "" // it acted on the answer: what it reports now moves the PR on
+	}
 	switch event {
 	case EvPR:
 		if pr <= 0 {
@@ -328,6 +340,9 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			}
 		}
 		it.ReviewSHA = head
+		if m := e.reviewQuestion(it); m != nil {
+			e.stopReview(ctx, it, m) // the answer may change what it would re-review
+		}
 		if rv := e.St.Agents[it.Reviewer]; rv != nil && rv.Ready {
 			base := scopeBase(it, head)
 			it.ScopeBase = base
@@ -531,12 +546,22 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 // dispatch (needs), or with auto_review off the coordinator. It returns what
 // the worker is told.
 func (e *Engine) awaitReview(it *state.Item) string {
-	if e.Cfg.Policy.AutoReview || it.Priority {
+	auto := e.Cfg.Policy.AutoReview || it.Priority
+	if why := e.reviewWait(it); why != "" {
+		it.ReviewAskDue = !auto
+		return "it is not reviewed yet: " + why
+	}
+	if auto {
 		e.Kick()
 		return "a reviewer will be assigned"
 	}
-	e.msg(state.MsgQuestion, "supervisor", it.ID, fmt.Sprintf("PR #%d is ready for review. Start a reviewer with `sup spawn reviewer --pr %d` (auto_review is off).", it.PR, it.PR), true)
+	e.askReview(it)
 	return "the coordinator decides when it is reviewed (auto_review is off)"
+}
+
+// askReview asks the coordinator to start a reviewer (auto_review is off).
+func (e *Engine) askReview(it *state.Item) {
+	e.msg(state.MsgQuestion, "supervisor", it.ID, fmt.Sprintf("PR #%d is ready for review. Start a reviewer with `sup spawn reviewer --pr %d` (auto_review is off).", it.PR, it.PR), true)
 }
 
 func (e *Engine) finish(ctx context.Context, it *state.Item) {
@@ -619,6 +644,7 @@ func (e *Engine) Ask(ctx context.Context, agent, text string) (string, error) {
 	a.Expecting = false
 	a.Nudges = 0
 	m := e.msg(state.MsgQuestion, agent, a.ItemID, text, true)
+	e.workerAsked(ctx, a, m)
 	return fmt.Sprintf("question #%d sent to the coordinator. End your turn now; the answer will arrive as a [supervisor] prompt.", m.ID), nil
 }
 
@@ -637,6 +663,7 @@ func (e *Engine) Answer(ctx context.Context, id int, text string) (string, error
 	a := e.St.Agents[m.From]
 	if a == nil {
 		m.Closed, m.Resolution = e.Now(), "answered (no live agent): "+text
+		e.questionClosed(m)
 		if it := e.St.Items[m.ItemID]; it != nil && it.Held && (m.Kind == state.MsgDied || m.Kind == state.MsgFailed) {
 			return fmt.Sprintf("message #%d closed. Item %s is held; use `sup unhold %s` to get a fresh worker.", id, it.ID, it.ID), nil
 		}
@@ -645,11 +672,22 @@ func (e *Engine) Answer(ctx context.Context, id int, text string) (string, error
 	if a.Status == "blocked" {
 		return "", fmt.Errorf("%s is blocked in a dialog. Answer it with `sup keys %s <keys>` (see `sup read %s`)", a.Name, a.Name, a.Name)
 	}
-	if err := e.prompt(ctx, a, fmt.Sprintf("[supervisor] Coordinator's answer to your question #%d:\n%s\n\nContinue your work.", id, text)); err != nil {
+	it := e.St.Items[m.ItemID]
+	turn := m.HoldsReview && it != nil && it.Active() && it.PR > 0 && it.Worker == a.Name
+	next := "Continue your work."
+	if turn {
+		next = fmt.Sprintf("If it changes PR #%d, make the changes, push them and run `sup report pushed --pr %d -m \"...\"`. "+
+			"Otherwise just end your turn: the PR is reviewed then.", it.PR, it.PR)
+	}
+	if err := e.prompt(ctx, a, fmt.Sprintf("[supervisor] Coordinator's answer to your question #%d:\n%s\n\n%s", id, text, next)); err != nil {
 		return "", err
 	}
 	a.Failed = time.Time{}
+	if turn {
+		it.AnswerTurn = a.Name
+	}
 	m.Closed, m.Resolution = e.Now(), text
+	e.questionClosed(m)
 	return fmt.Sprintf("answer delivered to %s", a.Name), nil
 }
 
@@ -789,6 +827,11 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 		if it != nil && it.Active() && it.Phase == state.PhaseChoosing {
 			return "", errWaitsForPick(it)
 		}
+		if it != nil && it.Active() && r.Role == "reviewer" && nextRole(it) == "reviewer" {
+			if why := e.reviewWait(it); why != "" {
+				return "", errReviewWaits(it, why)
+			}
+		}
 		if it != nil && it.Active() && it.Phase != state.PhaseQueued {
 			// under way (a PR, fixes, cleanup): its next step stays what it
 			// is; the request only lets it go on now, and only with the role
@@ -830,6 +873,9 @@ func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 			if it.PR == r.PR && it.Active() {
 				if it.Phase == state.PhaseChoosing {
 					return "", errWaitsForPick(it)
+				}
+				if why := e.reviewWait(it); why != "" && r.Role == "reviewer" {
+					return "", errReviewWaits(it, why)
 				}
 				// validate first: a refused request must not unhold the item
 				if r.Role == "reviewer" && it.Reviewer != "" {
@@ -1067,6 +1113,7 @@ func (e *Engine) Ack(id int) (string, error) {
 		return "", err
 	}
 	m.Closed, m.Resolution = e.Now(), "ack"
+	e.questionClosed(m)
 	if a := e.St.Agents[m.From]; m.Kind == state.MsgFailed && a != nil && !a.Failed.IsZero() && !a.Expecting {
 		return fmt.Sprintf("#%d closed. %s still waits for instructions: `sup tell %s \"...\"` to go on, or `sup release %s`.", id, a.Name, a.Name, a.Name), nil
 	}

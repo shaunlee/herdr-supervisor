@@ -81,6 +81,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	}
 	e.retryLeftovers(ctx)
 	e.gateDirections(ctx)
+	e.askDueReviews()
 	e.askLessons(ctx)
 	e.queueRetro(ctx)
 	e.dispatch(ctx, sample)
@@ -622,7 +623,7 @@ func (e *Engine) needs() []need {
 				out = append(out, need{it: it, role: role, slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
 			}
 		case state.PhasePROpen, state.PhaseReviewing:
-			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) && !e.directionMissing(it) {
+			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) && !e.directionMissing(it) && e.reviewWait(it) == "" {
 				out = append(out, need{it: it, role: "reviewer", slot: "reviewer", prio: base, inFlight: true})
 			}
 		}

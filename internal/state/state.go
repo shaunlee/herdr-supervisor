@@ -211,6 +211,12 @@ type Item struct {
 	// changed after a branch was made); it is not dispatched then.
 	Base    string `json:"base,omitempty"`
 	BaseWhy string `json:"base_why,omitempty"`
+	// AnswerTurn: the worker acting on the answer to its question; the PR is
+	// not reviewed until that turn is over (it may push what the answer asked).
+	AnswerTurn string `json:"answer_turn,omitempty"`
+	// ReviewAskDue: with auto_review off, the coordinator is asked to start
+	// a reviewer once the worker's question the PR waits for is closed.
+	ReviewAskDue bool `json:"review_ask_due,omitempty"`
 	// Direction: the design direction a human picked (sup pick), for roles
 	// that pick one (pick_direction); nothing is reviewed before it is set.
 	// Redo: the human's feedback asking for new options.
@@ -273,6 +279,9 @@ type Message struct {
 	Closed     time.Time `json:"closed,omitempty"`
 	Resolution string    `json:"resolution,omitempty"`
 	Escalated  bool      `json:"escalated,omitempty"`
+	// HoldsReview: the item's worker asked this, and its PR is not reviewed
+	// until it is answered or closed (the answer may change the PR).
+	HoldsReview bool `json:"holds_review,omitempty"`
 	// Immediate: an FYI the coordinator must see now (it has to act on it),
 	// not held back for the next batch.
 	Immediate bool `json:"immediate,omitempty"`

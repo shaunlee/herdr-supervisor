@@ -677,6 +677,10 @@ func (e *Engine) Status() Status {
 			if v.Held == "" {
 				v.Held = "held"
 			}
+		} else if it.PR > 0 {
+			if why := e.reviewWait(it); why != "" {
+				v.Held = "review waits: " + why
+			}
 		}
 		s.Items = append(s.Items, v)
 	}

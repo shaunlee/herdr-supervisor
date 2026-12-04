@@ -118,6 +118,7 @@ func (e *Engine) Poll(ctx context.Context) {
 		}
 		switch a.Status {
 		case "idle", "done":
+			e.answerTurnOver(a, now)
 			e.handleIdle(ctx, a, now)
 		case "working", "unknown":
 			e.checkStall(ctx, a, now)

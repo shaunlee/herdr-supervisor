@@ -216,7 +216,7 @@ supervisor 能自己處理的就不往上報：
 
 以下情況要協調者決定，supervisor 把它們合併成一則 `[supervisor]` 訊息送過去：
 
-- worker 用 `sup ask` 提問
+- worker 用 `sup ask` 提問。worker 的問題還沒得到答覆時，它的 PR 不會被審：sup 不派 reviewer，正在審的 reviewer 會被請走。協調者 `sup answer` 之後，答覆可能要 worker 改 PR，所以要等 worker 照答覆做完：推上修改並回報 `pushed`，或沒東西要改就結束這一輪，才派 reviewer；`sup ack` 結案則馬上派（`sup tell` 不算答覆；`auto_review` 關掉時，改成那時才請協調者開 review）。已經回報問題、在等修正的 reviewer 會留著，修正在問題答覆前推上來，它才會被請走。手動 `sup spawn reviewer` 也會被拒絕，`sup status` 的 HELD 欄會寫在等哪一則問題。worker 還沒問之前就已經審完合併的擋不住，所以要人確認才能合併的工作，worker 會先 `sup ask` 再 `sup report pr`。
 - 不認得的對話框
 - agent 卡住或停擺
 - review 超過 `max_review_rounds` 輪
