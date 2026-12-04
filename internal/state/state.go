@@ -223,6 +223,9 @@ type Item struct {
 	// SpelledOut: no human picked the direction; the issue spells out the
 	// fix (design-fix) and is built as it says.
 	SpelledOut bool `json:"spelled_out,omitempty"`
+	// Retro: the task that reads what went wrong and proposes lessons
+	// (see Book); nothing that happens to it is a fact itself.
+	Retro bool `json:"retro,omitempty"`
 }
 
 // Seen is since when an open issue has been in one state nobody works on.

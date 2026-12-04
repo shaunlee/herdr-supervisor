@@ -64,6 +64,9 @@ Coordinator:
   sup assign <issue> <role>     sup hold <item> ["why"]      sup unhold <item>
   sup pick <item> "the human's choice" [--again]  pass on the design direction a human picked from the options
                                 (--again: the human wants new options, or changes to the PR, instead); never pick yourself
+  sup lessons                   the lessons agents get, and proposals waiting for the human
+  sup lessons keep <n>... [-m "the human's wording"] | reject <n>... | remove <L-id>...
+                                pass on the human's answer about proposals / a lesson they no longer want; never decide yourself
   sup release <agent>           sup pause | sup resume       sup kick
   sup offline | sup online [--force]  the machine leaves / rejoins the network (all teams; --repo DIR for one):
                                 stops tracker, claims, sync, dispatch and nudges; online re-checks ownership, then lets agents continue
@@ -71,7 +74,8 @@ Coordinator:
   sup tests <item> full|incremental|auto ["why"]  test scope; full/incremental override the labels, auto follows them (default incremental; full-test labels set full)
 
 Workers (identity from $SUP_AGENT):
-  sup report <pr|pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "text" | -F file]
+  sup report pr --pr N [-m "text" | -F file]
+  sup report <pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "text" | -F file]
   sup ask "question" | sup ask -F file
   (-F - reads stdin; use -F for multi-line text or text with backticks/$/quotes)
 `
@@ -272,7 +276,7 @@ func main() {
 
 	// worker commands
 	case "report":
-		need(a, 1, "sup report <event> [--pr N] -m \"text\"")
+		need(a, 1, "sup report <event> -m \"text\" (pr needs --pr N)")
 		if self == "" {
 			die("SUP_AGENT is not set; only supervisor-spawned workers can report")
 		}
@@ -344,6 +348,12 @@ func main() {
 	case "pick":
 		need(a, 1, "sup pick <item> \"the human's choice\" [--again] | -F file")
 		printText(a, ipc.Request{Cmd: "pick", Key: a.pos[0], Text: textArg(a, 1), Again: a.bools["again"]})
+	case "lessons":
+		op, rest := "", []string(nil)
+		if len(a.pos) > 0 {
+			op, rest = a.pos[0], a.pos[1:]
+		}
+		printText(a, ipc.Request{Cmd: "lessons", Key: op, Keys: rest, Text: a.flags["m"]})
 	case "release":
 		need(a, 1, "sup release <agent>")
 		printText(a, ipc.Request{Cmd: "release", Agent: a.pos[0]})

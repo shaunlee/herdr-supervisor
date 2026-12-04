@@ -55,6 +55,9 @@ func Build(root string, hc *herdr.Client) (*engine.Engine, error) {
 	}
 	wt := &gitwt.Manager{Root: root, Dir: cfg.WorktreeDir(), Base: cfg.Policy.BaseBranch}
 	e := engine.New(cfg, st, rs, tr, hc, wt)
+	if e.Book, err = state.LoadBook(filepath.Join(cfg.StateDir(), "lessons.json")); err != nil {
+		return nil, err
+	}
 	if exe, err := os.Executable(); err == nil {
 		e.SupBin, _ = filepath.EvalSymlinks(exe)
 	}
@@ -393,6 +396,8 @@ func handler(e *engine.Engine, shutdown func(), reexec chan<- string) ipc.Handle
 			return wrap(e.Hold(ctx, r.Key, false, ""))
 		case "pick":
 			return wrap(e.Pick(ctx, r.Key, r.Text, r.Again))
+		case "lessons":
+			return wrap(e.Lessons(r.Key, r.Keys, r.Text))
 		case "release":
 			return wrap(e.Release(ctx, r.Agent))
 		case "tests":

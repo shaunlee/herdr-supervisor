@@ -81,6 +81,8 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	}
 	e.retryLeftovers(ctx)
 	e.gateDirections(ctx)
+	e.askLessons(ctx)
+	e.queueRetro(ctx)
 	e.dispatch(ctx, sample)
 	if e.trackerOK {
 		e.lastOpen = e.classifyOpen(issues)
@@ -165,6 +167,8 @@ func (e *Engine) channelWatchdog(ctx context.Context, now time.Time) {
 	var stale, escalated []*state.Message
 	for _, m := range e.St.OpenMessages() {
 		switch {
+		case isLessonsAsk(m):
+			// reminded on its own (askLessons)
 		case m.Escalated:
 			escalated = append(escalated, m)
 		case m.NeedsReply && now.Sub(m.Created) >= 2*remind:
@@ -681,7 +685,7 @@ func (e *Engine) watchdog(now time.Time) {
 	active, held, queued := 0, 0, 0
 	var heldList []string
 	for _, it := range e.St.SortedItems() {
-		if !it.Active() {
+		if !it.Active() || it.Retro { // (a retro looks back: the team's work is done without it)
 			continue
 		}
 		active++
@@ -694,7 +698,7 @@ func (e *Engine) watchdog(now time.Time) {
 		}
 	}
 	if e.trackerOK {
-		done := active == 0 && len(e.St.Agents) == 0 && e.spawning == 0 && len(e.lastPRs) == 0 && teamDone(e.lastOpen)
+		done := active == 0 && e.workingAgents() == 0 && e.spawning == len(e.retroSpawns) && len(e.lastPRs) == 0 && teamDone(e.lastOpen)
 		e.idleNotice(e.lastOpen, done)
 		if done {
 			return

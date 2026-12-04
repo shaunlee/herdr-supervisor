@@ -20,7 +20,7 @@ import (
 
 // changesNothing are roles whose assignment needs no test scope: they change
 // no code, so there are no tests their change affects.
-var changesNothing = map[string]bool{"researcher": true, "ux-audit": true}
+var changesNothing = map[string]bool{"researcher": true, "ux-audit": true, retroRole: true}
 
 var shortRole = map[string]string{"coder": "dev", "reviewer": "rev", "researcher": "res", "writer": "wri", "designer": "des", "ux-audit": "ux"}
 
@@ -76,6 +76,12 @@ func (e *Engine) startSpawn(ctx context.Context, nd need, ws string) {
 	}
 	it.Updated = now
 	e.spawning++
+	if it.Retro {
+		if e.retroSpawns == nil {
+			e.retroSpawns = map[string]bool{}
+		}
+		e.retroSpawns[name] = true
+	}
 	e.wg.Add(1)
 	e.logf("spawn %s (%s) for %s", name, nd.role, it.ID)
 	go e.runSpawn(name, nd.slot, prevPhase, ws)
@@ -83,6 +89,7 @@ func (e *Engine) startSpawn(ctx context.Context, nd need, ws string) {
 
 type spawnPlan struct {
 	qa                     state.QATrack // the item's acceptance record (qa), copied under the lock
+	book                   *state.Book   // lessons and facts, copied under the lock
 	name, role, slot, kind string
 	session                string
 	model                  string // configured model ("" = CLI default)
@@ -139,6 +146,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	a := e.St.Agents[name]
 	if a == nil {
 		e.spawning--
+		delete(e.retroSpawns, name)
 		e.mu.Unlock()
 		return
 	}
@@ -326,6 +334,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			if t := e.St.QA[p.item.QATarget]; t != nil {
 				p.qa = *t
 			}
+			p.book = e.Book.Copy()
 			e.mu.Unlock()
 			text := e.taskPrompt(p, wtPath, branch) // off the lock: it may run git
 			// and again once it is made: the item may have been put on hold,
@@ -341,6 +350,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	defer e.mu.Unlock()
 	defer e.save()
 	e.spawning--
+	delete(e.retroSpawns, name)
 	a = e.St.Agents[name]
 	if err == nil && !e.wantedLocked(name, slot) {
 		err = errSpawnCancelled // retired while the prompt was in flight
@@ -532,6 +542,7 @@ func (e *Engine) deferSpawn(name, prevPhase, reason string) {
 	defer e.mu.Unlock()
 	defer e.save()
 	e.spawning--
+	delete(e.retroSpawns, name)
 	e.gateReason = reason
 	a := e.St.Agents[name]
 	if a == nil {
@@ -1036,6 +1047,10 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 			b.WriteString(e.qaPrompt(&it, p.qa, wt))
 			break
 		}
+		if it.Retro {
+			b.WriteString(e.retroPrompt(p.book, &it, p.name, wt))
+			break
+		}
 		if it.Kind == state.KindTask {
 			fmt.Fprintf(&b, "Your assignment (%s):\n%s\n", it.ID, it.Task)
 		} else {
@@ -1055,5 +1070,6 @@ func (e *Engine) taskPrompt(p spawnPlan, wt, branch string) string {
 	if !changesNothing[p.role] {
 		b.WriteString("\n\nTests: " + testScopeText(&it))
 	}
+	b.WriteString(lessonsFor(p.book, p.role))
 	return b.String()
 }

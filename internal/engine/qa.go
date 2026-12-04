@@ -199,7 +199,7 @@ func (e *Engine) milestoneOffBase(ms string) string {
 
 func (e *Engine) anyActive() bool {
 	for _, it := range e.St.Items {
-		if it.Active() {
+		if it.Active() && !it.Retro { // (a retro is about past work)
 			return true
 		}
 	}

@@ -171,6 +171,38 @@ qa 不會一口氣做完整個範圍，而是先規劃、再分步驟進行：
 
 **模型**：這兩個角色跑 claude 時，預設用 opus，不用 `[roles.default]` 的模型；effort 照 `[roles.default]`，沒寫就是 `high`。它們也不帶 `[roles.default]` 裡的 `--disable-slash-commands`（其他參數照常繼承），所以拿得到 skill。在 `[roles.designer]` 或 `[roles.ux-audit]` 自己寫 `model`、`effort`、`args` 就照你寫的；換成別的 agent 時，這些預設都不套用。
 
+## 從出過的狀況學經驗
+
+sup 會記下工作中出過的狀況，定期整理成經驗的提議，你同意的才會交給之後的 agent。你不用設定任何東西。
+
+**記下什麼**：sup 自己看到的事實，不靠 agent 回想。同一個項目上同一種狀況只記一筆，再發生就加次數：
+
+- 被退回的回報（sup 因為離線、還在確認項目歸誰，或暫時讀不到 PR 狀態而退回的不算；其他 tracker 讀取失敗造成的退回目前還是會記下，由 retro 判斷）
+- review 找到 P0 或 P1 的問題
+- review 進入第三輪
+- agent 中途掛掉，或回報 `failed` 說做不下去
+- 協調者暫停項目（`sup hold`）或交給你決定（`sup escalate`）
+- PR 合併時，有 commit 沒被 review 看過
+
+順利完成的項目什麼都不記。
+
+**什麼時候整理**：自上次整理後有 3 個項目出過狀況，或是有任何狀況而且距上次（第一次則是距最早那筆）已滿一週，sup 就開一個 retro agent。兩次整理至少隔一天；你還沒回答上一批提議時不會開新的；`auto_dispatch` 關掉或 `sup pause` 時也不開。retro 在 base 分支的 detached checkout 上讀程式和 issue、PR，什麼都不改，只寫出提議。協調者不能用 `sup spawn` 或 `sup assign` 叫出這個角色。retro 不等任何人：它回報做不下去、被協調者 release 或 hold、或是重開一次後又意外結束，這次整理就直接結束，不會停在那裡擋住之後的整理；它看過的記錄留給下一次（至少隔一天）。
+
+**提議的規矩**（sup 會檢查，不合格就退回給 retro 改）：
+
+- 每條經驗是給一個角色的一行具體做法，最多 400 字，要寫出能避免那次狀況的指令、檔案或檢查。「要小心」這種空話不收（這一點靠 retro 的指示）。
+- 每個提議都要列出來自哪些項目，而且必須是 sup 記錄過的項目。新經驗要在至少 2 個不同項目上發生過；只有「有 commit 沒被 review 看過」這種嚴重的事，1 次就可以提，提議上會標明只發生過 1 次。
+- 每個角色最多 8 條。已經滿了，新提議就要寫明它合併或取代哪幾條，收下時一起換掉。
+- 一次最多 6 個提議，也可以一個都沒有。
+- retro 要檢查每一條已收的經驗：提到的檔案或指令已經不在、跟事實矛盾，或收了之後同樣的事又發生，就提議改寫或刪掉。
+- sup 自己造成的問題（檢查、指示、時機）不算經驗，會另外列給協調者轉告你，不用回答。
+
+**你要做的**：協調者收到 `LESSONS TO KEEP?` 訊息時，會把每個提議和理由拿給你看，sup 也會通知你。你用平常的話回答，例如「收 1 和 3」「第 2 條改成…」「都不要」，協調者照你的話執行 `sup lessons keep 1 3`、`sup lessons keep 2 -m "你的說法"`、`sup lessons reject …`。協調者的指示寫明只能轉達、不能替你決定，`sup answer` 和 `sup ack` 都結不掉這則訊息；但 sup 分不出指令是誰下的，這一點靠的是指示。沒回答的提議一直等著，不會自己生效，也不擋任何工作；sup 每天提醒你一次，不會一直催協調者（通知發不出去時，改成每天把這則訊息再交給協調者一次，由它在對話裡告訴你）。想看現在有哪些經驗，或刪掉一條，也是跟協調者說（`sup lessons`、`sup lessons remove L3`）。刪掉的經驗如果還有提議要改寫或刪掉它，那些提議會一起撤回。
+
+**給誰**：之後開的 agent，任務說明的最後會附上它這個角色的經驗。已經在跑的 agent 不會補發。
+
+**存在哪裡**：`.supervisor/lessons.json`，在 sup 自己的目錄裡。專案的 CLAUDE.md、AGENTS.md 和 repo 裡的檔案都不會動。`.supervisor/` 不進 git，所以同一個 repo 在不同機器上各學各的。
+
 ## 什麼時候會找協調者，什麼時候找你
 
 supervisor 能自己處理的就不往上報：
@@ -204,6 +236,7 @@ supervisor 能自己處理的就不往上報：
 會主動通知你的只有以下幾種情況，都透過 herdr 通知，每 15 分鐘重發一次，直到處理完：
 
 - 協調者執行了 `sup escalate`。這類事情包括需要憑證、會花錢、做不可逆的正式環境操作、牽涉產品方向。被 escalate 的項目會暫停，其他工作照常進行。
+- 有經驗的提議等你決定（見[從出過的狀況學經驗](#從出過的狀況學經驗)）。這項不擋任何工作，所以每天才提醒一次，也不算在「決策滯留」裡。
 - 有決策滯留超過 30 分鐘。
 - 協調者卡在核准框。
 - 協調者不在了。
@@ -237,9 +270,9 @@ supervisor 只在協調者閒置、畫面幾秒內沒有變化、輸入框也是
 | `sup version` / `sup upgrade` / `sup reload` | 見[升級 sup](#升級-sup熱升級) |
 | `sup roles [export]` | 列出角色解析後的設定 / 把內建角色檔複製出來改 |
 
-**協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`pick <item> "人的選擇" [--again]`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
+**協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`pick <item> "人的選擇" [--again]`、`lessons [keep <n>… [-m "人的說法"] | reject <n>… | remove <L-id>…]`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
 
-**worker**：`sup report <pr|pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
+**worker**：`sup report pr --pr N [-m "…" | -F file]`（`pr` 一定要帶 PR 編號）、`sup report <pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
 
 **離線：`sup offline` / `sup online [--force]`。** 筆電要離開網路（或闔上螢幕帶走）之前執行 `sup offline`，回到有網路的地方再執行 `sup online`。兩個指令預設作用在這台機器上你所有正在跑的 team，`--repo DIR` 只作用在一個。離線期間需要網路的事都停下來，也不打擾任何人；`sup online` 先核對所有權再讓 agent 繼續。細節見[離線與上線](#離線與上線)。
 
@@ -347,7 +380,7 @@ effort = "max"
 
 ### Coding agent、模型和 thinking level
 
-`[roles.<角色>]` 指定每個角色用哪個 coding agent、哪個模型、多高的 thinking level。`[roles.default]` 套用到所有 agent，包含協調者；`[roles.coordinator]` 和各角色名（`coder`、`reviewer`、`writer`、`researcher`、`qa`、`designer`、`ux-audit`，或你自己加的角色）覆蓋它。designer 和 ux-audit 有自己的預設，見[設計與 UX 評分](#設計與-ux-評分designerux-audit)。
+`[roles.<角色>]` 指定每個角色用哪個 coding agent、哪個模型、多高的 thinking level。`[roles.default]` 套用到所有 agent，包含協調者；`[roles.coordinator]` 和各角色名（`coder`、`reviewer`、`writer`、`researcher`、`qa`、`designer`、`ux-audit`、`retro`，或你自己加的角色）覆蓋它。designer 和 ux-audit 有自己的預設，見[設計與 UX 評分](#設計與-ux-評分designerux-audit)。
 
 - `agent`：herdr 能啟動的 agent 種類，例如 `claude`、`codex`、`pi`、`agy`、`grok`、`gemini`、`opencode`、`amp`、`copilot` 等等（完整清單見 `herdr agent start --help`）。
 - `model`：傳給那個 CLI 的模型名稱，格式依 CLI 而定。pi 在多個 provider 都有同名模型時，要寫 `anthropic/claude-haiku-5-5` 這種形式。

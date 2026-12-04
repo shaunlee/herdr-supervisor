@@ -95,6 +95,7 @@ func (e *Engine) Report(ctx context.Context, agent, event string, pr int, text s
 	out, err := e.report(ctx, a, agent, event, pr, text)
 	if err != nil { // a rejected report changes nothing
 		a.Expecting, a.Nudges, a.LastReport, a.Failed = prevExp, prevNudges, prevReport, prevFailed
+		e.noteRefused(a, event, err)
 	}
 	return out, err
 }
@@ -115,8 +116,14 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		return "progress noted; continue", nil
 
 	case EvFailed:
+		if it != nil && it.Retro && it.Worker == agent {
+			e.msg(state.MsgFYI, agent, it.ID, fmt.Sprintf("The retro could not finish; what it read waits for the next one:\n%s", text), false)
+			e.endRetro(ctx, it, "retro failed")
+			return "noted; you are being released, and the next retro tries again", nil
+		}
 		a.Failed = now
 		e.msg(state.MsgFailed, agent, a.ItemID, fmt.Sprintf("%s (%s, %s) reports it cannot continue:\n%s", agent, a.Role, e.itemLabel(it), text), true)
+		e.noteFact(it, a.Role, state.FactGaveUp, text)
 		return "reported to coordinator; end your turn and wait for instructions", nil
 	}
 
@@ -126,15 +133,15 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 	}
 	if e.offlineLocked() && trackerBound(event, it) && (event != EvCleaned || e.claimer() != nil) {
 		a.Expecting = true
-		return "", fmt.Errorf("the supervisor is offline (this machine left the network), so `%s` cannot be checked against the tracker now. "+
-			"Keep your report; when the network is back you are told to continue, then report again", event)
+		return "", later(fmt.Errorf("the supervisor is offline (this machine left the network), so `%s` cannot be checked against the tracker now. "+
+			"Keep your report; when the network is back you are told to continue, then report again", event))
 	}
 	if e.St.OwnerWait[it.ID] && workflowEvent(event) {
 		// another supervisor may have taken the item over while this one was
 		// offline: nothing it reports moves the item until that is settled
 		a.Expecting = true
-		return "", fmt.Errorf("who owns %s is still being confirmed since the network came back, so `%s` is not accepted yet. "+
-			"Keep your report and send it again in a few minutes", it.ID, event)
+		return "", later(fmt.Errorf("who owns %s is still being confirmed since the network came back, so `%s` is not accepted yet. "+
+			"Keep your report and send it again in a few minutes", it.ID, event))
 	}
 	// each workflow event may only come from the agent holding that slot
 	switch event {
@@ -152,6 +159,11 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			return "", fmt.Errorf("%q is a worker event, and you are not the worker of %s", event, it.ID)
 		}
 	}
+	if event == EvPR && pr > 0 && pr == it.PR && !eventPhases[EvPR][it.Phase] {
+		// the same PR again: a message about it can cross the first report
+		// (adopted while the worker reported it), and repeating is no mistake
+		return fmt.Sprintf("PR #%d is already registered for %s. %s", pr, it.ID, phaseHint[it.Phase]), nil
+	}
 	if allowed, ok := eventPhases[event]; ok && !allowed[it.Phase] {
 		a.Expecting = true
 		return "", fmt.Errorf("event %q does not fit %s's current phase %q. %s", event, it.ID, it.Phase, phaseHint[it.Phase])
@@ -166,8 +178,8 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		case err != nil:
 			// it may well be open: replacing it would orphan its review
 			a.Expecting = true
-			return "", fmt.Errorf("%s has PR #%d, which could not be checked (%v); it may still be open. Try again shortly; "+
-				"if #%d is open, push to its branch and report `pushed` instead; if the check keeps failing, `sup ask` the coordinator", it.ID, it.PR, err, it.PR)
+			return "", later(fmt.Errorf("%s has PR #%d, which could not be checked (%v); it may still be open. Try again shortly; "+
+				"if #%d is open, push to its branch and report `pushed` instead; if the check keeps failing, `sup ask` the coordinator", it.ID, it.PR, err, it.PR))
 		case p.State == "open":
 			a.Expecting = true
 			return "", fmt.Errorf("%s already has open PR #%d; push to its branch and report `pushed` instead", it.ID, it.PR)
@@ -178,7 +190,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 	case EvPR:
 		if pr <= 0 {
 			a.Expecting = true
-			return "", fmt.Errorf("--pr <number> is required")
+			return "", fmt.Errorf("the PR number is missing: run `sup report pr --pr <number> -m \"...\"`")
 		}
 		// one PR closes one item: merging it must not close a second issue
 		for _, o := range e.St.Items {
@@ -252,7 +264,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			pushed = p
 			if err != nil {
 				a.Expecting = true
-				return "", fmt.Errorf("could not verify PR #%d: %v. Try again shortly", it.PR, err)
+				return "", later(fmt.Errorf("could not verify PR #%d: %v. Try again shortly", it.PR, err))
 			}
 			if p.State != "open" {
 				a.Expecting = true
@@ -343,6 +355,12 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		it.Findings, it.Tally = text, tally
 		it.Updated = now
 		it.Phase = state.PhaseFixing
+		if strings.Contains(tally, "P0") || strings.Contains(tally, "P1") {
+			e.noteFact(it, workerRole(it), state.FactFindings, fmt.Sprintf("review round %d on PR #%d (%s):\n%s", it.Rounds, it.PR, tally, text))
+		}
+		if it.Rounds == 3 {
+			e.noteFact(it, workerRole(it), state.FactLongReview, fmt.Sprintf("PR #%d is in its third review round; the latest findings (%s):\n%s", it.PR, tally, text))
+		}
 		if max := e.Cfg.Limits.MaxReviewRounds; max > 0 && it.Rounds > max {
 			it.Held, it.HeldWhy = true, fmt.Sprintf("review loop: %d rounds", it.Rounds)
 			e.msg(state.MsgLoop, agent, it.ID, fmt.Sprintf(
@@ -386,7 +404,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			mergedPR = p
 			if err != nil {
 				a.Expecting = true
-				return "", fmt.Errorf("could not verify PR #%d: %v", prn, err)
+				return "", later(fmt.Errorf("could not verify PR #%d: %v", prn, err))
 			}
 			if p.State != "merged" {
 				a.Expecting = true
@@ -407,6 +425,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		if unreviewed != "" {
 			// the merge already happened; it cannot be refused, only flagged
 			e.msg(state.MsgFailed, agent, it.ID, unreviewed, true)
+			e.noteFact(it, a.Role, state.FactUnreviewed, unreviewed)
 		}
 		closeNote := e.closeIssue(ctx, it, fmt.Sprintf("Resolved by PR #%d (closed by supervisor).", prn))
 		e.baseSyncDue = true // the next reconcile brings the local base branch up to date
@@ -457,6 +476,17 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 			a.Expecting = true
 			return "", fmt.Errorf("a %s ships an issue through a PR: open it and report `pr`, then go through review and cleanup. "+
 				"If the issue needs no change, say why with `sup ask` and let the coordinator decide", a.Role)
+		}
+		if it.Retro {
+			if err := e.retroDone(ctx, a, it); err != nil {
+				a.Expecting = true
+				return "", err
+			}
+			it.Summary, it.Updated = text, now
+			e.release(ctx, a, "done")
+			it.Worker = ""
+			e.finish(ctx, it)
+			return "proposals recorded; the human decides on them. You are being released.", nil
 		}
 		if it.QATarget != "" {
 			if err := e.qaDone(ctx, a, it, text); err != nil {
@@ -590,8 +620,8 @@ func (e *Engine) Answer(ctx context.Context, id int, text string) (string, error
 	if m == nil {
 		return "", fmt.Errorf("no message #%d", id)
 	}
-	if strings.HasPrefix(m.Text, pickAsk) && m.Closed.IsZero() {
-		return "", fmt.Errorf("message #%d waits for the human's pick: pass on their answer with `sup pick %s \"...\"` (or `--again`)", id, m.ItemID)
+	if err := humansOnly(m); err != nil {
+		return "", err
 	}
 	a := e.St.Agents[m.From]
 	if a == nil {
@@ -692,6 +722,9 @@ type SpawnReq struct {
 func (e *Engine) Spawn(ctx context.Context, r SpawnReq) (string, error) {
 	if _, ok := e.Roles[r.Role]; !ok || r.Role == "coordinator" {
 		return "", fmt.Errorf("unknown role %q", r.Role)
+	}
+	if r.Role == retroRole {
+		return "", errRetroOwn
 	}
 	var issue tracker.Issue
 	issueKnown := false
@@ -849,6 +882,9 @@ func (e *Engine) Assign(key, role string) (string, error) {
 	if _, ok := e.Roles[role]; !ok || role == "coordinator" {
 		return "", fmt.Errorf("unknown role %q", role)
 	}
+	if role == retroRole {
+		return "", errRetroOwn
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
@@ -885,6 +921,9 @@ func (e *Engine) Hold(ctx context.Context, key string, hold bool, why string) (s
 	}
 	it.Held = hold
 	it.HeldWhy = why
+	if hold {
+		e.noteFact(it, workerRole(it), state.FactHeld, "the coordinator held it: "+why)
+	}
 	if !hold {
 		it.HeldWhy = ""
 		it.Respawns = 0
@@ -930,6 +969,10 @@ func (e *Engine) Release(ctx context.Context, agent string) (string, error) {
 	e.release(ctx, a, "coordinator")
 	if it == nil || !it.Active() {
 		return agent + " released", nil
+	}
+	if it.Retro {
+		e.endRetro(ctx, it, "released by coordinator")
+		return fmt.Sprintf("%s released; the retro ends, and the next one reads what it was shown.", agent), nil
 	}
 	if worker && !it.Held {
 		if deps := e.waitsNow(ctx, it); len(deps) > 0 {
@@ -979,6 +1022,7 @@ func (e *Engine) Escalate(ctx context.Context, ref, text string) (string, error)
 	}
 	if it != nil {
 		it.Held, it.HeldWhy = true, "escalated to human: "+oneLine(text, 80)
+		e.noteFact(it, workerRole(it), state.FactEscalated, "the coordinator asked the human: "+text)
 	}
 	m := e.msg(state.MsgQuestion, "coordinator", itemID(it), "ESCALATED TO HUMAN: "+text, true)
 	m.Escalated = true
@@ -1008,8 +1052,8 @@ func (e *Engine) Ack(id int) (string, error) {
 	if m == nil {
 		return "", fmt.Errorf("no message #%d", id)
 	}
-	if strings.HasPrefix(m.Text, pickAsk) {
-		return "", fmt.Errorf("message #%d waits for the human's pick: pass on their answer with `sup pick %s \"...\"` (or `--again`); to keep the current design, close the issue", id, m.ItemID)
+	if err := humansOnly(m); err != nil {
+		return "", err
 	}
 	m.Closed, m.Resolution = e.Now(), "ack"
 	if a := e.St.Agents[m.From]; m.Kind == state.MsgFailed && a != nil && !a.Failed.IsZero() && !a.Expecting {

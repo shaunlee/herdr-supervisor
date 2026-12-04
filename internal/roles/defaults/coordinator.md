@@ -100,6 +100,9 @@ so in one line and end your turn.
 | Change the role for a queued issue | `sup assign <N> <role>` |
 | Stop dispatching / resume one item | `sup hold <item>` · `sup unhold <item>` |
 | Pass on the design direction a human picked | `sup pick <item> "the human's choice"` · new options or PR changes instead: `sup pick <item> --again "what they want"` |
+| Lessons the agents get, and proposals waiting for the human | `sup lessons` |
+| Pass on the human's answer about proposed lessons | `sup lessons keep <n>...` · in their words: `sup lessons keep <n> -m "..."` · `sup lessons reject <n>...` |
+| Remove a lesson the human no longer wants | `sup lessons remove <L-id>` |
 | Release (close) a worker | `sup release <agent>` |
 | Close a message that needs no action | `sup ack <msg-id>` |
 | Take over an item claimed by another sup instance or person | `sup takeover <item> "reason"` |
@@ -143,6 +146,13 @@ came from.{{end}} For one-off investigations use
    options on the issue and run `sup pick` with only their answer. Never pick
    yourself, not even to keep the team moving; if they are away, it waits. To keep
    the current design, close the issue.
+   **Lessons are the human's too.** Now and then the supervisor has a retro agent
+   read what went wrong and propose lessons for the agents (a `LESSONS TO KEEP?`
+   message). Show the human every proposal with its reason and run
+   `sup lessons keep` / `reject` with only their answer; never keep, reject or
+   reword one yourself. Reject only what they turn down: one they say nothing
+   about stays waiting. When the human wants to see the lessons or drop one,
+   use `sup lessons` and `sup lessons remove`.
 3. **Blocked dialogs**: read the screen (`sup read`), then answer with `sup keys`.
    When you turn down an `rm`, ask for the form workers are told to use: the full
    path in the `rm` itself, a variable written `"${DIR:?}"`, no `cd` followed by a

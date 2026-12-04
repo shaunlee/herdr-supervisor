@@ -132,8 +132,10 @@ type Engine struct {
 	conflictLog      map[string]string
 	conflictTried    map[string]string // item -> PR head a scan last took up
 
-	Cfg     *config.Config
-	St      *state.State
+	Cfg *config.Config
+	St  *state.State
+	// Book: what went wrong, and the lessons the human kept (lessons.go).
+	Book    *state.Book
 	Roles   map[string]*roles.Role
 	Tracker tracker.Tracker
 	Herdr   Herdr
@@ -191,9 +193,11 @@ type Engine struct {
 	holdSince  time.Time
 	holdLogged string
 	spawning   int
-	kick       chan struct{}
-	lastIssues []tracker.Issue
-	lastOpen   []OpenIssue // every open issue and its class (classifyOpen)
+	// retroSpawns: the spawns among them that start a retro (no team work)
+	retroSpawns map[string]bool
+	kick        chan struct{}
+	lastIssues  []tracker.Issue
+	lastOpen    []OpenIssue // every open issue and its class (classifyOpen)
 	// depsOff: dependencies could not be read at all (the CLI, the server or
 	// the token); until depsRetry later only the ones read before are
 	// waited for. depFailed: the issues whose read failed since the last
@@ -234,7 +238,7 @@ func (e *Engine) notify(ctx context.Context, title, body string) error {
 
 func New(cfg *config.Config, st *state.State, rs map[string]*roles.Role, tr tracker.Tracker, hd Herdr, wt Worktrees) *Engine {
 	return &Engine{
-		Cfg: cfg, St: st, Roles: rs, Tracker: tr, Herdr: hd, WT: wt,
+		Cfg: cfg, St: st, Book: state.NewBook(""), Roles: rs, Tracker: tr, Herdr: hd, WT: wt,
 		Sample: capacity.Now, Now: time.Now, Log: log.New(os.Stderr, "", log.LstdFlags),
 		kick: make(chan struct{}, 1), screenCheck: map[string]time.Time{}, CPU: proc.TreeCPU,
 		conflictLog: map[string]string{}, conflictTried: map[string]string{},
@@ -247,7 +251,7 @@ func (e *Engine) logf(format string, args ...any) { e.Log.Printf(format, args...
 // say their change is not durable yet, and the coordinator hears it once;
 // every later save (Poll saves each tick) retries. Caller holds e.mu.
 func (e *Engine) save() {
-	err := e.St.Save()
+	err := errors.Join(e.St.Save(), e.Book.Save())
 	e.saveErr = err
 	if err == nil {
 		if e.saveWarned {

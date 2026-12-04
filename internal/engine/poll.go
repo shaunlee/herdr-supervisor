@@ -156,6 +156,7 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 	}
 	e.msg(state.MsgDied, a.Name, a.ItemID, fmt.Sprintf("Worker %s (%s, %s) exited unexpectedly. %s\nLast screen:\n%s",
 		a.Name, a.Role, label, what, screen), !auto)
+	e.noteFact(it, a.Role, state.FactDied, "exited unexpectedly. Last screen:\n"+screen)
 	// detach the agent from the item but keep the worktree so the replacement keeps the work
 	if it != nil {
 		if it.Worker == a.Name {
@@ -662,6 +663,11 @@ func (e *Engine) formatMsg(m *state.Message) string {
 	}
 	if it := e.St.Items[m.ItemID]; it != nil {
 		head += " [" + e.itemLabel(it) + "]"
+	}
+	if humansOnly(m) != nil {
+		// the human's question: shown whole, and it says itself how the
+		// answer goes back (`sup answer` is refused)
+		return head + ":\n" + indent(clip(m.Text, 9000)) + "\n"
 	}
 	s := head + ":\n" + indent(clip(m.Text, 1800)) + "\n"
 	if m.Kind == state.MsgQuestion {
