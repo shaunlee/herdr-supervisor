@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/registry"
@@ -65,13 +66,28 @@ func (e *Engine) claimWith(w who, st, note, supersedes string) tracker.Claim {
 }
 
 func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
-	cs, err := cl.Comments(ctx, "issue", key)
-	if err != nil {
-		return nil, tracker.Issue{}, err
+	var (
+		cs   []tracker.Comment
+		cerr error
+		is   tracker.Issue
+		ierr error
+		wg   sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cs, cerr = cl.Comments(ctx, "issue", key)
+	}()
+	go func() {
+		defer wg.Done()
+		is, ierr = e.Tracker.GetIssue(ctx, key)
+	}()
+	wg.Wait()
+	if cerr != nil {
+		return nil, tracker.Issue{}, cerr
 	}
-	is, err := e.Tracker.GetIssue(ctx, key)
-	if err != nil {
-		return nil, tracker.Issue{}, err
+	if ierr != nil {
+		return nil, tracker.Issue{}, ierr
 	}
 	e.mu.Lock()
 	login, self := e.login, e.St.Instance
@@ -389,12 +405,14 @@ func (e *Engine) settleClaims(ctx context.Context) {
 	if cl == nil || len(e.St.ClaimSettle) == 0 {
 		return
 	}
-	for _, key := range slices.Sorted(maps.Keys(e.St.ClaimSettle)) {
-		ours := false
-		for _, it := range e.St.Items {
-			ours = ours || (it.Kind == state.KindIssue && it.Key == key && it.Active() && it.Foreign == nil)
+	oursKeys := make(map[string]bool, len(e.St.Items))
+	for _, it := range e.St.Items {
+		if it.Kind == state.KindIssue && it.Active() && it.Foreign == nil {
+			oursKeys[it.Key] = true
 		}
-		if ours {
+	}
+	for _, key := range slices.Sorted(maps.Keys(e.St.ClaimSettle)) {
+		if oursKeys[key] {
 			continue
 		}
 		cs, err := cl.Comments(ctx, "issue", key)

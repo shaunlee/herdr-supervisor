@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/capacity"
@@ -333,15 +334,22 @@ type conflictCheck struct {
 
 func (e *Engine) conflictCandidates() []conflictCheck {
 	base := e.WT.BaseBranch()
-	var out []conflictCheck
+	byPR := make(map[int][]*state.Item, len(e.St.Items))
+	for _, it := range e.St.Items {
+		if it.PR > 0 && e.conflictWatched(it) {
+			byPR[it.PR] = append(byPR[it.PR], it)
+		}
+	}
+	if len(byPR) == 0 {
+		return nil
+	}
+	out := make([]conflictCheck, 0, len(byPR))
 	for _, p := range e.lastPRs {
 		if p.HeadSHA == "" || (p.BaseRef != "" && p.BaseRef != base) {
 			continue
 		}
-		for _, it := range e.St.Items {
-			if it.PR == p.Number && e.conflictWatched(it) {
-				out = append(out, conflictCheck{it.ID, it.Phase, it.ReviewSHA, p.Number, p.HeadRef, p.HeadSHA})
-			}
+		for _, it := range byPR[p.Number] {
+			out = append(out, conflictCheck{it.ID, it.Phase, it.ReviewSHA, p.Number, p.HeadRef, p.HeadSHA})
 		}
 	}
 	return out
@@ -395,15 +403,33 @@ func (e *Engine) runConflictScan(ctx context.Context, cs []conflictCheck) {
 	}
 	delete(e.conflictLog, "")
 	e.mu.Unlock()
-	var rs []conflictResult
-	for _, c := range cs {
+	rs := make([]conflictResult, len(cs))
+	checkOne := func(c conflictCheck) conflictResult {
 		r := conflictResult{conflictCheck: c}
 		if head, err := e.WT.PRCommit(ctx, c.pr, c.headRef, c.head); err == nil {
 			r.base, r.files, r.err = e.WT.Conflicts(ctx, base, head)
 		} else {
 			r.err = err
 		}
-		rs = append(rs, r)
+		return r
+	}
+	if len(cs) <= 1 {
+		for i, c := range cs {
+			rs[i] = checkOne(c)
+		}
+	} else {
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for i, c := range cs {
+			wg.Add(1)
+			go func(idx int, c conflictCheck) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				rs[idx] = checkOne(c)
+			}(i, c)
+		}
+		wg.Wait()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

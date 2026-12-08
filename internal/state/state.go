@@ -2,6 +2,7 @@
 package state
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"encoding/json"
@@ -280,7 +281,7 @@ type State struct {
 	OwnerWait      map[string]bool      `json:"owner_wait,omitempty"`
 	ClaimSettle    map[string]string    `json:"claim_settle,omitempty"`
 	QA             map[string]*QATrack  `json:"qa,omitempty"`
-	path           string
+	jsonSaver
 }
 
 func initMap[K comparable, V any](m *map[K]V) {
@@ -300,9 +301,50 @@ func (s *State) initMaps() {
 }
 
 func New(team, path string) *State {
-	s := &State{Team: team, NextMsg: 1, NextTask: 1, path: path, Instance: NewID()}
+	s := &State{Team: team, NextMsg: 1, NextTask: 1, jsonSaver: jsonSaver{path: path}, Instance: NewID()}
 	s.initMaps()
 	return s
+}
+
+type jsonSaver struct {
+	path           string
+	saved          bool
+	buf, indentBuf bytes.Buffer
+	lastCompact    []byte
+}
+
+func (j *jsonSaver) save(v any, force bool) error {
+	if j.path == "" {
+		return nil
+	}
+	j.buf.Reset()
+	if err := json.NewEncoder(&j.buf).Encode(v); err != nil {
+		return err
+	}
+	compact := j.buf.Bytes()
+	if !force && j.saved && bytes.Equal(compact, j.lastCompact) {
+		if _, err := os.Stat(j.path); err == nil {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
+		return err
+	}
+	j.indentBuf.Reset()
+	if err := json.Indent(&j.indentBuf, bytes.TrimSuffix(compact, []byte("\n")), "", "  "); err != nil {
+		return err
+	}
+	tmp := j.path + ".tmp"
+	_ = os.Remove(tmp)
+	if err := os.WriteFile(tmp, j.indentBuf.Bytes(), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, j.path); err != nil {
+		return err
+	}
+	j.lastCompact = append(j.lastCompact[:0], compact...)
+	j.saved = true
+	return nil
 }
 
 func loadJSON(path string, v any) error {
@@ -314,25 +356,6 @@ func loadJSON(path string, v any) error {
 		return err
 	}
 	return json.Unmarshal(b, v)
-}
-
-func saveJSON(path string, v any) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp)
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 func Load(team, path string) (*State, error) {
@@ -356,7 +379,8 @@ func NewID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func (s *State) Save() error { return saveJSON(s.path, s) }
+func (s *State) Save() error      { return s.jsonSaver.save(s, false) }
+func (s *State) ForceSave() error { return s.jsonSaver.save(s, true) }
 
 func (s *State) AddMessage(m *Message) *Message {
 	m.ID = s.NextMsg
@@ -479,10 +503,12 @@ type Book struct {
 	Lessons    []Lesson   `json:"lessons,omitempty"`
 	NextLesson int        `json:"next_lesson"`
 	Proposals  []Proposal `json:"proposals,omitempty"`
-	path       string
+	jsonSaver
 }
 
-func NewBook(path string) *Book { return &Book{NextFact: 1, NextLesson: 1, path: path} }
+func NewBook(path string) *Book {
+	return &Book{NextFact: 1, NextLesson: 1, jsonSaver: jsonSaver{path: path}}
+}
 
 func LoadBook(path string) (*Book, error) {
 	b := NewBook(path)
@@ -502,7 +528,8 @@ func LoadBook(path string) (*Book, error) {
 	return b, nil
 }
 
-func (b *Book) Save() error { return saveJSON(b.path, b) }
+func (b *Book) Save() error      { return b.jsonSaver.save(b, false) }
+func (b *Book) ForceSave() error { return b.jsonSaver.save(b, true) }
 
 func (b *Book) Note(f Fact) {
 	f.Seq, f.Last = b.NextFact, f.At
@@ -524,7 +551,10 @@ func (b *Book) Note(f Fact) {
 }
 
 func (b *Book) Copy() *Book {
-	c := *b
+	c := Book{
+		NextFact: b.NextFact, Seen: b.Seen, RetroFrom: b.RetroFrom, LastRetro: b.LastRetro,
+		Unreported: b.Unreported, NextLesson: b.NextLesson, jsonSaver: jsonSaver{path: b.path},
+	}
 	c.Facts = slices.Clone(b.Facts)
 	c.Lessons = slices.Clone(b.Lessons)
 	for i := range c.Lessons {

@@ -295,25 +295,74 @@ func (m *Manager) SyncBase(ctx context.Context) (string, error) {
 	return fmt.Sprintf("fast-forwarded %s by %s commit(s) to %.7s", base, n, remote), nil
 }
 
+func (m *Manager) tracked(ctx context.Context, path string) bool {
+	out, err := m.git(ctx, "--literal-pathspecs", "ls-files", "--", path)
+	return err == nil && out != ""
+}
 func (m *Manager) untrackedInTheWay(ctx context.Context, local, remote string) string {
 	out, err := gitRaw(ctx, m.Root, "diff", "-z", "--name-only", "--no-renames", local, remote)
 	if err != nil {
 		return "(changed files unknown: " + err.Error() + ")"
 	}
+	var files, dirs []string
 	for _, p := range strings.Split(out, "\x00") {
 		if p == "" {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(m.Root, p)); err != nil {
+		fi, err := os.Lstat(filepath.Join(m.Root, p))
+		if err != nil {
 			continue
 		}
-		if tracked, err := m.git(ctx, "--literal-pathspecs", "ls-files", "--", p); err != nil || tracked == "" {
+		if fi.IsDir() {
+			dirs = append(dirs, p)
+		} else {
+			files = append(files, p)
+		}
+	}
+	const chunkSize = 500
+	for i := 0; i < len(files); i += chunkSize {
+		chunk := files[i:min(i+chunkSize, len(files))]
+		args := append(make([]string, 0, len(chunk)+4), "--literal-pathspecs", "ls-files", "-z", "--")
+		ls, err := gitRaw(ctx, m.Root, append(args, chunk...)...)
+		if err != nil {
+			return "(tracked files unknown: " + err.Error() + ")"
+		}
+		tracked := make(map[string]struct{}, len(chunk))
+		for _, t := range strings.Split(ls, "\x00") {
+			if t != "" {
+				tracked[t] = struct{}{}
+			}
+		}
+		for _, p := range chunk {
+			if _, ok := tracked[p]; !ok {
+				return p
+			}
+		}
+	}
+	for _, p := range dirs {
+		if !m.tracked(ctx, p) {
 			return p
 		}
 	}
 	return ""
 }
 
+func (m *Manager) existingRefs(ctx context.Context, refs ...string) map[string]bool {
+	found := make(map[string]bool, len(refs))
+	out, err := m.git(ctx, append([]string{"for-each-ref", "--format=%(objecttype)\t%(refname)"}, refs...)...)
+	if err != nil {
+		for _, r := range refs {
+			found[r] = m.refExists(ctx, r)
+		}
+		return found
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if typ, name, ok := strings.Cut(line, "\t"); ok && typ == "commit" {
+			found[name] = true
+		}
+	}
+	return found
+}
 func (m *Manager) Branch(ctx context.Context, name, branch, base string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -353,15 +402,16 @@ func (m *Manager) Branch(ctx context.Context, name, branch, base string) (string
 	if base == "" {
 		base = defBase
 	}
+	haveRef := m.existingRefs(ctx, "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+base, "refs/heads/"+base)
 	var err error
 	switch {
-	case m.refExists(ctx, "refs/heads/"+branch):
+	case haveRef["refs/heads/"+branch]:
 		_, err = m.git(ctx, "worktree", "add", path, branch)
-	case m.refExists(ctx, "refs/remotes/origin/"+branch):
+	case haveRef["refs/remotes/origin/"+branch]:
 		_, err = m.git(ctx, "worktree", "add", "--track", "-b", branch, path, "origin/"+branch)
-	case m.refExists(ctx, "refs/remotes/origin/"+base):
+	case haveRef["refs/remotes/origin/"+base]:
 		_, err = m.git(ctx, "worktree", "add", "--no-track", "-b", branch, path, "origin/"+base)
-	case chosen && (m.hasRemote(ctx) || !m.refExists(ctx, "refs/heads/"+base)):
+	case chosen && (m.hasRemote(ctx) || !haveRef["refs/heads/"+base]):
 		return "", fmt.Errorf("the work for %s starts from branch %s, which origin does not have", branch, base)
 	default:
 		_, err = m.git(ctx, "worktree", "add", "-b", branch, path, base)
@@ -443,15 +493,20 @@ func opUnderWay(ctx context.Context, dir string) (string, error) {
 		return "", err
 	}
 	lines := strings.Split(out, "\n")
-	if len(lines) != len(opPaths) {
-		lines = make([]string, len(opPaths))
-		for i, f := range opPaths {
-			if lines[i], err = gitIn(ctx, dir, "rev-parse", "--git-path", f.path); err != nil {
-				return "", err
-			}
+	if len(lines) == len(opPaths) {
+		return checkOpPaths(dir, lines)
+	}
+	lines = make([]string, len(opPaths))
+	for i, f := range opPaths {
+		if lines[i], err = gitIn(ctx, dir, "rev-parse", "--git-path", f.path); err != nil {
+			return "", err
 		}
 	}
-	for i, p := range lines {
+	return checkOpPaths(dir, lines)
+}
+
+func checkOpPaths(dir string, paths []string) (string, error) {
+	for i, p := range paths {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(dir, p)
 		}
@@ -463,7 +518,6 @@ func opUnderWay(ctx context.Context, dir string) (string, error) {
 	}
 	return "", nil
 }
-
 func (m *Manager) originHead(ctx context.Context, name, headRef string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -714,16 +768,67 @@ func (m *Manager) retire(ctx context.Context, path, mergedSHA string) (string, e
 
 // purgeGate refuses deletion on any unusual state (freshly re-evaluated every time).
 func (m *Manager) purgeGate(ctx context.Context, dir, mergedSHA string) (string, error) {
-	gd, err := gitIn(ctx, dir, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return "", err
+	var (
+		gd      string
+		opLine  []string
+		rpErr   error
+		ls      string
+		lsErr   error
+		st      string
+		stErr   error
+		refs    string
+		refsErr error
+		head    string
+		headErr error
+		wg      sync.WaitGroup
+	)
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		args := make([]string, 0, 2+len(opPaths)*2)
+		args = append(args, "rev-parse", "--absolute-git-dir")
+		for _, f := range opPaths {
+			args = append(args, "--git-path", f.path)
+		}
+		out, err := gitIn(ctx, dir, args...)
+		if err != nil {
+			rpErr = err
+			return
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) == 1+len(opPaths) {
+			gd = lines[0]
+			opLine = lines[1:]
+			return
+		}
+		gd, rpErr = gitIn(ctx, dir, "rev-parse", "--absolute-git-dir")
+	}()
+	go func() {
+		defer wg.Done()
+		ls, lsErr = gitRaw(ctx, dir, "ls-files", "-v", "-s", "-z")
+	}()
+	go func() {
+		defer wg.Done()
+		st, stErr = gitIn(ctx, dir, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignored=no", "--ignore-submodules=none")
+	}()
+	go func() {
+		defer wg.Done()
+		refs, refsErr = gitIn(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect")
+	}()
+	go func() {
+		defer wg.Done()
+		head, headErr = gitIn(ctx, dir, "rev-parse", "HEAD")
+	}()
+	wg.Wait()
+
+	if rpErr != nil {
+		return "", rpErr
 	}
 	if _, err := os.Stat(filepath.Join(gd, "locked")); err == nil {
 		return "it is locked (`git worktree lock`)", nil
 	}
-	ls, err := gitRaw(ctx, dir, "ls-files", "-v", "-s", "-z")
-	if err != nil {
-		return "", err
+	if lsErr != nil {
+		return "", lsErr
 	}
 	for _, e := range strings.Split(ls, "\x00") {
 		if len(e) < 3 || e[1] != ' ' {
@@ -738,9 +843,8 @@ func (m *Manager) purgeGate(ctx context.Context, dir, mergedSHA string) (string,
 			}
 		}
 	}
-	st, err := gitIn(ctx, dir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignored=no", "--ignore-submodules=none")
-	if err != nil {
-		return "", err
+	if stErr != nil {
+		return "", stErr
 	}
 	if st != "" {
 		fs := strings.Split(st, "\n")
@@ -749,20 +853,27 @@ func (m *Manager) purgeGate(ctx context.Context, dir, mergedSHA string) (string,
 		}
 		return "it has uncommitted changes or untracked files (" + strings.Join(fs, "; ") + ")", nil
 	}
-	if op, err := opUnderWay(ctx, dir); err != nil || op != "" {
-		if err != nil {
-			return "", err
-		}
+	var op string
+	var opErr error
+	if len(opLine) == len(opPaths) {
+		op, opErr = checkOpPaths(dir, opLine)
+	} else {
+		op, opErr = opUnderWay(ctx, dir)
+	}
+	if opErr != nil {
+		return "", opErr
+	}
+	if op != "" {
 		return op + " is under way in it", nil
 	}
-	if refs, err := gitIn(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect"); err != nil {
-		return "", err
-	} else if refs != "" {
+	if refsErr != nil {
+		return "", refsErr
+	}
+	if refs != "" {
 		return "it has refs of its own (" + strings.Split(refs, "\n")[0] + ")", nil
 	}
-	head, err := gitIn(ctx, dir, "rev-parse", "HEAD")
-	if err != nil {
-		return "", err
+	if headErr != nil {
+		return "", headErr
 	}
 	if saved, err := m.commitSaved(ctx, head, mergedSHA, ""); err != nil {
 		return "", err

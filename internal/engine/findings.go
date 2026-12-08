@@ -109,9 +109,20 @@ func (e *Engine) qaTriggers(ctx context.Context, issues []tracker.Issue) {
 		return
 	}
 	if e.Cfg.Policy.QAMilestones {
+		activeQA, busyMS := map[string]bool{}, map[string]bool{}
+		for _, it := range e.St.Items {
+			if it.Active() {
+				if it.QATarget != "" {
+					activeQA[it.QATarget] = true
+				}
+				if it.Milestone != "" {
+					busyMS[it.Milestone] = true
+				}
+			}
+		}
 		for _, t := range slices.Sorted(maps.Keys(e.St.QA)) {
 			ms, ok := qaMilestone(t)
-			if !ok || !e.St.QA[t].Armed || open[ms] > 0 || e.qaActive(t) != nil || e.milestoneBusy(ms) {
+			if !ok || !e.St.QA[t].Armed || open[ms] > 0 || activeQA[t] || busyMS[ms] {
 				continue
 			}
 			mc, ok := e.Tracker.(tracker.MilestoneCounter)
@@ -801,13 +812,29 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 	if it.ScopeBase == "" || it.ReviewSHA == "" || it.RoundMoved || it.ReviewMark < 0 {
 		return nil
 	}
+	type pathLine struct {
+		path string
+		line int
+	}
+	var olderAt map[pathLine]bool
 	newThread := func(c tracker.ReviewComment) bool {
 		if c.ID <= it.ReviewMark || (c.Thread != 0 && c.Thread != c.ID) {
 			return false
 		}
-		return c.Thread != 0 || !slices.ContainsFunc(cs, func(x tracker.ReviewComment) bool {
-			return x.ID <= it.ReviewMark && x.Path == c.Path && x.Line == c.Line
-		})
+		if c.Thread == 0 {
+			if olderAt == nil {
+				olderAt = make(map[pathLine]bool, len(cs))
+				for _, x := range cs {
+					if x.ID <= it.ReviewMark {
+						olderAt[pathLine{x.Path, x.Line}] = true
+					}
+				}
+			}
+			if olderAt[pathLine{c.Path, c.Line}] {
+				return false
+			}
+		}
+		return true
 	}
 	changed, failed := map[string][][2]int{}, map[string]bool{}
 	own, _ := e.WT.MergeBase(ctx, e.baseRefOf(it), it.ReviewSHA)

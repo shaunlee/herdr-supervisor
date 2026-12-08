@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -305,5 +307,66 @@ func TestTeamModeOwnClaimTakenOver(t *testing.T) {
 	}
 	if it := x.e.St.Items["issue-2"]; it != nil && it.Worker != "" {
 		t.Fatalf("another person's issue was taken: %+v", it)
+	}
+}
+
+// What changes outside Poll without saving (a heartbeat's LastBeat, say)
+// relies on the next poll to save it: Poll saves on every tick.
+func TestPollSavesWhatHeartbeatsChanged(t *testing.T) {
+	x := newHarness(t, nil)
+	withClaims(x)
+	path := filepath.Join(t.TempDir(), "state.json")
+	x.e.St = state.New("tm", path)
+	x.e.St.Coord = state.CoordRecord{Name: "tm-coord"}
+	x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+	x.e.Cfg.Timing.Heartbeat.Duration = time.Minute
+	x.reconcile()
+	it := x.e.St.Items["issue-1"]
+	if it.ClaimComment == 0 {
+		t.Fatalf("no claim posted: %+v", it)
+	}
+	x.h.setStatus(it.Worker, "working") // nothing for the poll itself to change
+	x.poll()
+	x.poll()
+	x.c.add(61 * time.Second)
+	x.e.Heartbeats(context.Background())
+	x.e.Wait()
+	beat := it.LastBeat
+	if !beat.Equal(x.c.now()) {
+		t.Fatalf("no heartbeat: last beat %v, now %v", beat, x.c.now())
+	}
+	x.poll()
+	st, err := state.Load("tm", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Items["issue-1"].LastBeat; !got.Equal(beat) {
+		t.Fatalf("the heartbeat was not saved by the poll: on disk %v, in memory %v", got, beat)
+	}
+}
+
+// The transcript is looked up anew each time: one that now lives in
+// another project directory is the one read, though the old file is
+// unchanged (and cached).
+func TestSessionModelFollowsTheTranscript(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	write := func(project, model string) {
+		p := filepath.Join(dir, "projects", project)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"assistant","message":{"model":"` + model + `","content":"ok"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(p, "sess-moved.jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("b", "model-old")
+	if m := sessionModel("sess-moved"); m != "model-old" {
+		t.Fatalf("got %q", m)
+	}
+	write("a", "model-new") // found first now
+	if m := sessionModel("sess-moved"); m != "model-new" {
+		t.Fatalf("got %q from the old transcript, want model-new", m)
 	}
 }

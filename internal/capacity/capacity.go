@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -81,39 +79,6 @@ func Now() (Sample, error) {
 		s.MemUsed = 1 - float64(s.MemAvailMB)/float64(s.MemTotalMB)
 	}
 	return s, err
-}
-
-var vmStatRe = regexp.MustCompile(`^(.+?):\s+(\d+)\.?$`)
-
-func darwin(s *Sample) error {
-	if out, err := exec.Command("sysctl", "-n", "vm.loadavg").Output(); err == nil {
-		if f := strings.Fields(strings.Trim(string(out), "{} \n")); len(f) > 0 {
-			s.Load1, _ = strconv.ParseFloat(f[0], 64)
-		}
-	}
-	if out, err := exec.Command("sysctl", "-n", "hw.memsize").Output(); err == nil {
-		b, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-		s.MemTotalMB = int(b >> 20)
-	}
-	out, err := exec.Command("vm_stat").Output()
-	if err != nil {
-		return err
-	}
-	pageSize, pages := int64(16384), map[string]int64{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "page size of") {
-			for _, f := range strings.Fields(line) {
-				if n, err := strconv.ParseInt(f, 10, 64); err == nil {
-					pageSize = n
-				}
-			}
-		} else if m := vmStatRe.FindStringSubmatch(line); m != nil {
-			pages[m[1]], _ = strconv.ParseInt(m[2], 10, 64)
-		}
-	}
-	avail := pages["Pages free"] + pages["Pages inactive"] + pages["Pages speculative"] + pages["Pages purgeable"]
-	s.MemAvailMB = min(int(avail*pageSize>>20), s.MemTotalMB)
-	return nil
 }
 
 func linux(s *Sample) error {

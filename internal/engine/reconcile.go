@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/capacity"
@@ -28,13 +29,36 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.retryLeftovers(ctx)
 		return
 	}
-	issues, ierr := e.Tracker.ListOpenIssues(ctx)
-	prs, perr := e.Tracker.ListOpenPRs(ctx)
-	sample, serr := e.Sample()
+	var (
+		issues []tracker.Issue
+		ierr   error
+		prs    []tracker.PR
+		perr   error
+		sample capacity.Sample
+		serr   error
+		wg     sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		issues, ierr = e.Tracker.ListOpenIssues(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		prs, perr = e.Tracker.ListOpenPRs(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		sample, serr = e.Sample()
+	}()
+	go func() {
+		defer wg.Done()
+		e.whoami(ctx)
+	}()
+	wg.Wait()
 	if serr != nil {
 		e.logf("capacity sample: %v", serr)
 	}
-	e.whoami(ctx)
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
 
@@ -147,7 +171,10 @@ func (e *Engine) channelWatchdog(ctx context.Context, now time.Time) {
 	}
 	var stale, escalated []*state.Message
 	pending := 0
-	for _, m := range e.St.OpenMessages() {
+	for _, m := range e.St.Messages {
+		if !m.Closed.IsZero() {
+			continue
+		}
 		if m.Delivered.IsZero() && !e.batched(m, now) {
 			pending++
 		}

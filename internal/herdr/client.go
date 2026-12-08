@@ -3,6 +3,7 @@ package herdr
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -45,9 +48,21 @@ func New(socket string) *Client {
 	return &Client{Socket: socket}
 }
 
+type request struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	Params any    `json:"params"`
+}
+
+var (
+	readerPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 8192) }}
+	bufPool    = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+	emptyMap   = map[string]any{}
+)
+
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
 	if params == nil {
-		params = map[string]any{}
+		params = emptyMap
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.Socket)
@@ -60,15 +75,24 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		dl = time.Now().Add(5 * time.Minute)
 	}
 	_ = conn.SetDeadline(dl)
-	b, _ := json.Marshal(struct {
-		ID     string `json:"id"`
-		Method string `json:"method"`
-		Params any    `json:"params"`
-	}{fmt.Sprintf("sup-%d", c.seq.Add(1)), method, params})
-	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return err
+	id := "sup-" + strconv.FormatUint(c.seq.Add(1), 10)
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	werr := json.NewEncoder(buf).Encode(request{ID: id, Method: method, Params: params})
+	if werr == nil {
+		_, werr = conn.Write(buf.Bytes())
 	}
-	line, err := bufio.NewReaderSize(conn, 8192).ReadBytes('\n')
+	if buf.Cap() <= 64<<10 {
+		bufPool.Put(buf)
+	}
+	if werr != nil {
+		return fmt.Errorf("herdr %s: %w", method, werr)
+	}
+	r := readerPool.Get().(*bufio.Reader)
+	r.Reset(conn)
+	line, err := r.ReadBytes('\n')
+	r.Reset(nil)
+	readerPool.Put(r)
 	if err != nil && len(line) == 0 {
 		return fmt.Errorf("herdr %s: %w", method, err)
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/herdr"
@@ -19,13 +20,29 @@ const (
 	maxAutoTries   = 2
 )
 
+type cachedRegexp struct {
+	re  *regexp.Regexp
+	err error
+}
+
 var (
 	dimRe         = regexp.MustCompile(`\x1b\[2m[^\x1b]*`)
 	ansiRe        = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]|\r`)
 	volatileRe    = regexp.MustCompile(`\d+(\.\d+)?\s*(s|m|ms|tokens|t/s|%)|\d{1,2}:\d{2}(:\d{2})?|[◐◓◑◒✻✳✶✢·*⏺]`)
 	holdLogAfter  = 2 * time.Minute
 	coordStillFor = 4 * time.Second
+	reCache       sync.Map
 )
+
+func compiledRe(pattern string) (*regexp.Regexp, error) {
+	if v, ok := reCache.Load(pattern); ok {
+		c := v.(cachedRegexp)
+		return c.re, c.err
+	}
+	re, err := regexp.Compile(pattern)
+	reCache.Store(pattern, cachedRegexp{re: re, err: err})
+	return re, err
+}
 
 func stripVolatile(s string) string { return volatileRe.ReplaceAllString(s, "") }
 
@@ -33,14 +50,13 @@ func screenHash(s string) string {
 	h := sha1.Sum([]byte(stripVolatile(s)))
 	return hex.EncodeToString(h[:8])
 }
-
 func (e *Engine) Poll(ctx context.Context) {
 	list, err := e.Herdr.AgentList(ctx)
 	if err != nil {
 		e.logf("agent.list: %v", err)
 		return
 	}
-	byName, byPane := map[string]herdr.Agent{}, map[string]herdr.Agent{}
+	byName, byPane := make(map[string]herdr.Agent, len(list)), make(map[string]herdr.Agent, len(list))
 	for _, a := range list {
 		if a.Name != "" {
 			byName[a.Name] = a
@@ -249,7 +265,7 @@ func (e *Engine) handleBlocked(ctx context.Context, a *state.Agent) {
 
 func (e *Engine) autoKeys(ctx context.Context, target, kind, screen string) bool {
 	for _, rule := range e.Cfg.Agents[kind].AutoKeys {
-		if re, err := regexp.Compile(rule.Match); err == nil && re.MatchString(screen) {
+		if re, err := compiledRe(rule.Match); err == nil && re.MatchString(screen) {
 			e.logf("auto-answer %s dialog /%s/ with %v", target, rule.Match, rule.Keys)
 			if err := e.Herdr.AgentSendKeys(ctx, target, rule.Keys); err != nil {
 				e.logf("send keys %s: %v", target, err)
@@ -467,8 +483,11 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 		return "coordinator screen still changing"
 	}
 	kc := e.Cfg.Agents[e.coordKind]
-	re, err := regexp.Compile(kc.InputLine)
-	if kc.InputLine == "" || err != nil || re.NumSubexp() < 1 {
+	if kc.InputLine == "" {
+		return ""
+	}
+	re, err := compiledRe(kc.InputLine)
+	if err != nil || re.NumSubexp() < 1 {
 		return ""
 	}
 	if raw, err := e.Herdr.PaneVisibleANSI(ctx, e.coordPane); err == nil && raw != "" {
@@ -483,7 +502,7 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 		return ""
 	}
 	if kc.InputPlaceholder != "" {
-		if pre, err := regexp.Compile(kc.InputPlaceholder); err == nil && pre.MatchString(typed) {
+		if pre, err := compiledRe(kc.InputPlaceholder); err == nil && pre.MatchString(typed) {
 			return ""
 		}
 	}

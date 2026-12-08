@@ -144,7 +144,14 @@ func New(cfg *config.Config, st *state.State, rs map[string]*roles.Role, tr trac
 func (e *Engine) logf(format string, args ...any) { e.Log.Printf(format, args...) }
 
 func (e *Engine) save() {
-	err := errors.Join(e.St.Save(), e.Book.Save())
+	e.saveWith(errors.Join(e.St.Save(), e.Book.Save()))
+}
+
+func (e *Engine) forceSave() {
+	e.saveWith(errors.Join(e.St.ForceSave(), e.Book.ForceSave()))
+}
+
+func (e *Engine) saveWith(err error) {
 	e.saveErr = err
 	if err == nil {
 		if e.saveWarned {
@@ -599,7 +606,7 @@ func (e *Engine) Quiesce() error {
 	e.wg.Wait()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.save()
+	e.forceSave()
 	return e.saveErr
 }
 
