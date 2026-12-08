@@ -153,3 +153,14 @@ func TestGateFileReadableByOlderVersions(t *testing.T) {
 		t.Fatalf("an older daemon reads the reservation as %s (file %s)", got, b)
 	}
 }
+
+func TestNow(t *testing.T) {
+	s, err := Now()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.NCPU <= 0 || s.MemTotalMB <= 0 || s.MemAvailMB < 0 || s.MemAvailMB > s.MemTotalMB {
+		t.Fatalf("invalid sample: %+v", s)
+	}
+	t.Logf("Now() = %+v", s)
+}

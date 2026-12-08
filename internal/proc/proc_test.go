@@ -57,3 +57,23 @@ func TestHasChildren(t *testing.T) {
 		t.Fatal("nonexistent pid has children")
 	}
 }
+
+func TestTreeCPUAccuracy(t *testing.T) {
+	d0, err := TreeCPU(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(end) {
+	}
+	d1, err := TreeCPU(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta := d1 - d0
+	t.Logf("TreeCPU delta=%v (d0=%v, d1=%v)", delta, d0, d1)
+	// Burning 200ms wall time on 1 core should produce ~150-350ms CPU time (never 10x off).
+	if delta < 50*time.Millisecond || delta > 2*time.Second {
+		t.Fatalf("TreeCPU delta=%v out of plausible range for 200ms burn", delta)
+	}
+}

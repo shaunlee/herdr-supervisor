@@ -3,6 +3,7 @@ package ipc
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,9 +12,35 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
+
+var (
+	readerPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 8192) }}
+	bufPool    = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+)
+
+func readLine(c net.Conn) ([]byte, error) {
+	r := readerPool.Get().(*bufio.Reader)
+	r.Reset(c)
+	line, err := r.ReadBytes('\n')
+	r.Reset(nil)
+	readerPool.Put(r)
+	return line, err
+}
+
+func writeJSONLine(c net.Conn, v any) error {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_ = json.NewEncoder(buf).Encode(v)
+	_, err := c.Write(buf.Bytes())
+	if buf.Cap() <= 64<<10 {
+		bufPool.Put(buf)
+	}
+	return err
+}
 
 type Request struct {
 	Cmd   string   `json:"cmd"`
@@ -168,7 +195,7 @@ func ServeListener(ctx context.Context, ln net.Listener, path string, h Handler)
 		go func(c net.Conn) {
 			defer c.Close()
 			_ = c.SetDeadline(time.Now().Add(5 * time.Minute))
-			line, err := bufio.NewReaderSize(c, 1<<20).ReadBytes('\n')
+			line, err := readLine(c)
 			if err != nil && len(line) == 0 {
 				return
 			}
@@ -179,8 +206,7 @@ func ServeListener(ctx context.Context, ln net.Listener, path string, h Handler)
 			} else {
 				resp = h(ctx, req)
 			}
-			b, _ := json.Marshal(resp)
-			_, _ = c.Write(append(b, '\n'))
+			_ = writeJSONLine(c, resp)
 		}(c)
 	}
 }
@@ -193,11 +219,10 @@ func Call(path string, req Request, timeout time.Duration) (Response, error) {
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	b, _ := json.Marshal(req)
-	if _, err := c.Write(append(b, '\n')); err != nil {
+	if err := writeJSONLine(c, req); err != nil {
 		return Response{}, err
 	}
-	line, err := bufio.NewReaderSize(c, 1<<20).ReadBytes('\n')
+	line, err := readLine(c)
 	if err != nil && len(line) == 0 {
 		return Response{}, err
 	}

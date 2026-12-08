@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/state"
@@ -28,15 +29,22 @@ var conflictPhases = phases(state.PhasePROpen, state.PhaseReviewing, state.Phase
 
 func (e *Engine) conflictCandidates() []conflictCheck {
 	base := e.WT.BaseBranch()
-	var out []conflictCheck
+	byPR := make(map[int][]*state.Item, len(e.St.Items))
+	for _, it := range e.St.Items {
+		if it.PR > 0 && e.conflictWatched(it) {
+			byPR[it.PR] = append(byPR[it.PR], it)
+		}
+	}
+	if len(byPR) == 0 {
+		return nil
+	}
+	out := make([]conflictCheck, 0, len(byPR))
 	for _, p := range e.lastPRs {
 		if p.HeadSHA == "" || (p.BaseRef != "" && p.BaseRef != base) {
 			continue
 		}
-		for _, it := range e.St.Items {
-			if it.PR == p.Number && e.conflictWatched(it) {
-				out = append(out, conflictCheck{id: it.ID, phase: it.Phase, reviewSHA: it.ReviewSHA, pr: p.Number, headRef: p.HeadRef, head: p.HeadSHA})
-			}
+		for _, it := range byPR[p.Number] {
+			out = append(out, conflictCheck{id: it.ID, phase: it.Phase, reviewSHA: it.ReviewSHA, pr: p.Number, headRef: p.HeadRef, head: p.HeadSHA})
 		}
 	}
 	return out
@@ -101,16 +109,38 @@ func (e *Engine) runConflictScan(ctx context.Context, cs []conflictCheck) {
 	e.mu.Lock()
 	delete(e.conflictLog, "")
 	e.mu.Unlock()
-	var rs []conflictResult
-	for _, c := range cs {
-		r := conflictResult{conflictCheck: c}
-		head, err := e.WT.PRCommit(ctx, c.pr, c.headRef, c.head)
-		if err == nil {
-			r.base, r.files, r.err = e.WT.Conflicts(ctx, base, head)
-		} else {
-			r.err = err
+	rs := make([]conflictResult, len(cs))
+	if len(cs) <= 1 {
+		for i, c := range cs {
+			r := conflictResult{conflictCheck: c}
+			head, err := e.WT.PRCommit(ctx, c.pr, c.headRef, c.head)
+			if err == nil {
+				r.base, r.files, r.err = e.WT.Conflicts(ctx, base, head)
+			} else {
+				r.err = err
+			}
+			rs[i] = r
 		}
-		rs = append(rs, r)
+	} else {
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for i, c := range cs {
+			wg.Add(1)
+			go func(idx int, c conflictCheck) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				r := conflictResult{conflictCheck: c}
+				head, err := e.WT.PRCommit(ctx, c.pr, c.headRef, c.head)
+				if err == nil {
+					r.base, r.files, r.err = e.WT.Conflicts(ctx, base, head)
+				} else {
+					r.err = err
+				}
+				rs[idx] = r
+			}(i, c)
+		}
+		wg.Wait()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

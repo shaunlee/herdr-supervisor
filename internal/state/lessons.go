@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -96,7 +97,12 @@ type Book struct {
 	NextLesson int        `json:"next_lesson"`
 	Proposals  []Proposal `json:"proposals,omitempty"`
 
-	path string
+	path        string
+	saved       bool
+	dirReady    bool
+	buf         bytes.Buffer
+	indentBuf   bytes.Buffer
+	lastCompact []byte
 }
 
 // NewBook is an empty book saved at path ("" = memory only).
@@ -129,24 +135,48 @@ func LoadBook(path string) (*Book, error) {
 	return b, nil
 }
 
-// Save writes atomically.
-func (b *Book) Save() error {
+// Save writes atomically when the book changed since the last successful save.
+func (b *Book) Save() error { return b.save(false) }
+
+// ForceSave writes atomically even if the book has not changed since the last save.
+func (b *Book) ForceSave() error { return b.save(true) }
+
+func (b *Book) save(force bool) error {
 	if b.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
+	b.buf.Reset()
+	enc := json.NewEncoder(&b.buf)
+	if err := enc.Encode(b); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(b, "", "  ")
-	if err != nil {
+	compact := b.buf.Bytes()
+	if !force && b.saved && bytes.Equal(compact, b.lastCompact) {
+		return nil
+	}
+	if !b.dirReady {
+		if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
+			return err
+		}
+		b.dirReady = true
+	}
+	b.indentBuf.Reset()
+	if err := json.Indent(&b.indentBuf, bytes.TrimSuffix(compact, []byte("\n")), "", "  "); err != nil {
 		return err
 	}
 	tmp := b.path + ".tmp"
 	_ = os.Remove(tmp)
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	if err := os.WriteFile(tmp, b.indentBuf.Bytes(), 0o600); err != nil {
+		b.dirReady = false
 		return err
 	}
-	return os.Rename(tmp, b.path)
+	if err := os.Rename(tmp, b.path); err != nil {
+		b.dirReady = false
+		return err
+	}
+	b.lastCompact = append(b.lastCompact[:0], compact...)
+	b.saved = true
+	return nil
 }
 
 // Note records a fact (f.Seq, Count and Last are set here).
@@ -171,7 +201,15 @@ func (b *Book) Note(f Fact) {
 
 // Copy is a copy that shares nothing with b (for reading off the lock).
 func (b *Book) Copy() *Book {
-	c := *b
+	c := Book{
+		NextFact:   b.NextFact,
+		Seen:       b.Seen,
+		RetroFrom:  b.RetroFrom,
+		LastRetro:  b.LastRetro,
+		Unreported: b.Unreported,
+		NextLesson: b.NextLesson,
+		path:       b.path,
+	}
 	c.Facts = slices.Clone(b.Facts)
 	c.Lessons = slices.Clone(b.Lessons)
 	for i := range c.Lessons {

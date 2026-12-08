@@ -262,14 +262,48 @@ func (m *Manager) untrackedInTheWay(ctx context.Context, local, remote string) s
 	if err != nil {
 		return "(changed files unknown: " + err.Error() + ")"
 	}
+	var files, dirs []string
 	for _, p := range strings.Split(out, "\x00") {
 		if p == "" {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(m.Root, p)); err != nil {
+		fi, err := os.Lstat(filepath.Join(m.Root, p))
+		if err != nil {
 			continue
 		}
-		// literal: a file named "*.cfg" is that file, not a pattern matching tracked ones
+		if fi.IsDir() {
+			dirs = append(dirs, p)
+		} else {
+			files = append(files, p)
+		}
+	}
+	// Batch file checks into one git ls-files call per chunk instead of one
+	// subprocess per changed file.
+	const chunkSize = 500
+	for i := 0; i < len(files); i += chunkSize {
+		end := min(i+chunkSize, len(files))
+		chunk := files[i:end]
+		args := make([]string, 0, len(chunk)+4)
+		args = append(args, "--literal-pathspecs", "ls-files", "-z", "--")
+		args = append(args, chunk...)
+		ls, err := gitRaw(ctx, m.Root, args...)
+		if err != nil {
+			return chunk[0]
+		}
+		tracked := make(map[string]struct{}, len(chunk))
+		for _, t := range strings.Split(ls, "\x00") {
+			if t != "" {
+				tracked[t] = struct{}{}
+			}
+		}
+		for _, p := range chunk {
+			if _, ok := tracked[p]; !ok {
+				return p
+			}
+		}
+	}
+	for _, p := range dirs {
+		// literal: a path named "*.cfg" is that path, not a pattern matching tracked ones
 		if tracked, err := m.git(ctx, "--literal-pathspecs", "ls-files", "--", p); err != nil || tracked == "" {
 			return p
 		}
@@ -328,6 +362,22 @@ func (m *Manager) refExists(ctx context.Context, ref string) bool {
 	return err == nil
 }
 
+// existingRefs checks which of the given branch/remote refs exist and point at
+// a commit, in a single git invocation.
+func (m *Manager) existingRefs(ctx context.Context, refs ...string) map[string]bool {
+	out, err := m.git(ctx, append([]string{"for-each-ref", "--format=%(objecttype)\t%(refname)"}, refs...)...)
+	if err != nil {
+		return nil
+	}
+	found := make(map[string]bool, len(refs))
+	for _, line := range strings.Split(out, "\n") {
+		if typ, name, ok := strings.Cut(line, "\t"); ok && typ == "commit" {
+			found[name] = true
+		}
+	}
+	return found
+}
+
 // checkedOut returns the worktree path where branch is checked out, if any.
 func (m *Manager) checkedOut(ctx context.Context, branch string) string {
 	out, err := m.git(ctx, "worktree", "list", "--porcelain")
@@ -384,22 +434,24 @@ func (m *Manager) Branch(ctx context.Context, name, branch, base string) (string
 		return "", err
 	}
 	_ = m.fetch(ctx) // best effort: a stale base is rebased later
-	chosen := base != "" && base != m.baseBranch(ctx)
+	defBase := m.baseBranch(ctx)
+	chosen := base != "" && base != defBase
 	if chosen {
 		_ = m.FetchBranch(ctx, base)
 	}
 	if base == "" {
-		base = m.baseBranch(ctx)
+		base = defBase
 	}
+	haveRef := m.existingRefs(ctx, "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+base, "refs/heads/"+base)
 	var err error
 	switch {
-	case m.refExists(ctx, "refs/heads/"+branch):
+	case haveRef["refs/heads/"+branch]:
 		_, err = m.git(ctx, "worktree", "add", path, branch)
-	case m.refExists(ctx, "refs/remotes/origin/"+branch):
+	case haveRef["refs/remotes/origin/"+branch]:
 		_, err = m.git(ctx, "worktree", "add", "--track", "-b", branch, path, "origin/"+branch)
-	case m.refExists(ctx, "refs/remotes/origin/"+base):
+	case haveRef["refs/remotes/origin/"+base]:
 		_, err = m.git(ctx, "worktree", "add", "--no-track", "-b", branch, path, "origin/"+base)
-	case chosen && (m.hasRemote(ctx) || !m.refExists(ctx, "refs/heads/"+base)):
+	case chosen && (m.hasRemote(ctx) || !haveRef["refs/heads/"+base]):
 		return "", fmt.Errorf("the work for %s starts from branch %s, which origin does not have", branch, base)
 	default:
 		_, err = m.git(ctx, "worktree", "add", "-b", branch, path, base)
@@ -460,14 +512,30 @@ func (m *Manager) retireExisting(ctx context.Context, path string) error {
 	return nil
 }
 
+var opPaths = []struct{ path, op string }{
+	{"rebase-merge", "a rebase"}, {"rebase-apply", "a rebase or am"}, {"MERGE_HEAD", "a merge"},
+	{"CHERRY_PICK_HEAD", "a cherry-pick"}, {"REVERT_HEAD", "a revert"}, {"sequencer", "a cherry-pick or revert"},
+	{"BISECT_LOG", "a bisect"},
+}
+
 // opUnderWay names a git operation left half done in the checkout at dir
 // (git keeps its state in the worktree's git dir), or "".
 func opUnderWay(ctx context.Context, dir string) (string, error) {
-	for _, f := range []struct{ path, op string }{
-		{"rebase-merge", "a rebase"}, {"rebase-apply", "a rebase or am"}, {"MERGE_HEAD", "a merge"},
-		{"CHERRY_PICK_HEAD", "a cherry-pick"}, {"REVERT_HEAD", "a revert"}, {"sequencer", "a cherry-pick or revert"},
-		{"BISECT_LOG", "a bisect"},
-	} {
+	args := make([]string, 0, 1+len(opPaths)*2)
+	args = append(args, "rev-parse")
+	for _, f := range opPaths {
+		args = append(args, "--git-path", f.path)
+	}
+	out, err := gitIn(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) == len(opPaths) {
+		return checkOpPaths(dir, lines)
+	}
+	// Fallback when a path contains a newline.
+	for _, f := range opPaths {
 		p, err := gitIn(ctx, dir, "rev-parse", "--git-path", f.path)
 		if err != nil {
 			return "", err
@@ -477,6 +545,20 @@ func opUnderWay(ctx context.Context, dir string) (string, error) {
 		}
 		if _, err := os.Lstat(p); err == nil {
 			return f.op, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+func checkOpPaths(dir string, paths []string) (string, error) {
+	for i, p := range paths {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return opPaths[i].op, nil
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}
@@ -855,16 +937,67 @@ func (m *Manager) atticDir() string { return filepath.Join(filepath.Dir(m.Dir), 
 // elsewhere (commitSaved, with the recorded merged PR head). Ignored files
 // do not keep it.
 func (m *Manager) purgeGate(ctx context.Context, dir, mergedSHA string) (string, error) {
-	gd, err := gitIn(ctx, dir, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return "", err
+	var (
+		gd      string
+		opLine  []string
+		rpErr   error
+		ls      string
+		lsErr   error
+		st      string
+		stErr   error
+		refs    string
+		refsErr error
+		head    string
+		headErr error
+		wg      sync.WaitGroup
+	)
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		args := make([]string, 0, 2+len(opPaths)*2)
+		args = append(args, "rev-parse", "--absolute-git-dir")
+		for _, f := range opPaths {
+			args = append(args, "--git-path", f.path)
+		}
+		out, err := gitIn(ctx, dir, args...)
+		if err != nil {
+			rpErr = err
+			return
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) == 1+len(opPaths) {
+			gd = lines[0]
+			opLine = lines[1:]
+			return
+		}
+		gd, rpErr = gitIn(ctx, dir, "rev-parse", "--absolute-git-dir")
+	}()
+	go func() {
+		defer wg.Done()
+		ls, lsErr = gitRaw(ctx, dir, "ls-files", "-v", "-s", "-z")
+	}()
+	go func() {
+		defer wg.Done()
+		st, stErr = gitIn(ctx, dir, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignored=no", "--ignore-submodules=none")
+	}()
+	go func() {
+		defer wg.Done()
+		refs, refsErr = gitIn(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect")
+	}()
+	go func() {
+		defer wg.Done()
+		head, headErr = gitIn(ctx, dir, "rev-parse", "HEAD")
+	}()
+	wg.Wait()
+
+	if rpErr != nil {
+		return "", rpErr
 	}
 	if _, err := os.Stat(filepath.Join(gd, "locked")); err == nil {
 		return "it is locked (`git worktree lock`)", nil
 	}
-	ls, err := gitRaw(ctx, dir, "ls-files", "-v", "-s", "-z")
-	if err != nil {
-		return "", err
+	if lsErr != nil {
+		return "", lsErr
 	}
 	for _, e := range strings.Split(ls, "\x00") {
 		if len(e) < 3 || e[1] != ' ' {
@@ -879,9 +1012,8 @@ func (m *Manager) purgeGate(ctx context.Context, dir, mergedSHA string) (string,
 			}
 		}
 	}
-	st, err := gitIn(ctx, dir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignored=no", "--ignore-submodules=none")
-	if err != nil {
-		return "", err
+	if stErr != nil {
+		return "", stErr
 	}
 	if st != "" {
 		fs := strings.Split(st, "\n")
@@ -890,20 +1022,27 @@ func (m *Manager) purgeGate(ctx context.Context, dir, mergedSHA string) (string,
 		}
 		return "it has uncommitted changes or untracked files (" + strings.Join(fs, "; ") + ")", nil
 	}
-	if op, err := opUnderWay(ctx, dir); err != nil || op != "" {
-		if err != nil {
-			return "", err
-		}
+	var op string
+	var opErr error
+	if len(opLine) == len(opPaths) {
+		op, opErr = checkOpPaths(dir, opLine)
+	} else {
+		op, opErr = opUnderWay(ctx, dir)
+	}
+	if opErr != nil {
+		return "", opErr
+	}
+	if op != "" {
 		return op + " is under way in it", nil
 	}
-	if refs, err := gitIn(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect"); err != nil {
-		return "", err
-	} else if refs != "" {
+	if refsErr != nil {
+		return "", refsErr
+	}
+	if refs != "" {
 		return "it has refs of its own (" + strings.Split(refs, "\n")[0] + ")", nil
 	}
-	head, err := gitIn(ctx, dir, "rev-parse", "HEAD")
-	if err != nil {
-		return "", err
+	if headErr != nil {
+		return "", headErr
 	}
 	saved, err := m.commitSaved(ctx, head, mergedSHA, "")
 	if err != nil {

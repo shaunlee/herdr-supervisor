@@ -2,6 +2,7 @@
 package state
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -400,7 +401,12 @@ type State struct {
 	// QA tracks acceptance per target ("all", "milestone:<title>").
 	QA map[string]*QATrack `json:"qa,omitempty"`
 
-	path string
+	path        string
+	saved       bool
+	dirReady    bool
+	buf         bytes.Buffer
+	indentBuf   bytes.Buffer
+	lastCompact []byte
 }
 
 func New(team, path string) *State {
@@ -460,24 +466,50 @@ func NewID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// Save writes atomically. A State with an empty path is memory-only.
-func (s *State) Save() error {
+// Save writes atomically when the state changed since the last successful save.
+// A State with an empty path is memory-only.
+func (s *State) Save() error { return s.save(false) }
+
+// ForceSave writes atomically even if the state has not changed since the last
+// save (used before a hot-upgrade re-exec to verify disk writability).
+func (s *State) ForceSave() error { return s.save(true) }
+
+func (s *State) save(force bool) error {
 	if s.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	s.buf.Reset()
+	enc := json.NewEncoder(&s.buf)
+	if err := enc.Encode(s); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
+	compact := s.buf.Bytes()
+	if !force && s.saved && bytes.Equal(compact, s.lastCompact) {
+		return nil
+	}
+	if !s.dirReady {
+		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+			return err
+		}
+		s.dirReady = true
+	}
+	s.indentBuf.Reset()
+	if err := json.Indent(&s.indentBuf, bytes.TrimSuffix(compact, []byte("\n")), "", "  "); err != nil {
 		return err
 	}
 	tmp := s.path + ".tmp"
 	_ = os.Remove(tmp) // WriteFile keeps an existing file's mode
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.WriteFile(tmp, s.indentBuf.Bytes(), 0o600); err != nil {
+		s.dirReady = false
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		s.dirReady = false
+		return err
+	}
+	s.lastCompact = append(s.lastCompact[:0], compact...)
+	s.saved = true
+	return nil
 }
 
 func (s *State) AddMessage(m *Message) *Message {
