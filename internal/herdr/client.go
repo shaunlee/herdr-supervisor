@@ -90,13 +90,15 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	id := "sup-" + strconv.FormatUint(c.seq.Add(1), 10)
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	_ = json.NewEncoder(buf).Encode(request{ID: id, Method: method, Params: params})
-	_, werr := conn.Write(buf.Bytes())
+	werr := json.NewEncoder(buf).Encode(request{ID: id, Method: method, Params: params})
+	if werr == nil {
+		_, werr = conn.Write(buf.Bytes())
+	}
 	if buf.Cap() <= 64<<10 {
 		bufPool.Put(buf)
 	}
 	if werr != nil {
-		return werr
+		return fmt.Errorf("herdr %s: %w", method, werr)
 	}
 	r := readerPool.Get().(*bufio.Reader)
 	r.Reset(conn)

@@ -14,12 +14,13 @@ static int darwin_has_children(int pid) {
 	return n > 0 ? 1 : 0;
 }
 
+// proc_listchildpids returns the number of pids it wrote, not bytes.
 static int darwin_child_pids(int pid, pid_t *buf, int max_pids) {
 	int n = proc_listchildpids((pid_t)pid, buf, max_pids * (int)sizeof(pid_t));
 	if (n <= 0) {
 		return 0;
 	}
-	return n / (int)sizeof(pid_t);
+	return n > max_pids ? max_pids : n;
 }
 
 static int darwin_pid_cpu_ticks(int pid, uint64_t *ticks) {
@@ -72,7 +73,7 @@ func TreeCPU(root int) (time.Duration, error) {
 	var totalTicks uint64
 	seen := map[int]struct{}{root: {}}
 	stack := []int{root}
-	var childBuf [128]C.pid_t
+	kids := make([]C.pid_t, 128)
 	for len(stack) > 0 {
 		p := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -80,25 +81,13 @@ func TreeCPU(root int) (time.Duration, error) {
 		if C.darwin_pid_cpu_ticks(C.int(p), &ticks) != 0 {
 			totalTicks += uint64(ticks)
 		}
-		n := int(C.darwin_child_pids(C.int(p), &childBuf[0], C.int(len(childBuf))))
-		if n == len(childBuf) {
-			// Process has >= 128 direct children: query exact count and allocate.
-			need := int(C.proc_listchildpids(C.pid_t(p), nil, 0)) / int(C.sizeof_pid_t)
-			if need > len(childBuf) {
-				big := make([]C.pid_t, need+16)
-				n = int(C.darwin_child_pids(C.int(p), &big[0], C.int(len(big))))
-				for i := 0; i < n; i++ {
-					cp := int(big[i])
-					if _, ok := seen[cp]; !ok {
-						seen[cp] = struct{}{}
-						stack = append(stack, cp)
-					}
-				}
-				continue
-			}
+		n := int(C.darwin_child_pids(C.int(p), &kids[0], C.int(len(kids))))
+		for n == len(kids) { // a full buffer may have cut the list short
+			kids = make([]C.pid_t, 2*len(kids))
+			n = int(C.darwin_child_pids(C.int(p), &kids[0], C.int(len(kids))))
 		}
-		for i := 0; i < n; i++ {
-			cp := int(childBuf[i])
+		for _, k := range kids[:n] {
+			cp := int(k)
 			if _, ok := seen[cp]; !ok {
 				seen[cp] = struct{}{}
 				stack = append(stack, cp)

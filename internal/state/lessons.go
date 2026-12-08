@@ -99,7 +99,6 @@ type Book struct {
 
 	path        string
 	saved       bool
-	dirReady    bool
 	buf         bytes.Buffer
 	indentBuf   bytes.Buffer
 	lastCompact []byte
@@ -152,13 +151,12 @@ func (b *Book) save(force bool) error {
 	}
 	compact := b.buf.Bytes()
 	if !force && b.saved && bytes.Equal(compact, b.lastCompact) {
-		return nil
-	}
-	if !b.dirReady {
-		if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
-			return err
+		if _, err := os.Stat(b.path); err == nil {
+			return nil // (written again when something removed it)
 		}
-		b.dirReady = true
+	}
+	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
+		return err
 	}
 	b.indentBuf.Reset()
 	if err := json.Indent(&b.indentBuf, bytes.TrimSuffix(compact, []byte("\n")), "", "  "); err != nil {
@@ -167,11 +165,9 @@ func (b *Book) save(force bool) error {
 	tmp := b.path + ".tmp"
 	_ = os.Remove(tmp)
 	if err := os.WriteFile(tmp, b.indentBuf.Bytes(), 0o600); err != nil {
-		b.dirReady = false
 		return err
 	}
 	if err := os.Rename(tmp, b.path); err != nil {
-		b.dirReady = false
 		return err
 	}
 	b.lastCompact = append(b.lastCompact[:0], compact...)

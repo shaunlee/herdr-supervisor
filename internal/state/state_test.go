@@ -84,3 +84,40 @@ func TestSaveSkipsUnchangedAndWritesChanges(t *testing.T) {
 		t.Fatalf("mutated Book.Save did not persist fact: %+v", loadedBook.Facts)
 	}
 }
+
+// Something outside removed the state directory: the unchanged state is
+// written again, and so is the next change (no stale "directory exists").
+func TestSaveWritesAgainAfterTheFileWasRemoved(t *testing.T) {
+	for _, kind := range []string{"state", "book"} {
+		dir := filepath.Join(t.TempDir(), "sup")
+		p := filepath.Join(dir, kind+".json")
+		var save func() error
+		var change func()
+		if kind == "state" {
+			s := New("t", p)
+			save, change = s.Save, func() { s.Paused = true }
+		} else {
+			b := NewBook(p)
+			save, change = b.Save, func() { b.Note(Fact{At: time.Now(), Item: "issue-1", Kind: FactDied, Text: "x"}) }
+		}
+		if err := save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := save(); err != nil {
+			t.Fatalf("%s: unchanged save after the removal: %v", kind, err)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s: unchanged content not written again after the removal: %v", kind, err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		change()
+		if err := save(); err != nil {
+			t.Fatalf("%s: save of a change after the removal: %v", kind, err)
+		}
+	}
+}

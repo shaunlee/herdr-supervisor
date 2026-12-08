@@ -403,7 +403,6 @@ type State struct {
 
 	path        string
 	saved       bool
-	dirReady    bool
 	buf         bytes.Buffer
 	indentBuf   bytes.Buffer
 	lastCompact []byte
@@ -485,13 +484,12 @@ func (s *State) save(force bool) error {
 	}
 	compact := s.buf.Bytes()
 	if !force && s.saved && bytes.Equal(compact, s.lastCompact) {
-		return nil
-	}
-	if !s.dirReady {
-		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-			return err
+		if _, err := os.Stat(s.path); err == nil {
+			return nil // (written again when something removed it)
 		}
-		s.dirReady = true
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
 	}
 	s.indentBuf.Reset()
 	if err := json.Indent(&s.indentBuf, bytes.TrimSuffix(compact, []byte("\n")), "", "  "); err != nil {
@@ -500,11 +498,9 @@ func (s *State) save(force bool) error {
 	tmp := s.path + ".tmp"
 	_ = os.Remove(tmp) // WriteFile keeps an existing file's mode
 	if err := os.WriteFile(tmp, s.indentBuf.Bytes(), 0o600); err != nil {
-		s.dirReady = false
 		return err
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
-		s.dirReady = false
 		return err
 	}
 	s.lastCompact = append(s.lastCompact[:0], compact...)

@@ -34,8 +34,10 @@ func readLine(c net.Conn) ([]byte, error) {
 func writeJSONLine(c net.Conn, v any) error {
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	_ = json.NewEncoder(buf).Encode(v)
-	_, err := c.Write(buf.Bytes())
+	err := json.NewEncoder(buf).Encode(v)
+	if err == nil {
+		_, err = c.Write(buf.Bytes())
+	}
 	if buf.Cap() <= 64<<10 {
 		bufPool.Put(buf)
 	}

@@ -151,21 +151,17 @@ func sessionModel(session string) string {
 	ent, cached := sessionModelCache[ckey]
 	sessionModelMu.Unlock()
 
-	path := ""
-	if cached && ent.path != "" {
-		if fi, err := os.Stat(ent.path); err == nil {
-			if fi.Size() == ent.size && fi.ModTime().Equal(ent.mtime) {
-				return ent.model
-			}
-			path = ent.path
-		}
+	// found anew each time: the transcript can move to another project
+	// directory; the cache only spares rereading an unchanged file
+	files, _ := filepath.Glob(filepath.Join(cdir, "projects", "*", session+".jsonl"))
+	if len(files) == 0 {
+		return ""
 	}
-	if path == "" {
-		files, _ := filepath.Glob(filepath.Join(cdir, "projects", "*", session+".jsonl"))
-		if len(files) == 0 {
-			return ""
+	path := files[0]
+	if cached && ent.path == path {
+		if fi, err := os.Stat(path); err == nil && fi.Size() == ent.size && fi.ModTime().Equal(ent.mtime) {
+			return ent.model
 		}
-		path = files[0]
 	}
 	f, err := os.Open(path)
 	if err != nil {

@@ -254,6 +254,13 @@ func (m *Manager) knownBase(ctx context.Context) (string, bool) {
 	return "", false
 }
 
+// tracked: git tracks path in the main checkout (false when it cannot tell).
+func (m *Manager) tracked(ctx context.Context, path string) bool {
+	// literal: a path named "*.cfg" is that path, not a pattern matching tracked ones
+	out, err := m.git(ctx, "--literal-pathspecs", "ls-files", "--", path)
+	return err == nil && out != ""
+}
+
 // untrackedInTheWay returns a path the update local..remote writes that
 // exists in the main checkout without being tracked there ("" = none). On
 // error it returns a description, so the caller skips rather than risks it.
@@ -288,7 +295,7 @@ func (m *Manager) untrackedInTheWay(ctx context.Context, local, remote string) s
 		args = append(args, chunk...)
 		ls, err := gitRaw(ctx, m.Root, args...)
 		if err != nil {
-			return chunk[0]
+			return "(tracked files unknown: " + err.Error() + ")"
 		}
 		tracked := make(map[string]struct{}, len(chunk))
 		for _, t := range strings.Split(ls, "\x00") {
@@ -303,8 +310,7 @@ func (m *Manager) untrackedInTheWay(ctx context.Context, local, remote string) s
 		}
 	}
 	for _, p := range dirs {
-		// literal: a path named "*.cfg" is that path, not a pattern matching tracked ones
-		if tracked, err := m.git(ctx, "--literal-pathspecs", "ls-files", "--", p); err != nil || tracked == "" {
+		if !m.tracked(ctx, p) {
 			return p
 		}
 	}
@@ -363,13 +369,17 @@ func (m *Manager) refExists(ctx context.Context, ref string) bool {
 }
 
 // existingRefs checks which of the given branch/remote refs exist and point at
-// a commit, in a single git invocation.
+// a commit, in a single git invocation. When that fails, each is checked on
+// its own: a failed batch is not every ref missing.
 func (m *Manager) existingRefs(ctx context.Context, refs ...string) map[string]bool {
+	found := make(map[string]bool, len(refs))
 	out, err := m.git(ctx, append([]string{"for-each-ref", "--format=%(objecttype)\t%(refname)"}, refs...)...)
 	if err != nil {
-		return nil
+		for _, r := range refs {
+			found[r] = m.refExists(ctx, r)
+		}
+		return found
 	}
-	found := make(map[string]bool, len(refs))
 	for _, line := range strings.Split(out, "\n") {
 		if typ, name, ok := strings.Cut(line, "\t"); ok && typ == "commit" {
 			found[name] = true
