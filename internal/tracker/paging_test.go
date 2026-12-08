@@ -118,3 +118,40 @@ func TestF34GitLabIssueFields(t *testing.T) {
 		t.Fatalf("%+v", is)
 	}
 }
+
+// A comment's author is its Jira Cloud accountId only: on Jira Server (name,
+// no accountId) claim comments stay authorless, as before.
+func TestJiraCommentAuthorIsTheAccountID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"startAt":0,"total":2,"comments":[
+			{"id":"1","body":"x","author":{"accountId":"acc-1","name":"cloud"}},
+			{"id":"2","body":"y","author":{"name":"server-user"}}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("JIRA_URL", srv.URL)
+	j, err := NewJira(JiraConfig{Project: "PROJ"}, &Gitea{r: runner{dir: t.TempDir(), bin: stubCLI(t, `{}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := j.Comments(context.Background(), "issue", "PROJ-7")
+	if err != nil || len(cs) != 2 {
+		t.Fatalf("comments: %+v %v", cs, err)
+	}
+	if cs[0].Author != "acc-1" || cs[1].Author != "" {
+		t.Fatalf("authors %q %q, want acc-1 and none", cs[0].Author, cs[1].Author)
+	}
+}
+
+// The review how-to shows paths, JSON and flags as code, as agents copy them.
+func TestInlineHelpShowsCodeAsCode(t *testing.T) {
+	for host, want := range map[string][]string{
+		"gitea":  {"`/tmp/<you>-review.json`", "`new_position`", "`--request-changes`"},
+		"github": {"`/tmp/<you>-review.json`", "`REQUEST_CHANGES`"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(Inline(host).Post, w) {
+				t.Errorf("%s: %s not shown as code", host, w)
+			}
+		}
+	}
+}

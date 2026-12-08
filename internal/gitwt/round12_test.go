@@ -140,3 +140,15 @@ func TestGitInClearsStdoutOnError(t *testing.T) {
 		t.Fatalf("unborn HEAD: got sha=%q err=%v, want empty sha + error", sha, err)
 	}
 }
+
+// origin/HEAD names the base even when it is not under origin/ (set by
+// hand to a local ref): the branch checked out in the main checkout is not
+// taken for the base instead.
+func TestBaseBranchFromAHandSetOriginHead(t *testing.T) {
+	m := newRepo(t)
+	run(t, m.Root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
+	run(t, m.Root, "checkout", "-q", "-b", "topic")
+	if b := m.baseBranch(ctx); b != "main" {
+		t.Fatalf("base %q, want main", b)
+	}
+}

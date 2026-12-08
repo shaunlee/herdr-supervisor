@@ -78,7 +78,12 @@ func Version(path string) string {
 func SelfPath() string {
 	cand := os.Args[0]
 	if !strings.ContainsRune(cand, filepath.Separator) {
-		cand, _ = exec.LookPath(cand)
+		// a name found only through "." in PATH (exec.ErrDot) is not used
+		if p, err := exec.LookPath(cand); err == nil {
+			cand = p
+		} else {
+			cand = ""
+		}
 	}
 	if cand != "" {
 		if p, err := filepath.Abs(cand); err == nil {

@@ -204,8 +204,11 @@ func (m *Manager) knownBase(ctx context.Context) (string, bool) {
 }
 
 func (m *Manager) baseBranch(ctx context.Context) string {
-	if b, ok := m.knownBase(ctx); ok {
-		return b
+	if m.Base != "" {
+		return m.Base
+	}
+	if s, err := m.git(ctx, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && s != "" {
+		return strings.TrimPrefix(s, "origin/")
 	}
 	if s, err := m.git(ctx, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && s != "" && s != "HEAD" {
 		return s

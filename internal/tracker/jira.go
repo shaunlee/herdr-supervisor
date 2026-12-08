@@ -309,7 +309,7 @@ func (j *Jira) Comments(ctx context.Context, kind, key string) ([]Comment, error
 			var id int64
 			fmt.Sscan(c.ID, &id)
 			created, _ := time.Parse("2006-01-02T15:04:05.000-0700", c.Created)
-			out = append(out, Comment{ID: id, Author: c.Author.id(), Body: c.Body, Created: created})
+			out = append(out, Comment{ID: id, Author: c.Author.AccountID, Body: c.Body, Created: created})
 		}
 		if start += len(res.Comments); len(res.Comments) == 0 || start >= res.Total {
 			return out, nil

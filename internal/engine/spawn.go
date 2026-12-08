@@ -215,10 +215,15 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 		if !busy && heldPane == "" {
 			return false
 		}
-		if heldPane != "" {
-			e.logf("spawn %s postponed: worktree %s may still be in use by %s (pane %s)", name, path, heldBy, heldPane)
-		} else {
+		switch {
+		case !claim && heldPane != "":
+			e.logf("spawn %s postponed: its checkout path %s may still be in use by %s (pane %s)", name, path, heldBy, heldPane)
+		case !claim:
+			e.logf("spawn %s postponed: its checkout path is still being removed", name)
+		case busy:
 			e.logf("spawn %s postponed: its worktree %s is still being removed", name, path)
+		default:
+			e.logf("spawn %s postponed: worktree %s may still be in use by an earlier agent", name, path)
 		}
 		e.deferSpawn(name, prevPhase, "")
 		return true
@@ -477,7 +482,8 @@ func (e *Engine) prepareWorktree(ctx context.Context, p spawnPlan) (path, branch
 	}
 	switch p.r.Worktree {
 	case roles.WorktreeBranch:
-		branch, sha := itemBranch(&p.item), ""
+		branch = itemBranch(&p.item)
+		sha := ""
 		if p.item.PR > 0 && e.Tracker.Name() != "none" {
 			pr, err := e.Tracker.GetPR(ctx, p.item.PR)
 			if err != nil {

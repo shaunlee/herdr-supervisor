@@ -38,22 +38,45 @@ const usage = `sup — supervisor for herdr agent teams
 
 Setup (run inside herdr, in the repository):
   sup init [--tracker auto|github|gitea|gitlab|jira|none]   write .supervisor/config.toml (--print-defaults: show all defaults)
-  sup start | sup up | sup coordinator restart [--upgrade]
-  sup init --global | sup ls [--json] | sup daemon | sup down | sup guide | sup doctor
-  sup version | sup upgrade | sup reload | sup roles [export]
+  sup start            start the coordinator agent (own tab) + the daemon (supervisor tab)
+  sup up               make the CURRENT pane's agent the coordinator, start the daemon, print the guide
+  sup coordinator restart [--upgrade]
+                       quit the coordinator when it is idle, optionally run [agents.<kind>] upgrade_cmd in
+                       its pane, start it again there and resume its conversation (sup start coordinators)
+  sup init --global    write the machine-wide ~/.config/sup/config.toml (total cap, repo priorities, limits)
+  sup ls [--json]      list every team (repo) on this machine with agents, waits, decisions
+  sup daemon           run the daemon in the foreground
+  sup down             stop the daemon (workers keep running)
+  sup guide            print the coordinator guide
+  sup doctor           check tracker CLI output, herdr, capacity, PATH
+  sup version          print the build fingerprint of this sup binary
+  sup upgrade          make every running daemon re-exec on the current binary (auto by default)
+  sup reload           re-exec this repo's daemon (reload config + role files)
+  sup roles [export]   list roles / copy built-in role files to .supervisor/roles/ for editing
 
 Coordinator:
-  sup status [--json] | sup inbox [--json] | sup pause | sup resume | sup kick
-  sup answer <id> "text" | sup tell <agent> "text" | sup keys <agent> <key>... | sup read <agent> [--lines N]
-  sup ack <id>... | sup escalate <id|item> "why" | sup release <agent> | sup assign <issue> <role>
-  sup spawn <role> [--issue N | --pr N | --milestone <title> | --all] [-m "task"] [--keep]
-  sup hold <item> ["why"] | sup unhold <item> | sup pick <item> "choice" [--again] | sup takeover <item> ["why"]
-  sup lessons [keep <n>... [-m "wording"] | reject <n>... | remove <L-id>...]
-  sup tests <item> full|incremental|auto ["why"] | sup offline | sup online [--force]
+  sup status [--json]           sup inbox [--json]
+  sup answer <msg-id> "text"    sup tell <agent> "text"      sup keys <agent> <key>...
+  sup read <agent> [--lines N]  sup ack <msg-id>             sup escalate <msg-id|item> "why"
+  sup spawn <role> [--issue N | --pr N] [-m "task"] [--keep]
+  sup spawn qa --milestone <title> | --all   acceptance of a milestone / of every issue (also starts by itself when they are done)
+  sup assign <issue> <role>     sup hold <item> ["why"]      sup unhold <item>
+  sup pick <item> "the human's choice" [--again]  pass on the design direction a human picked from the options
+                                (--again: the human wants new options, or changes to the PR, instead); never pick yourself
+  sup lessons                   the lessons agents get, and proposals waiting for the human
+  sup lessons keep <n>... [-m "the human's wording"] | reject <n>... | remove <L-id>...
+                                pass on the human's answer about proposals / a lesson they no longer want; never decide yourself
+  sup release <agent>           sup pause | sup resume       sup kick
+  sup offline | sup online [--force]  the machine leaves / rejoins the network (all teams; --repo DIR for one):
+                                stops tracker, claims, sync, dispatch and nudges; online re-checks ownership, then lets agents continue
+  sup takeover <item> ["reason"]  claim an item held by another sup instance/person (supersedes their claim)
+  sup tests <item> full|incremental|auto ["why"]  test scope; full/incremental override the labels, auto follows them (default incremental; full-test labels set full)
 
 Workers (identity from $SUP_AGENT):
-  sup report <pr|pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "text" | -F file]
-  sup ask "question" | sup ask -F file  (-F - reads stdin)
+  sup report pr --pr N [-m "text" | -F file]
+  sup report <pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "text" | -F file]
+  sup ask "question" | sup ask -F file
+  (-F - reads stdin; use -F for multi-line text or text with backticks/$/quotes)
 `
 
 type args struct {
@@ -123,10 +146,14 @@ func printText(a args, req ipc.Request) {
 func textArg(a args, from int) string {
 	if f := a.flags["file"]; f != "" {
 		var b []byte
+		var err error
 		if f == "-" {
-			b = must(io.ReadAll(os.Stdin))
+			b, err = io.ReadAll(os.Stdin)
 		} else {
-			b = must(os.ReadFile(f))
+			b, err = os.ReadFile(f)
+		}
+		if err != nil {
+			die("read %s: %v", f, err)
 		}
 		return strings.TrimRight(string(b), "\n")
 	}
@@ -426,6 +453,20 @@ func roleUseLine(rs []engine.RoleUse) string {
 	return strings.Join(parts, " · ")
 }
 
+// inboxFlag marks what a message waits for. An FYI not delivered yet says
+// so, escalated or not.
+func inboxFlag(m *state.Message) string {
+	switch {
+	case !m.NeedsReply && m.Delivered.IsZero():
+		return " (FYI, not delivered yet: goes out with the next batch)"
+	case m.Escalated:
+		return " ⏳ escalated to human"
+	case m.NeedsReply:
+		return " ⚠ needs decision"
+	}
+	return ""
+}
+
 func cmdInbox(a args) {
 	resp := call(a, ipc.Request{Cmd: "inbox"})
 	if a.bools["json"] {
@@ -439,16 +480,7 @@ func cmdInbox(a args) {
 		return
 	}
 	for _, m := range ms {
-		flag := ""
-		switch {
-		case m.Escalated:
-			flag = " ⏳ escalated to human"
-		case m.NeedsReply:
-			flag = " ⚠ needs decision"
-		case m.Delivered.IsZero():
-			flag = " (FYI, not delivered yet: goes out with the next batch)"
-		}
-		fmt.Printf("#%d %s from %s %s%s  (%s ago)\n  %s\n\n", m.ID, m.Kind, m.From, m.ItemID, flag,
+		fmt.Printf("#%d %s from %s %s%s  (%s ago)\n  %s\n\n", m.ID, m.Kind, m.From, m.ItemID, inboxFlag(m),
 			time.Since(m.Created).Round(time.Second), strings.ReplaceAll(strings.TrimRight(m.Text, "\n"), "\n", "\n  "))
 	}
 }

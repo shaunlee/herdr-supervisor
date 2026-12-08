@@ -439,72 +439,104 @@ const GlobalTemplate = `# Machine-wide supervisor config, shared by every repo's
 # Repo configs (.supervisor/config.toml) override everything except [machine].
 
 [machine]
+# Total agents across all repos' teams (0 = no total cap; resources still gate).
 max_agents_total = 0
 
+# When resources are tight, teams with a higher priority start agents first.
+# Key: absolute repo path. Default 0.
 [machine.priority]
 # "/Users/me/devel/main-repo" = 10
+# "/Users/me/devel/side-project" = -5
 
+# Resource limits apply to every launch on this machine.
 [limits]
-# max_load = 0.85
-# max_mem = 0.88
-# agent_mem_mb = 700
-# max_agents = 6
+# max_load = 0.85        # 1-min load / CPU count
+# max_mem = 0.88         # used memory ratio
+# agent_mem_mb = 700     # estimated RAM per agent
+# max_agents = 6         # per-repo cap for new items (repos may override)
 
+# Coding agent, model and thinking level per role, for every repo (repos
+# override field by field). [roles.default] applies to all agents, the
+# coordinator included; [roles.<role>] overrides it.
 # [roles.default]
-# agent = "claude"
+# agent = "claude"       # claude | codex | pi | agy | grok | gemini | ... (herdr agent kinds)
 # model = "sonnet"
-# effort = "high"
-# args = ["--disable-slash-commands"]
+# effort = "high"        # thinking level
+# args = ["--disable-slash-commands"]  # extra worker args (not the coordinator): no skill list in each worker's context
 # [roles.reviewer]
 # model = "opus"
 # effort = "max"
-# max_agents = 2
+# max_agents = 2         # at most this many of the role at once, reviews included (0 = no cap)
 `
 
-const Template = `# Supervisor config. Unset values use built-in defaults (sup init --print-defaults).
+const Template = `# Supervisor config. Anything not set here uses the built-in defaults
+# (see: sup init --print-defaults).
 
 [tracker]
 kind = %q          # auto | github | gitea | gitlab | jira | none
-# repo = "owner/name"
-# include_labels = ["agent"]
-# authors = ["your-login"]
-# exclude_labels = ["backlog", "sup:skip", "wontfix", "blocked", "question"]
-# bases = ["main", "dev"]
+# repo = "owner/name"                       # override remote detection
+# include_labels = ["agent"]                # only dispatch issues with one of these labels (the others are asked about)
+# authors = ["your-login"]                  # only dispatch issues opened by these users (recommended for public repos)
+# exclude_labels = ["backlog", "sup:skip", "wontfix", "blocked", "question"]  # left alone; blocked/question come back after wait_label
+# bases = ["main", "dev"]                   # issues target several branches (Gitea: the issue's ref); one without a ref is asked about
 
 [limits]
 # max_agents = 6
-# max_load = 0.85
-# max_mem = 0.88
+# max_load = 0.85        # 1-min load / CPU count
+# max_mem = 0.88         # used memory ratio
 # agent_mem_mb = 700
 # max_review_rounds = 5
 
 [policy]
 # auto_dispatch = true
 # auto_review = true
-# mode = "solo"
-# claims = true
-# auto_upgrade = true
-# sync_base = true
-# rerere = true
-# delete_merged_branches = true
-# qa_milestones = true
-# qa_full = true
-# qa_max_rounds = 3
-# full_test_labels = ["full-test", "release", "milestone"]
-# coverage_target = 90
+# mode = "solo"          # solo | team (several people work on this repo)
+# claims = true          # assign + claim-comment what workers take
+# auto_upgrade = true    # re-exec the daemon when the sup binary is rebuilt
+# sync_base = true       # fast-forward the local base branch (main) to origin after merges, only when that loses nothing
+# rerere = true          # turn on git rerere (reuse conflict resolutions) unless rerere.enabled is set already
+# delete_merged_branches = true  # delete a merged PR's remote sup/* branch (only while it is at the merged commit)
+# qa_milestones = true   # acceptance (role qa) when every issue of a milestone is done
+# qa_full = true         # full acceptance when every issue is done
+# qa_max_rounds = 3      # rounds that keep filing issues before the coordinator decides
+# full_test_labels = ["full-test", "release", "milestone"]  # these issues run the full test suite (default: incremental only)
+# coverage_target = 90   # %% line coverage for new/changed code, unit and e2e
 
 [timing]
-# fyi_batch = "30m"
-# stall = "45m"
-# heartbeat = "10m"
-# heartbeat_timeout = "45m"
-# stale_claim = "6h"
-# wait_label = "168h"
+# fyi_batch = "30m"          # FYIs wait for the next decision (or this long) instead of waking the coordinator; "0" = at once
+# stall = "45m"              # frozen screen + idle process tree for this long = stuck
+# heartbeat = "10m"          # refresh our claim comments
+# heartbeat_timeout = "45m"  # a remote claim without heartbeat for this long = probably abandoned
+# stale_claim = "6h"         # alive claim with no agent working (held/waiting) before asking
+# wait_label = "168h"        # an issue labelled blocked/question this long goes back to the coordinator
 # review_external_prs = false
 # default_role = "coder"
 # base_branch = "main"
-# [roles.default]
+# [policy.role_by_label]
+# docs = "writer"
+# research = "researcher"
+# ui = "designer"
+# ux-audit = "ux-audit"
+
+# Coding agent, model and thinking level per role. Unset fields inherit from
+# [roles.default] (model/effort only when the agent is the same).
+# [roles.default]        # every agent, coordinator included
+# agent = "claude"       # claude | codex | pi | agy | grok | gemini | ... (herdr agent kinds)
+# model = "sonnet"
+# effort = "high"        # thinking level: low | medium | high | xhigh | max (per agent)
+# args = ["--disable-slash-commands"]  # extra worker args (not the coordinator); this one saves the skill list on every call
 # [roles.coordinator]
+# model = "opus"
+# [roles.coder]
+# agent = "codex"
+# model = "gpt-5.5"
+# effort = "high"
+# [roles.reviewer]
+# model = "opus"
+# effort = "max"
+# max_agents = 2         # at most this many of the role at once, reviews included (0 = no cap; not inherited from [roles.default])
+# [roles.designer]       # designer and ux-audit on claude default to opus, effort high, and drop --disable-slash-commands
+# pick_direction = true  # a human picks from the designer's options before it is built and reviewed (designer: on by default)
 # model = "opus"
 `
 

@@ -35,7 +35,7 @@ func (e *Engine) pick(role string) config.Pick {
 
 func (e *Engine) agentArgs(pk config.Pick, roleArgs []string) []string {
 	kc := e.Cfg.Agents[pk.Agent]
-	args := slices.Concat(kc.Args, roleArgs, pk.Args)
+	args := append([]string{}, slices.Concat(kc.Args, roleArgs, pk.Args)...) // never nil: herdr rejects "args":null
 	if pk.Model != "" && !(pk.ModelInherited && hasFlag(roleArgs, kc.ModelFlag, "{}")) {
 		args = SetFlag(args, kc.ModelFlag, "{}", pk.Model)
 	}
@@ -711,7 +711,10 @@ func deleteHosted(dir string, hosted map[string]bool, deleted, kept int) (int, i
 }
 
 func removeEmptyDirs(dir string) {
-	ents, _ := os.ReadDir(dir)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return // what cannot be read is not known to be empty
+	}
 	for _, en := range ents {
 		if p := filepath.Join(dir, en.Name()); func() bool { fi, err := os.Lstat(p); return err == nil && fi.IsDir() }() {
 			removeEmptyDirs(p)

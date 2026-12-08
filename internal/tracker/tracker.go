@@ -655,8 +655,12 @@ func (g *GitHub) ReviewComments(ctx context.Context, pr int) ([]ReviewComment, e
 		User         user   `json:"user"`
 		Body         string `json:"body"`
 	}
-	if err := g.r.json(ctx, &pages, "api", fmt.Sprintf("repos/%s/pulls/%d/comments", apiRepo(g.repo), pr), "--paginate", "--slurp"); err != nil {
+	b, err := g.r.run(ctx, "api", fmt.Sprintf("repos/%s/pulls/%d/comments", apiRepo(g.repo), pr), "--paginate", "--slurp")
+	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal(b, &pages); err != nil {
+		return nil, fmt.Errorf("pull comments: %w", err)
 	}
 	var out []ReviewComment
 	for _, p := range pages {
@@ -965,8 +969,12 @@ func (g *Gitea) Attachments(ctx context.Context, kind, key string) ([]Attachment
 	if kind != "issue" && kind != "pr" {
 		return nil, fmt.Errorf("attachments of a %q", kind)
 	}
+	out, err := g.r.run(ctx, withRepo(g.repo, kind, "attachment", "list", key, "--json", "name,size", "--limit", "1000")...)
+	if err != nil {
+		return nil, err // (the caller names the item)
+	}
 	var as []Attachment
-	if err := g.r.json(ctx, &as, withRepo(g.repo, kind, "attachment", "list", key, "--json", "name,size", "--limit", "1000")...); err != nil {
+	if err := json.Unmarshal(out, &as); err != nil {
 		return nil, fmt.Errorf("%s %s attachments: %w", kind, key, err)
 	}
 	return as, nil
@@ -1157,12 +1165,18 @@ func refFlag(trackerName, branch string) string {
 var (
 	inlineTable = map[string]InlineHelp{
 		"gitea": {
-			Post:  `Write the findings to a JSON file, e.g. /tmp/<you>-review.json, as [{"path":"src/x.go","new_position":42,"body":"…"}]. new_position is the line number in the new file. Use old_position for a deleted line. Then run ` + "`gt pr review <PR> --comment -b \"<summary>\" --comments-file /tmp/<you>-review.json --yes`" + `. Use --request-changes instead of --comment if Gitea allows it, since it rejects that on your own account's PRs.`,
+			Post: "Write the findings to a JSON file, e.g. `/tmp/<you>-review.json`, as " +
+				"`[{\"path\":\"src/x.go\",\"new_position\":42,\"body\":\"…\"}]`. `new_position` is the line number in the new file. " +
+				"Use `old_position` for a deleted line. Then run `gt pr review <PR> --comment -b \"<summary>\" --comments-file /tmp/<you>-review.json --yes`. " +
+				"Use `--request-changes` instead of `--comment` if Gitea allows it, since it rejects that on your own account's PRs.",
 			List:  "`gt pr review comments <PR> --json id,path,line,body,author --limit 200`",
 			Reply: "`gt pr review reply <PR> <comment-id> -F <file>` (or `-b \"…\"`). After replying, mark the thread resolved with `gt pr review resolve <PR> <comment-id>`.",
 		},
 		"github": {
-			Post:  `Write a JSON body, e.g. /tmp/<you>-review.json: {"event":"COMMENT","body":"<summary>","comments":[{"path":"src/x.go","line":42,"side":"RIGHT","body":"…"}]}. Then run ` + "`gh api repos/{owner}/{repo}/pulls/<PR>/reviews --input /tmp/<you>-review.json`" + `. Use REQUEST_CHANGES if GitHub allows it, since it rejects that on your own account's PRs.`,
+			Post: "Write a JSON body, e.g. `/tmp/<you>-review.json`: " +
+				"`{\"event\":\"COMMENT\",\"body\":\"<summary>\",\"comments\":[{\"path\":\"src/x.go\",\"line\":42,\"side\":\"RIGHT\",\"body\":\"…\"}]}`. " +
+				"Then run `gh api repos/{owner}/{repo}/pulls/<PR>/reviews --input /tmp/<you>-review.json`. " +
+				"Use `REQUEST_CHANGES` if GitHub allows it, since it rejects that on your own account's PRs.",
 			List:  "`gh api repos/{owner}/{repo}/pulls/<PR>/comments --paginate --jq '.[] | {id, path, line, body, in_reply_to_id}'`",
 			Reply: "`gh api repos/{owner}/{repo}/pulls/<PR>/comments/<comment-id>/replies -F body=@<file>` (or `-f body='…'`).",
 		},

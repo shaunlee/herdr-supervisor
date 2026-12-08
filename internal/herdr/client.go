@@ -61,8 +61,8 @@ var (
 )
 
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
-	if params == nil {
-		params = emptyMap
+	if m, ok := params.(map[string]any); params == nil || ok && m == nil {
+		params = emptyMap // herdr rejects "params":null
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.Socket)
@@ -205,6 +205,9 @@ func (c *Client) AgentGet(ctx context.Context, target string) (Agent, error) {
 	return r.Agent, err
 }
 func (c *Client) AgentStart(ctx context.Context, name, kind, paneID string, args []string, timeout time.Duration) error {
+	if args == nil {
+		args = []string{} // herdr rejects "args":null
+	}
 	return c.Call(ctx, "agent.start", opt(map[string]any{"name": name, "kind": kind, "pane_id": paneID, "args": args}, "timeout_ms", timeout.Milliseconds()), nil)
 }
 func (c *Client) AgentPrompt(ctx context.Context, target, text string) error {

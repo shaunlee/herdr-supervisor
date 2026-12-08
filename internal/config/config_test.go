@@ -387,3 +387,22 @@ func TestLoadReturnsNilOnError(t *testing.T) {
 		t.Fatalf("Load invalid config: c=%+v err=%v, want nil + error", c, err)
 	}
 }
+
+// The configs `sup init` writes show the keys people set by hand: they are
+// the documentation at hand when editing one.
+func TestTemplatesDocumentTheKeys(t *testing.T) {
+	for name, want := range map[string][]string{
+		"repo":   {"[policy.role_by_label]", "[roles.default]", "[roles.reviewer]", "max_agents", "pick_direction", "effort", "args"},
+		"global": {"0 = no total cap", "Key: absolute repo path", "1-min load / CPU count", "estimated RAM per agent", "at most this many of the role at once"},
+	} {
+		text := Template
+		if name == "global" {
+			text = GlobalTemplate
+		}
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s template does not mention %s", name, w)
+			}
+		}
+	}
+}
