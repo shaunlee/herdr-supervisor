@@ -28,6 +28,15 @@ func (e *Engine) reviewWait(it *state.Item) string {
 	return ""
 }
 
+// reviewable: the item's PR is open and may still be reviewed.
+func reviewable(it *state.Item) bool {
+	switch it.Phase {
+	case state.PhasePROpen, state.PhaseReviewing, state.PhaseFixing:
+		return it.PR > 0
+	}
+	return false
+}
+
 // reviewQuestion is the worker's open question the PR waits for, or nil.
 func (e *Engine) reviewQuestion(it *state.Item) *state.Message {
 	for _, m := range e.St.OpenMessages() {
@@ -76,8 +85,8 @@ func (e *Engine) workerAsked(ctx context.Context, a *state.Agent, m *state.Messa
 		return
 	}
 	m.HoldsReview = true
-	if it.PR == 0 {
-		return
+	if !reviewable(it) {
+		return // (merged already: the question holds no review)
 	}
 	note := fmt.Sprintf("PR #%d is not reviewed until you answer this (`sup answer %d`) or close it (`sup ack %d`)", it.PR, m.ID, m.ID)
 	if it.Phase != state.PhaseFixing {

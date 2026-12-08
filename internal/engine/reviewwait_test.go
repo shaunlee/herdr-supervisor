@@ -470,3 +470,65 @@ func TestAnswerTurnEndsWithItsWorker(t *testing.T) {
 		t.Fatal("no reviewer after the worker acting on the answer went")
 	}
 }
+
+// Unholding an item whose worker's question was escalated settles nothing:
+// only the answer (or an ack) does, and the coordinator is reminded of it.
+func TestUnholdLeavesTheWorkersQuestion(t *testing.T) {
+	x := newHarness(t, nil)
+	it := prOpened(t, x)
+	dev := it.Worker
+	if _, err := x.e.Ask(ctx0, dev, "may the owner look first?"); err != nil {
+		t.Fatal(err)
+	}
+	q := questionFrom(x, dev)
+	if _, err := x.e.Escalate(ctx0, fmt.Sprint(q.ID), "the owner has to look"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := x.e.Hold(ctx0, it.ID, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, out, fmt.Sprintf("sup answer %d", q.ID))
+	if !q.Closed.IsZero() || q.Escalated {
+		t.Fatalf("unhold settled the question: closed %v, escalated %v", q.Closed, q.Escalated)
+	}
+	x.reconcile()
+	if it.Reviewer != "" {
+		t.Fatalf("reviewed with no answer passed on: %s", it.Reviewer)
+	}
+	if _, err := x.e.Answer(ctx0, q.ID, "the owner confirms"); err != nil {
+		t.Fatal(err)
+	}
+	turnEnds(x, dev)
+	x.reconcile()
+	if it.Reviewer == "" {
+		t.Fatal("no reviewer once the answer was passed on and acted on")
+	}
+}
+
+// Once the PR is merged, a worker's question holds no review, and nobody is
+// told one waits.
+func TestQuestionAfterTheMergeHoldsNoReview(t *testing.T) {
+	x := newHarness(t, nil)
+	it := prOpened(t, x)
+	dev := it.Worker
+	x.reconcile()
+	x.tr.prs[10].State = "merged"
+	x.report(t, it.Reviewer, EvMerged, 10, "merged")
+	if _, err := x.e.Ask(ctx0, dev, "the owner never saw the page: what now?"); err != nil {
+		t.Fatal(err)
+	}
+	q := questionFrom(x, dev)
+	if strings.Contains(q.Text, "not reviewed") {
+		t.Fatalf("a merged PR is said to wait for review:\n%s", q.Text)
+	}
+	if v := itemView(x, it.ID).Held; v != "" {
+		t.Fatalf("status of a merged PR: %q", v)
+	}
+	if _, err := x.e.Answer(ctx0, q.ID, "revert if the owner objects"); err != nil {
+		t.Fatal(err)
+	}
+	if p := x.h.lastPrompt(dev); strings.Contains(p, "the PR is reviewed then") || it.AnswerTurn != "" {
+		t.Fatalf("the answer treats a merged PR as reviewable (turn %q):\n%s", it.AnswerTurn, p)
+	}
+}

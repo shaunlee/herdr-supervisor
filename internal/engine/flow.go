@@ -673,7 +673,7 @@ func (e *Engine) Answer(ctx context.Context, id int, text string) (string, error
 		return "", fmt.Errorf("%s is blocked in a dialog. Answer it with `sup keys %s <keys>` (see `sup read %s`)", a.Name, a.Name, a.Name)
 	}
 	it := e.St.Items[m.ItemID]
-	turn := m.HoldsReview && it != nil && it.Active() && it.PR > 0 && it.Worker == a.Name
+	turn := m.HoldsReview && it != nil && it.Active() && reviewable(it) && it.Worker == a.Name
 	next := "Continue your work."
 	if turn {
 		next = fmt.Sprintf("If it changes PR #%d, make the changes, push them and run `sup report pushed --pr %d -m \"...\"`. "+
@@ -984,13 +984,20 @@ func (e *Engine) Hold(ctx context.Context, key string, hold bool, why string) (s
 	if !hold {
 		it.HeldWhy = ""
 		it.Respawns = 0
+		still := ""
 		for _, m := range e.St.OpenMessages() {
-			if m.ItemID == it.ID && (m.Kind == state.MsgLoop || m.Kind == state.MsgDied || m.Escalated) && !strings.HasPrefix(m.Text, pickAsk) {
+			switch {
+			case m.ItemID == it.ID && m.HoldsReview && m.NeedsReply:
+				// only an answer or an ack settles a worker's question; the
+				// coordinator is reminded of it again, not the human
+				m.Escalated = false
+				still += fmt.Sprintf(" Question #%d from its worker still waits: pass on the answer with `sup answer %d \"...\"` (or `sup ack %d`).", m.ID, m.ID, m.ID)
+			case m.ItemID == it.ID && (m.Kind == state.MsgLoop || m.Kind == state.MsgDied || m.Escalated) && !strings.HasPrefix(m.Text, pickAsk):
 				m.Closed, m.Resolution = e.Now(), "unheld"
 			}
 		}
 		e.Kick()
-		return it.ID + " resumed", nil
+		return it.ID + " resumed." + still, nil
 	}
 	if a := e.failedIdle(it); a != nil {
 		// it waits for instructions that holding does not give: let it go,

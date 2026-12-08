@@ -187,6 +187,6 @@ came from.{{end}} For one-off investigations use
    answer with `sup answer <msg-id>`, and `sup unhold` the item if escalating held it.
    While a worker's question waits, its PR is not reviewed: answer it with
    `sup answer` (the review starts once the worker acted on the answer) or
-   close it with `sup ack` (a `sup tell` leaves it open).
+   close it with `sup ack` (a `sup tell` or `sup unhold` leaves it open).
 7. When the human chats with you directly, answer them, then turn any resulting
    decisions into `sup` actions or issues.

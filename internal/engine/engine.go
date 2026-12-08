@@ -677,7 +677,7 @@ func (e *Engine) Status() Status {
 			if v.Held == "" {
 				v.Held = "held"
 			}
-		} else if it.PR > 0 {
+		} else if reviewable(it) {
 			if why := e.reviewWait(it); why != "" {
 				v.Held = "review waits: " + why
 			}
