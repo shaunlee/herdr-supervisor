@@ -130,3 +130,25 @@ func TestUntrackedInTheWayWhenTheTrackedListFails(t *testing.T) {
 		t.Fatalf("in the way: %q, want the reason git could not tell", got)
 	}
 }
+
+// A failed git command returns empty output even when git echoed the ref to stdout.
+func TestGitInClearsStdoutOnError(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	m := &Manager{Root: dir, Dir: filepath.Join(dir, ".supervisor", "worktrees")}
+	if sha, err := m.Head(ctx, dir); err == nil || sha != "" {
+		t.Fatalf("unborn HEAD: got sha=%q err=%v, want empty sha + error", sha, err)
+	}
+}
+
+// origin/HEAD names the base even when it is not under origin/ (set by
+// hand to a local ref): the branch checked out in the main checkout is not
+// taken for the base instead.
+func TestBaseBranchFromAHandSetOriginHead(t *testing.T) {
+	m := newRepo(t)
+	run(t, m.Root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
+	run(t, m.Root, "checkout", "-q", "-b", "topic")
+	if b := m.baseBranch(ctx); b != "main" {
+		t.Fatalf("base %q, want main", b)
+	}
+}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -14,14 +15,13 @@ import (
 	"github.com/shaun/supervisor/internal/tracker"
 )
 
-// Reconcile syncs tracker state, advances items whose PRs changed outside the
-// workflow, dispatches work within capacity, and runs the never-stop watchdog.
+var mergeReportWait = 10 * time.Minute
+
 func (e *Engine) Reconcile(ctx context.Context) {
 	e.mu.Lock()
 	off := e.offlineLocked()
 	e.mu.Unlock()
 	if off {
-		// only local cleanup; see offline.go
 		e.sweepOrphans(ctx)
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -59,7 +59,6 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	if serr != nil {
 		e.logf("capacity sample: %v", serr)
 	}
-
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
 
@@ -67,24 +66,22 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	defer e.mu.Unlock()
 	defer e.save()
 	if e.offlineLocked() {
-		// went offline while the tracker was read: act on nothing of it
 		e.retryLeftovers(ctx)
 		return
 	}
 	now := e.Now()
 	e.trackerOK = ierr == nil && perr == nil
 	if !e.trackerOK {
-		err := ierr
-		if err == nil {
-			err = perr
-		}
+		err := cmp.Or(ierr, perr)
 		e.logf("tracker: %v", err)
 		e.notice("tracker-error", 30*time.Minute, state.MsgFailed, "",
 			fmt.Sprintf("Cannot read the %s tracker: %v\nDispatch is paused until it recovers. Check the CLI login.", e.Tracker.Name(), err), true)
 	} else {
 		delete(e.St.Notices, "tracker-error")
 		var in []tracker.Issue
+		anyOpen := map[string]bool{}
 		for _, is := range issues {
+			anyOpen[is.Key] = true
 			if e.wanted(is) {
 				in = append(in, is)
 			}
@@ -97,10 +94,6 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.settleClaims(ctx)
 		e.qaTriggers(ctx, issues)
 		e.startConflictScan(ctx, now)
-		anyOpen := map[string]bool{}
-		for _, is := range issues {
-			anyOpen[is.Key] = true
-		}
 		e.checkDeps(ctx, anyOpen, sample)
 	}
 	e.retryLeftovers(ctx)
@@ -118,13 +111,8 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.channelWatchdog(ctx, now)
 }
 
-// itemWatchdog flags items that silently stopped moving: not held, nobody
-// working or expected to report, no open question about them.
 func (e *Engine) itemWatchdog(now time.Time) {
-	limit := e.Cfg.Timing.IdleGrace.Duration * 5
-	if limit < 5*time.Minute {
-		limit = 5 * time.Minute
-	}
+	limit := max(e.Cfg.Timing.IdleGrace.Duration*5, 5*time.Minute)
 	waiting := map[string]bool{}
 	for _, m := range e.St.OpenMessages() {
 		if m.NeedsReply && m.ItemID != "" {
@@ -133,12 +121,10 @@ func (e *Engine) itemWatchdog(now time.Time) {
 	}
 	_, capped := e.roleWaits()
 	for _, nd := range capped {
-		waiting[nd.it.ID] = true // in line for its role (max_agents), not stuck
+		waiting[nd.it.ID] = true
 	}
 	for _, it := range e.St.SortedItems() {
 		key := "stuck-" + it.ID
-		// held stops dispatch, but a worker that reported it cannot go on and
-		// was given no instructions waits there for good
 		busy := it.Held && e.failedIdle(it) == nil || !it.Active() || waiting[it.ID] || it.Phase == state.PhaseQueued || e.depWait(it)
 		for _, n := range []string{it.Worker, it.Reviewer} {
 			if a := e.St.Agents[n]; a != nil && (!a.Ready || a.Expecting || a.Status == "working") {
@@ -157,7 +143,6 @@ func (e *Engine) itemWatchdog(now time.Time) {
 		if now.Sub(it.Stuck) < limit {
 			continue
 		}
-		why := fmt.Sprintf("phase %s, worker %q, reviewer %q", it.Phase, it.Worker, it.Reviewer)
 		if it.Phase == state.PhaseChoosing {
 			e.notice(key, e.Cfg.Timing.Remind.Duration, state.MsgStalled, it.ID, fmt.Sprintf(
 				"%s waits for a human to pick its design direction (%s), and no question about it is open. "+
@@ -165,12 +150,9 @@ func (e *Engine) itemWatchdog(now time.Time) {
 				e.itemLabel(it), now.Sub(it.Stuck).Round(time.Minute), it.ID), true)
 			continue
 		}
+		why := fmt.Sprintf("phase %s, worker %q, reviewer %q", it.Phase, it.Worker, it.Reviewer)
 		if it.Phase == state.PhasePROpen && it.Reviewer == "" {
-			reason := e.lastCap.Reason
-			if e.gateReason != "" {
-				reason = e.gateReason
-			}
-			why += fmt.Sprintf("; no reviewer could start (capacity: %s)", reason)
+			why += fmt.Sprintf("; no reviewer could start (capacity: %s)", cmp.Or(e.gateReason, e.lastCap.Reason))
 		}
 		if a := e.failedIdle(it); a != nil {
 			why += fmt.Sprintf("; %s reported it cannot continue %s ago and was told nothing since: `sup tell %s` to go on, or `sup release %s`",
@@ -182,8 +164,6 @@ func (e *Engine) itemWatchdog(now time.Time) {
 	}
 }
 
-// channelWatchdog alerts the human when the coordinator channel is jammed
-// (decisions waiting too long) and repeats reminders for escalations.
 func (e *Engine) channelWatchdog(ctx context.Context, now time.Time) {
 	remind := e.Cfg.Timing.Remind.Duration
 	if remind <= 0 {
@@ -195,12 +175,11 @@ func (e *Engine) channelWatchdog(ctx context.Context, now time.Time) {
 		if !m.Closed.IsZero() {
 			continue
 		}
-		if m.Delivered.IsZero() && !e.batched(m, now) { // held-back FYIs wait anyway
+		if m.Delivered.IsZero() && !e.batched(m, now) {
 			pending++
 		}
 		switch {
 		case isLessonsAsk(m):
-			// reminded on its own (askLessons)
 		case m.Escalated:
 			escalated = append(escalated, m)
 		case m.NeedsReply && now.Sub(m.Created) >= 2*remind:
@@ -220,24 +199,15 @@ func (e *Engine) channelWatchdog(ctx context.Context, now time.Time) {
 	}
 	if len(escalated) > 0 && now.Sub(e.St.Notices["human-escalated"]) >= remind {
 		e.St.Notices["human-escalated"] = now
-		_ = e.notify(ctx, fmt.Sprintf("[%s] %d escalation(s) waiting for you", e.Cfg.Team, len(escalated)),
-			oneLine(escalated[0].Text, 160))
+		_ = e.notify(ctx, fmt.Sprintf("[%s] %d escalation(s) waiting for you", e.Cfg.Team, len(escalated)), oneLine(escalated[0].Text, 160))
 	}
 }
 
-// wanted reports whether an issue is in scope for automatic work.
 func (e *Engine) wanted(is tracker.Issue) bool {
-	if e.excluded(is.Labels) {
-		return false
-	}
 	tc := e.Cfg.Tracker
-	if len(tc.IncludeLabels) > 0 && !anyFold(is.Labels, tc.IncludeLabels) {
-		return false
-	}
-	if len(tc.Authors) > 0 && !anyFold([]string{is.Author}, tc.Authors) {
-		return false
-	}
-	return true
+	return e.excludedBy(is.Labels) == "" &&
+		(len(tc.IncludeLabels) == 0 || anyFold(is.Labels, tc.IncludeLabels)) &&
+		(len(tc.Authors) == 0 || anyFold([]string{is.Author}, tc.Authors))
 }
 
 func anyFold(have, want []string) bool {
@@ -251,30 +221,15 @@ func anyFold(have, want []string) bool {
 	return false
 }
 
-func (e *Engine) excluded(labels []string) bool {
-	for _, l := range labels {
-		for _, x := range e.Cfg.Tracker.ExcludeLabels {
-			if strings.EqualFold(l, x) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (e *Engine) hasRole(r string) bool { return e.Roles[r] != nil }
 
-// repickRole follows the labels of an issue that is still waiting for its
-// first worker: a label put on after the issue was filed still picks the
-// role. A role the coordinator chose (sup assign, sup spawn; a Priority item
-// was spawned before RoleChosen existed) stays.
 func (e *Engine) repickRole(it *state.Item, labels []string) {
 	if it.Kind != state.KindIssue || it.RoleChosen || it.Priority || it.Phase != state.PhaseQueued || it.Worker != "" || it.PR > 0 || len(it.WorkerSessions) > 0 {
 		return
 	}
 	r := e.roleFor(labels)
 	if !e.St.RoleChosenKept && r != it.Role {
-		it.RoleChosen = true // state from before RoleChosen: the role may be a `sup assign`
+		it.RoleChosen = true
 		e.logf("%s: keeps its %s (chosen before this version; labels say %s)", it.ID, it.Role, r)
 		return
 	}
@@ -286,21 +241,18 @@ func (e *Engine) repickRole(it *state.Item, labels []string) {
 
 func (e *Engine) roleFor(labels []string) string {
 	for _, l := range labels {
-		if r, ok := e.Cfg.Policy.RoleByLabel[strings.ToLower(l)]; ok {
-			if _, ok := e.Roles[r]; ok {
-				return r
-			}
+		if r, ok := e.Cfg.Policy.RoleByLabel[strings.ToLower(l)]; ok && e.Roles[r] != nil {
+			return r
 		}
 	}
-	if _, ok := e.Roles[e.Cfg.Policy.DefaultRole]; ok {
+	if e.Roles[e.Cfg.Policy.DefaultRole] != nil {
 		return e.Cfg.Policy.DefaultRole
 	}
 	return "coder"
 }
 
 func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now time.Time) {
-	open := map[string]bool{}    // open and in scope
-	anyOpen := map[string]bool{} // open at all
+	open, anyOpen := map[string]bool{}, map[string]bool{}
 	for _, is := range issues {
 		anyOpen[is.Key] = true
 		if !e.wanted(is) {
@@ -316,26 +268,21 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 					is.Key, is.Title, who, is.Key), false)
 				continue
 			}
-		}
-		switch {
-		case it == nil:
 			e.St.Items[id] = &state.Item{ID: id, Kind: state.KindIssue, Key: is.Key, Title: is.Title, URL: is.URL,
 				Role: e.roleFor(is.Labels), Phase: state.PhaseQueued, Created: now, Updated: now}
 			e.updateFromIssue(ctx, e.St.Items[id], is)
 			e.logf("new %s %q", id, is.Title)
+			continue
+		}
+		switch {
 		case !it.Active() && it.PendingClose != "":
-			// finished; we still owe the close (retryCloses), it was not reopened
 		case !it.Active() && now.Sub(it.Closed) > 10*time.Minute:
-			// reopened after we finished it
 			it.Phase, it.PR, it.Rounds, it.Held, it.HeldWhy, it.Respawns = state.PhaseQueued, 0, 0, false, "", 0
-			it.Direction, it.Redo, it.OptionsAt, it.SpelledOut = "", "", 0, false // reopened: what was picked did not settle it
-			it.LeftoverSweep = false
+			it.Direction, it.Redo, it.OptionsAt, it.SpelledOut, it.LeftoverSweep = "", "", 0, false, false
 			it.Title, it.Updated = is.Title, now
 			e.msg(state.MsgFYI, "supervisor", id, fmt.Sprintf("Issue #%s was reopened; re-queued for a %s.", is.Key, it.Role), false)
 		default:
 			e.updateFromIssue(ctx, it, is)
-			// assigned to someone else after it was queued: leave it, unless
-			// the coordinator asked for it explicitly (spawn, takeover)
 			if it.Phase == state.PhaseQueued && it.Worker == "" && !it.Priority && it.Takeover == "" {
 				if busy, who := e.assignedElsewhere(is); busy {
 					delete(e.St.Items, id)
@@ -351,51 +298,32 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 			continue
 		}
 		if it.Phase == state.PhaseQueued && !open[it.Key] && it.Worker == "" {
-			// An explicit request (sup spawn/takeover) for an issue beyond the
-			// list limit stays queued, but only if it is open and in scope
-			// (authors/labels filters still apply).
 			if it.Priority && !anyOpen[it.Key] {
 				is, err := e.Tracker.GetIssue(ctx, it.Key)
 				if err != nil {
-					// not confirmed closed or out of scope: keep it, but do
-					// not dispatch it until a lookup confirms it
 					it.LookupFails++
 					e.logf("queued request %s: issue lookup failed: %v (keeping it, not dispatched)", it.ID, err)
 					continue
 				}
 				if is.State == "open" && e.wanted(is) {
 					it.LookupFails = 0
-					e.updateFromIssue(ctx, it, is) // labels too (full-test), not only the open state
+					e.updateFromIssue(ctx, it, is)
 					continue
 				}
 			}
-			delete(e.St.Items, id) // closed or out of scope before we started
+			delete(e.St.Items, id)
 			continue
 		}
-		// Closed outside the workflow. PR-backed items are driven by syncPRs
-		// unless they are stuck (held).
 		if anyOpen[it.Key] {
 			it.LookupFails = 0
 		}
-		if anyOpen[it.Key] || it.Phase == state.PhaseCleanup || (it.PR > 0 && !it.Held) {
-			continue
-		}
-		if e.St.OwnerWait[it.ID] {
-			continue // who owns it is being confirmed: another supervisor may be on it
-		}
-		// Missing from the list is not proof of closure (list limits, paging,
-		// eventual consistency): confirm with the issue itself.
-		if e.issueOpen(ctx, it) {
+		if anyOpen[it.Key] || it.Phase == state.PhaseCleanup || (it.PR > 0 && !it.Held) || e.St.OwnerWait[it.ID] || e.issueOpen(ctx, it) {
 			continue
 		}
 		e.retire(ctx, it, fmt.Sprintf("Issue #%s was closed outside the workflow.", it.Key))
 	}
 }
 
-// issueOpen reports whether an issue missing from the open list may still be
-// open: true unless the tracker says it is not. A failed lookup never retires
-// the item (a rate limit or auth blip must not stop a worker); after repeated
-// failures the coordinator is asked to check (deleted or transferred issue?).
 func (e *Engine) issueOpen(ctx context.Context, it *state.Item) bool {
 	is, err := e.Tracker.GetIssue(ctx, it.Key)
 	if err != nil {
@@ -413,19 +341,13 @@ func (e *Engine) issueOpen(ctx context.Context, it *state.Item) bool {
 	return is.State == "open"
 }
 
-// retire ends an item that no longer needs work: the reviewer is released,
-// and a live worker is asked to clean up first.
 func (e *Engine) retire(ctx context.Context, it *state.Item, why string) {
 	it.Held, it.HeldWhy = false, ""
 	if rv := e.St.Agents[it.Reviewer]; rv != nil {
 		e.release(ctx, rv, "item retired")
 	}
 	it.Reviewer = ""
-	for _, m := range e.St.OpenMessages() {
-		if m.ItemID == it.ID && m.NeedsReply {
-			m.Closed, m.Resolution = e.Now(), "item retired"
-		}
-	}
+	e.closeMsgs("item retired", func(m *state.Message) bool { return m.ItemID == it.ID && m.NeedsReply })
 	if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready {
 		it.Phase = state.PhaseCleanup
 		note := e.cleanupHandoff(ctx, cd, "[supervisor] "+why+" Stop working on it. Clean up every resource you created for it."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.")
@@ -433,7 +355,7 @@ func (e *Engine) retire(ctx context.Context, it *state.Item, why string) {
 		return
 	}
 	if it.WorkerParked {
-		it.Phase = state.PhaseCleanup // dispatch respawns the parked worker to clean up
+		it.Phase = state.PhaseCleanup
 		e.msg(state.MsgFYI, "supervisor", it.ID, why+" Its worker was parked for capacity; it is respawned to clean up.", false)
 		return
 	}
@@ -442,11 +364,10 @@ func (e *Engine) retire(ctx context.Context, it *state.Item, why string) {
 }
 
 func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
-	openPR := map[int]tracker.PR{}
+	openPR, linked := map[int]tracker.PR{}, map[int]*state.Item{}
 	for _, p := range prs {
 		openPR[p.Number] = p
 	}
-	linked := map[int]*state.Item{}
 	for _, it := range e.St.Items {
 		if it.PR > 0 && it.Active() {
 			linked[it.PR] = it
@@ -456,27 +377,22 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 	for _, p := range prs {
 		if li := linked[p.Number]; li != nil || p.Draft {
 			if li != nil && li.Kind == state.KindPR {
-				e.adoptExternal(ctx, li, p) // seen before its issue: link it now
+				e.adoptExternal(ctx, li, p)
 			}
 			continue
 		}
-		// recover a lost link: our coders push sup/<item-id>. The branch name
-		// alone proves nothing (anyone can name a fork branch that way): only
-		// a same-repo PR opened by our own account is adopted.
-		if strings.HasPrefix(p.HeadRef, "sup/") {
-			if it := e.St.Items[strings.TrimPrefix(p.HeadRef, "sup/")]; it != nil && it.Active() && it.PR == 0 && e.St.OwnerWait[it.ID] {
-				continue // who owns it is being confirmed: no linking either way until then
-			}
-			if it := e.St.Items[strings.TrimPrefix(p.HeadRef, "sup/")]; it != nil && it.Active() && it.PR == 0 {
+		if id, ok := strings.CutPrefix(p.HeadRef, "sup/"); ok {
+			if it := e.St.Items[id]; it != nil && it.Active() && it.PR == 0 {
+				if e.St.OwnerWait[it.ID] {
+					continue
+				}
 				why := e.foreignPR(p, true)
 				if why == "" {
 					it.PR = p.Number
 					delete(e.St.Notices, "adopt-wait-"+it.ID)
-					// the PR exists: nobody needs to (re)implement it
 					if it.Worker == "" && (it.Phase == state.PhaseWorking || it.Phase == state.PhaseQueued) {
 						it.Phase = state.PhasePROpen
 					} else if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready && it.Phase == state.PhaseWorking {
-						// a coder started before the PR was known to be ours
 						e.logf("%s: adopted PR #%d while %s works on it", it.ID, p.Number, cd.Name)
 						e.handoff(ctx, cd, fmt.Sprintf("[supervisor] Open PR #%d (branch %s) is already the PR for %s. Do not open another one: "+
 							"continue on that branch, make sure it fulfils the issue, push, then run `sup report pr --pr %d`.", p.Number, p.HeadRef, it.ID, p.Number))
@@ -484,8 +400,6 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 					continue
 				}
 				if e.codeLogin == "" && !p.CrossRepo {
-					// whether we opened it cannot be told yet: neither adopt it
-					// nor start a coder that would redo the work (needs skips it)
 					e.adoptWait[it.ID] = p.Number
 					e.notice("adopt-wait-"+it.ID, time.Hour, state.MsgFYI, it.ID, fmt.Sprintf(
 						"%s waits: open PR #%d is on its branch %s, but whether this account opened it cannot be checked yet (the code-host login is unknown; it is looked up again every minute). No coder starts meanwhile.",
@@ -495,30 +409,24 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 				e.notice("adopt-"+strconv.Itoa(p.Number), 0, state.MsgFYI, it.ID, fmt.Sprintf(
 					"Open PR #%d uses branch %s, which looks like %s's, but it was not adopted: %s. It is handled as an external PR.",
 					p.Number, p.HeadRef, it.ID, why), false)
-				// fall through: the normal external-PR handling applies
+			} else if it != nil && !it.Active() && e.directionMissing(it) {
+				key := strconv.Itoa(p.Number)
+				if !e.St.SeenPRs[key] {
+					e.St.SeenPRs[key] = true
+					e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
+						"Open PR #%d (branch %s) holds a design for %s that no human picked, and that item is closed. "+
+							"Close the PR via the tracker CLI (the current design stays), then `sup ack <this id>`.", p.Number, p.HeadRef, it.ID), true)
+				}
+				continue
 			}
 		}
 		key := strconv.Itoa(p.Number)
-		if it := e.St.Items[strings.TrimPrefix(p.HeadRef, "sup/")]; strings.HasPrefix(p.HeadRef, "sup/") && it != nil && !it.Active() && e.directionMissing(it) {
-			// a design nobody picked, of an item closed meanwhile (the human
-			// kept the current design): never reviewed and merged as external
-			if !e.St.SeenPRs[key] {
-				e.St.SeenPRs[key] = true
-				e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
-					"Open PR #%d (branch %s) holds a design for %s that no human picked, and that item is closed. "+
-						"Close the PR via the tracker CLI (the current design stays), then `sup ack <this id>`.", p.Number, p.HeadRef, it.ID), true)
-			}
-			continue
-		}
 		if e.Cfg.Policy.ReviewExternalPRs {
-			id := "pr-" + key
-			if e.St.Items[id] == nil {
+			if id := "pr-" + key; e.St.Items[id] == nil {
 				e.St.Items[id] = &state.Item{ID: id, Kind: state.KindPR, Key: key, PR: p.Number, Title: p.Title, URL: p.URL,
 					Role: "coder", Phase: state.PhasePROpen, Created: now, Updated: now, Base: e.ownBase(p.BaseRef)}
 			}
-			continue
-		}
-		if !e.St.SeenPRs[key] {
+		} else if !e.St.SeenPRs[key] {
 			e.St.SeenPRs[key] = true
 			e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
 				"Open PR #%d %q (branch %s) is not managed by the supervisor. Every PR must be closed for the team to finish. "+
@@ -526,22 +434,11 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 				p.Number, p.Title, p.HeadRef, p.Number), true)
 		}
 	}
-	// PRs of in-flight items that are no longer open
 	for _, it := range e.St.Items {
-		if it.PR == 0 || !it.Active() || strings.HasPrefix(it.HeldWhy, fmt.Sprintf("PR #%d closed", it.PR)) {
+		if it.PR == 0 || !it.Active() || strings.HasPrefix(it.HeldWhy, fmt.Sprintf("PR #%d closed", it.PR)) || e.St.OwnerWait[it.ID] {
 			continue
 		}
-		if e.St.OwnerWait[it.ID] {
-			// who owns it is being confirmed since `sup online`: nothing is
-			// closed or moved on until then (as for its workers' reports)
-			continue
-		}
-		if _, ok := openPR[it.PR]; ok {
-			continue
-		}
-		switch it.Phase {
-		case state.PhasePROpen, state.PhaseReviewing, state.PhaseFixing, state.PhaseChoosing:
-		default:
+		if _, ok := openPR[it.PR]; ok || !(conflictPhases[it.Phase] || it.Phase == state.PhaseChoosing) {
 			continue
 		}
 		p, err := e.Tracker.GetPR(ctx, it.PR)
@@ -551,9 +448,6 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 		switch p.State {
 		case "merged":
 			if rv := e.St.Agents[it.Reviewer]; rv != nil && rv.Expecting {
-				// the reviewer may be about to report it. Not if it went in at
-				// a head the reviewer never reviewed (its merge is pinned to
-				// the reviewed commit), and not forever.
 				reviewed := it.ReviewSHA == "" || p.HeadSHA == "" || p.HeadSHA == it.ReviewSHA
 				if it.MergeSeen.IsZero() {
 					it.MergeSeen = now
@@ -563,14 +457,12 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 				}
 			}
 			e.logf("%s: PR #%d merged outside the workflow", it.ID, it.PR)
-			switch {
-			case it.ReviewSHA != "" && p.HeadSHA != "" && p.HeadSHA != it.ReviewSHA:
+			if it.ReviewSHA != "" && p.HeadSHA != "" && p.HeadSHA != it.ReviewSHA {
 				e.msg(state.MsgFailed, "supervisor", it.ID, fmt.Sprintf("PR #%d was merged outside the review flow at head %s, but the last review covered %s: the commits %s..%s went in unreviewed. "+
 					"Review them (`git log -p %s..%s`) and fix forward or revert.", it.PR, short(p.HeadSHA), short(it.ReviewSHA),
 					short(it.ReviewSHA), short(p.HeadSHA), it.ReviewSHA, p.HeadSHA), true)
 			}
-			e.baseSyncDue, e.conflictDue = true, true
-			it.Merged, it.MergedSHA = true, p.HeadSHA
+			e.baseSyncDue, e.conflictDue, it.Merged, it.MergedSHA = true, true, true, p.HeadSHA
 			e.deleteMergedBranch(p)
 			closeNote := e.closeIssue(ctx, it, fmt.Sprintf("Resolved by PR #%d (closed by supervisor).", it.PR))
 			e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf("PR #%d was merged outside the review flow; moving to cleanup.%s", it.PR, closeNote), false)
@@ -580,7 +472,7 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			it.Phase = state.PhaseCleanup
 			if cd := e.St.Agents[it.Worker]; cd != nil && cd.Ready {
 				e.cleanupHandoff(ctx, cd, fmt.Sprintf("[supervisor] PR #%d was merged. Clean up every resource you created for this work."+leaveScratch+" Then run `sup report cleaned -m \"...\"`.", it.PR))
-			} else if !it.WorkerParked { // a parked worker is respawned to clean up
+			} else if !it.WorkerParked {
 				e.finish(ctx, it)
 			}
 		case "closed":
@@ -596,13 +488,12 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 	}
 }
 
-// need is one worker the workflow requires right now.
 type need struct {
 	it       *state.Item
 	role     string
-	slot     string // worker|reviewer
+	slot     string
 	prio     int
-	inFlight bool // work already under way (reviewer, replacement worker): not gated by max_agents
+	inFlight bool
 	deps     depState
 }
 
@@ -610,42 +501,23 @@ func (e *Engine) needs() []need {
 	var out []need
 	for i, it := range e.St.SortedItems() {
 		if !it.Active() || it.Held || it.Foreign != nil || e.St.OwnerWait[it.ID] || it.BaseWhy != "" && it.Phase != state.PhaseCleanup {
-			continue // (no new worker on an item whose owner, or branch, is unconfirmed; cleanup is past the branch)
+			continue
 		}
 		base := i + 10
 		switch it.Phase {
 		case state.PhaseQueued:
-			if it.Worker != "" {
+			if it.Worker != "" || (!it.Priority && (!e.Cfg.Policy.AutoDispatch || e.St.Paused || !e.trackerOK)) ||
+				(it.Kind == state.KindIssue && (!e.trackerOK || it.LookupFails > 0)) || e.adoptWait[it.ID] != 0 {
 				continue
-			}
-			if !it.Priority && (!e.Cfg.Policy.AutoDispatch || e.St.Paused || !e.trackerOK) {
-				continue
-			}
-			// an issue is dispatched only once the tracker confirmed it is open
-			// and in scope; an explicit request does not skip that
-			if it.Kind == state.KindIssue && (!e.trackerOK || it.LookupFails > 0) {
-				continue
-			}
-			if e.adoptWait[it.ID] != 0 {
-				continue // an open PR on its branch may be ours (see syncPRs)
 			}
 			p := base + 1000
 			if it.Priority {
 				p = base + 500
 			}
-			// waiting for its dependencies (or their read, see checkDeps): listed, not started
 			out = append(out, need{it: it, role: it.Role, slot: "worker", prio: p, deps: e.depState(it)})
 		case state.PhaseWorking, state.PhaseFixing, state.PhaseCleanup:
-			if it.Worker == "" {
-				if e.adoptWait[it.ID] != 0 {
-					continue // a replacement would redo a PR that may be ours (see syncPRs)
-				}
-				role := it.Role
-				if it.Kind == state.KindPR || role == "" {
-					role = "coder"
-				}
-				// (it may have stopped to wait for other issues, or one was marked since)
-				out = append(out, need{it: it, role: role, slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
+			if it.Worker == "" && e.adoptWait[it.ID] == 0 {
+				out = append(out, need{it: it, role: workerRole(it), slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
 			}
 		case state.PhasePROpen, state.PhaseReviewing:
 			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) && !e.directionMissing(it) && e.reviewWait(it) == "" {
@@ -657,10 +529,6 @@ func (e *Engine) needs() []need {
 	return out
 }
 
-// dispatch starts workers for current needs, as the slot budget allows.
-// max_agents only gates *new* items: agents an in-flight item needs
-// (reviewer, replacement worker) are gated by CPU/memory alone. Otherwise
-// workers waiting for review could hold every slot and deadlock the team.
 func (e *Engine) dispatch(ctx context.Context, sample capacity.Sample) {
 	if e.draining {
 		return
@@ -693,9 +561,6 @@ func (e *Engine) dispatch(ctx context.Context, sample capacity.Sample) {
 	}
 }
 
-// noWorkspace: dispatch found no herdr workspace to start agents in (no
-// coordinator, and the daemon runs outside herdr). The work waits; the
-// human is told, since the coordinator is what is missing.
 func (e *Engine) noWorkspace(ctx context.Context, waiting int) {
 	now := e.Now()
 	if now.Sub(e.St.Notices["no-workspace"]) < 30*time.Minute {
@@ -711,7 +576,7 @@ func (e *Engine) watchdog(now time.Time) {
 	active, held, queued := 0, 0, 0
 	var heldList []string
 	for _, it := range e.St.SortedItems() {
-		if !it.Active() || it.Retro { // (a retro looks back: the team's work is done without it)
+		if !it.Active() || it.Retro {
 			continue
 		}
 		active++
@@ -747,33 +612,25 @@ func (e *Engine) watchdog(now time.Time) {
 	if e.lastCap.Slots == 0 {
 		why = append(why, "no capacity: "+e.lastCap.Reason)
 	}
-	if len(why) == 0 {
-		return // dispatch will pick things up next pass
+	if len(why) > 0 {
+		e.notice("team-idle", e.Cfg.Timing.Remind.Duration, state.MsgIdle, "", fmt.Sprintf(
+			"%d open item(s) but no worker is running. Reasons:\n- %s\nUnblock the team (unhold/resume/spawn/answer) or escalate what truly needs a human.",
+			active, strings.Join(why, "\n- ")), true)
 	}
-	e.notice("team-idle", e.Cfg.Timing.Remind.Duration, state.MsgIdle, "", fmt.Sprintf(
-		"%d open item(s) but no worker is running. Reasons:\n- %s\nUnblock the team (unhold/resume/spawn/answer) or escalate what truly needs a human.",
-		active, strings.Join(why, "\n- ")), true)
 }
 
-// mergeReportWait: how long a merge seen on the tracker waits for the
-// reviewer's own `report merged` before it is handled as merged outside.
-var mergeReportWait = 10 * time.Minute
-
-// adoptExternal links a PR that was taken as external (its pr-N item came
-// before the issue item) to the issue whose sup/<item> branch it is on, once
-// it passes the same checks as any adoption. The review goes on in the
-// issue item. Caller holds e.mu.
 func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.PR) {
-	if !strings.HasPrefix(p.HeadRef, "sup/") {
+	id, ok := strings.CutPrefix(p.HeadRef, "sup/")
+	if !ok {
 		return
 	}
-	it := e.St.Items[strings.TrimPrefix(p.HeadRef, "sup/")]
+	it := e.St.Items[id]
 	if it == nil || !it.Active() || it.PR != 0 || it.Kind != state.KindIssue || e.St.OwnerWait[it.ID] {
-		return // (owner unconfirmed: linked once it is)
+		return
 	}
-	if why := e.foreignPR(p, true); why != "" {
+	if e.foreignPR(p, true) != "" {
 		if e.codeLogin == "" && !p.CrossRepo {
-			e.adoptWait[it.ID] = p.Number // maybe ours: no coder until we know
+			e.adoptWait[it.ID] = p.Number
 		}
 		return
 	}
@@ -781,33 +638,26 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 		if m := e.notice("adopt-ext-"+ext.ID, 0, state.MsgFYI, it.ID, fmt.Sprintf(
 			"PR #%d (handled as %s) is on %s's branch %s, but both have a worker (%s, %s); not merging them. Release one (`sup release`).",
 			p.Number, ext.ID, it.ID, p.HeadRef, ext.Worker, it.Worker), false); m != nil {
-			m.Immediate = true // stuck until the coordinator releases one
+			m.Immediate = true
 		}
 		return
 	}
 	e.logf("%s: PR #%d was taken as external (%s); it is this issue's PR", it.ID, p.Number, ext.ID)
 	it.PR = p.Number
 	delete(e.St.Notices, "adopt-wait-"+it.ID)
-	coder := e.St.Agents[it.Worker]
-	if coder != nil && coder.Ready && it.Phase == state.PhaseWorking {
-		// a coder started meanwhile: it continues on the PR; review restarts when it reports
+	if coder := e.St.Agents[it.Worker]; coder != nil && coder.Ready && it.Phase == state.PhaseWorking {
 		if rv := e.St.Agents[ext.Reviewer]; rv != nil {
 			e.release(ctx, rv, "PR now belongs to "+it.ID)
 		}
 		e.handoff(ctx, coder, fmt.Sprintf("[supervisor] Open PR #%d (branch %s) is already the PR for %s. Do not open another one: "+
 			"continue on that branch, make sure it fulfils the issue, push, then run `sup report pr --pr %d`.", p.Number, p.HeadRef, it.ID, p.Number))
 	} else {
-		it.Phase = ext.Phase
+		it.Phase, it.Reviewer, it.Rounds, it.Tally, it.Findings = ext.Phase, ext.Reviewer, ext.Rounds, ext.Tally, ext.Findings
+		it.ReviewSHA, it.ReviewMark, it.ReviewMarked, it.ReviewedSHA, it.ReviewedBy, it.RoundMoved, it.ScopeBase = ext.ReviewSHA, ext.ReviewMark, ext.ReviewMarked, ext.ReviewedSHA, ext.ReviewedBy, ext.RoundMoved, ext.ScopeBase
 		if ext.Held {
 			it.Held, it.HeldWhy = true, ext.HeldWhy
 		}
-		it.Reviewer, it.Rounds, it.Tally, it.Findings = ext.Reviewer, ext.Rounds, ext.Tally, ext.Findings
-		it.ReviewSHA, it.ReviewMark, it.ReviewMarked = ext.ReviewSHA, ext.ReviewMark, ext.ReviewMarked
-		it.ReviewedSHA, it.ReviewedBy, it.RoundMoved = ext.ReviewedSHA, ext.ReviewedBy, ext.RoundMoved
-		it.ScopeBase = ext.ScopeBase
-		if it.Worker == "" {
-			it.Worker = ext.Worker
-		}
+		it.Worker = cmp.Or(it.Worker, ext.Worker)
 		it.WorkerSessions = append(it.WorkerSessions, ext.WorkerSessions...)
 		it.WorkerNames = append(it.WorkerNames, ext.WorkerNames...)
 		it.ReviewerNames = append(it.ReviewerNames, ext.ReviewerNames...)

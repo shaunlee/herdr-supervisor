@@ -371,3 +371,38 @@ pick_direction = false
 		t.Fatal("built-in default wrong")
 	}
 }
+
+func TestLoadReturnsNilOnError(t *testing.T) {
+	g := t.TempDir()
+	t.Setenv("SUP_CONFIG_HOME", g)
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte("[machine]\nmax_agents_total = 4\n[timing]\npoll = \"bogus\"\n"), 0o644)
+	if c, err := LoadGlobal(); err == nil || c != nil {
+		t.Fatalf("LoadGlobal bad config: c=%+v err=%v, want nil + error", c, err)
+	}
+	os.WriteFile(filepath.Join(g, "config.toml"), []byte(""), 0o644)
+	root := filepath.Join(t.TempDir(), "repo-bad")
+	os.MkdirAll(filepath.Join(root, Dir), 0o755)
+	os.WriteFile(Path(root), []byte("[timing]\npoll = \"0s\"\n"), 0o644)
+	if c, err := Load(root); err == nil || c != nil {
+		t.Fatalf("Load invalid config: c=%+v err=%v, want nil + error", c, err)
+	}
+}
+
+// The configs `sup init` writes show the keys people set by hand: they are
+// the documentation at hand when editing one.
+func TestTemplatesDocumentTheKeys(t *testing.T) {
+	for name, want := range map[string][]string{
+		"repo":   {"[policy.role_by_label]", "[roles.default]", "[roles.reviewer]", "max_agents", "pick_direction", "effort", "args"},
+		"global": {"0 = no total cap", "Key: absolute repo path", "1-min load / CPU count", "estimated RAM per agent", "at most this many of the role at once"},
+	} {
+		text := Template
+		if name == "global" {
+			text = GlobalTemplate
+		}
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s template does not mention %s", name, w)
+			}
+		}
+	}
+}

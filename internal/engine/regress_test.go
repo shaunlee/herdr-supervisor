@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -368,5 +369,47 @@ func TestSessionModelFollowsTheTranscript(t *testing.T) {
 	write("a", "model-new") // found first now
 	if m := sessionModel("sess-moved"); m != "model-new" {
 		t.Fatalf("got %q from the old transcript, want model-new", m)
+	}
+}
+
+func TestWaitLimitFallsBackOnNegativeDuration(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Timing.WaitLabel.Duration = -time.Hour })
+	if got := x.e.waitLimit(); got != 7*24*time.Hour {
+		t.Fatalf("waitLimit = %v, want 168h", got)
+	}
+}
+
+// An agent kind with no settings, flags or role args still gets an args
+// list, never nil: herdr rejects "args":null and the agent would not start.
+func TestAgentArgsNeverNil(t *testing.T) {
+	x := newHarness(t, nil)
+	b, err := json.Marshal(x.e.agentArgs(config.Pick{Agent: "no-such-kind"}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "[]" {
+		t.Fatalf("args sent as %s", b)
+	}
+}
+
+// A directory that cannot be read is not known to be empty: it stays.
+func TestRemoveEmptyDirsKeepsWhatItCannotRead(t *testing.T) {
+	root := t.TempDir()
+	locked, open := filepath.Join(root, "locked"), filepath.Join(root, "open")
+	for _, d := range []string{locked, open} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	removeEmptyDirs(root)
+	if _, err := os.Lstat(open); !os.IsNotExist(err) {
+		t.Fatalf("empty directory kept: %v", err)
+	}
+	if _, err := os.Lstat(locked); err != nil {
+		t.Fatalf("unreadable directory removed: %v", err)
 	}
 }

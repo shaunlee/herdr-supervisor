@@ -107,3 +107,21 @@ func TestStampOfUnstamped(t *testing.T) {
 		t.Fatalf("outside a repo: %q", got)
 	}
 }
+
+// A name found only through "." in PATH is not taken for this binary: the
+// running executable is.
+func TestSelfPathIgnoresADotInPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sup-selfpath"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", ".")
+	old := os.Args[0]
+	os.Args[0] = "sup-selfpath"
+	defer func() { os.Args[0] = old }()
+	want, _ := os.Executable()
+	if got := SelfPath(); got != want {
+		t.Fatalf("SelfPath %q, want the running executable %q", got, want)
+	}
+}
