@@ -254,7 +254,10 @@ func Load(root string) (*Config, error) {
 		return nil, err
 	}
 	c.Machine, c.Root = machine, root
-	return c, c.Validate()
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 func (c *Config) Validate() error {
@@ -287,7 +290,10 @@ func (c *Config) Validate() error {
 
 func LoadGlobal() (*Config, error) {
 	c := Default("")
-	return c, overlay(c, GlobalPath())
+	if err := overlay(c, GlobalPath()); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // mergeDefined copies every struct field whose TOML key was defined in md.

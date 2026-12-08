@@ -114,7 +114,8 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 
 func call[T any](c *Client, ctx context.Context, method string, p map[string]any) (T, error) {
 	var out T
-	return out, c.Call(ctx, method, p, &out)
+	err := c.Call(ctx, method, p, &out)
+	return out, err
 }
 
 func opt(p map[string]any, kv ...any) map[string]any {

@@ -163,7 +163,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			e.deferSpawn(name, prevPhase, "")
 			e.logf("spawn %s cancelled before claiming: its item is on hold, offline or no longer needs it", name)
 			return
-		case errors.As(err, &ue) || errors.As(err, &asg):
+		case errors.As(err, &ue):
 			e.deferSpawn(name, prevPhase, err.Error())
 			return
 		case errors.As(err, &ae):
@@ -172,6 +172,9 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			return
 		case err != nil && (e.Cfg.Policy.Mode == "team" || errors.Is(err, errNoLogin)):
 			e.deferSpawn(name, prevPhase, "claim failed: "+err.Error())
+			return
+		case errors.As(err, &asg):
+			e.deferSpawn(name, prevPhase, err.Error())
 			return
 		case err != nil:
 			e.logf("claim issue #%s: %v (solo mode: continuing)", p.item.Key, err)

@@ -34,7 +34,7 @@ func (m *Manager) git(ctx context.Context, args ...string) (string, error) {
 	return gitIn(ctx, m.Root, args...)
 }
 func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
-	out, _, err := gitCode(ctx, dir, args...)
+	out, err := gitRaw(ctx, dir, args...)
 	return strings.TrimSpace(out), err
 }
 func gitRaw(ctx context.Context, dir string, args ...string) (string, error) {

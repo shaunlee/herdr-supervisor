@@ -370,3 +370,10 @@ func TestSessionModelFollowsTheTranscript(t *testing.T) {
 		t.Fatalf("got %q from the old transcript, want model-new", m)
 	}
 }
+
+func TestWaitLimitFallsBackOnNegativeDuration(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Timing.WaitLabel.Duration = -time.Hour })
+	if got := x.e.waitLimit(); got != 7*24*time.Hour {
+		t.Fatalf("waitLimit = %v, want 168h", got)
+	}
+}

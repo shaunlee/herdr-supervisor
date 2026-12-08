@@ -331,7 +331,7 @@ func (e *Engine) classifyOpen(issues []tracker.Issue) []OpenIssue {
 }
 
 func (e *Engine) waitLimit() time.Duration {
-	return cmp.Or(e.Cfg.Timing.WaitLabel.Duration, 7*24*time.Hour)
+	return positive(e.Cfg.Timing.WaitLabel.Duration, 7*24*time.Hour)
 }
 
 func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {

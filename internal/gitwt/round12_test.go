@@ -130,3 +130,13 @@ func TestUntrackedInTheWayWhenTheTrackedListFails(t *testing.T) {
 		t.Fatalf("in the way: %q, want the reason git could not tell", got)
 	}
 }
+
+// A failed git command returns empty output even when git echoed the ref to stdout.
+func TestGitInClearsStdoutOnError(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	m := &Manager{Root: dir, Dir: filepath.Join(dir, ".supervisor", "worktrees")}
+	if sha, err := m.Head(ctx, dir); err == nil || sha != "" {
+		t.Fatalf("unborn HEAD: got sha=%q err=%v, want empty sha + error", sha, err)
+	}
+}

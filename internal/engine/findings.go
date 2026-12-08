@@ -837,7 +837,10 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 		return true
 	}
 	changed, failed := map[string][][2]int{}, map[string]bool{}
-	own, _ := e.WT.MergeBase(ctx, e.baseRefOf(it), it.ReviewSHA)
+	own := ""
+	if mb, err := e.WT.MergeBase(ctx, e.baseRefOf(it), it.ReviewSHA); err == nil {
+		own = mb
+	}
 	var bad []string
 	for i, f := range fs {
 		c, ok := cited[i]
