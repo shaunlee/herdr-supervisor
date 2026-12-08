@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,11 +15,35 @@ import (
 	"github.com/shaun/supervisor/internal/tracker"
 )
 
-// Claims make ownership explicit on the tracker: every implementer assigns
-// the issue to the logged-in account and posts a claim comment naming its
-// agent + session; PRs get the same for the coder and the reviewer. Other
-// sup instances (another machine, another person) read those claims and stay
-// away, and stale claims are offered for takeover.
+const (
+	whoamiRetry  = time.Minute
+	beatChoosing = "choosing"
+)
+
+var (
+	errNoLogin      = errors.New("own tracker login unknown (whoami failed); claims cannot be verified yet")
+	claimRetryDelay = 2 * time.Second
+)
+
+type who struct {
+	name, role, session string
+	cli, model, effort  string
+}
+
+type assignedError struct{ who string }
+type unconfirmedError struct{ err error }
+type assignError struct {
+	what string
+	err  error
+}
+
+func (a *assignedError) Error() string { return "issue is assigned to " + a.who }
+func (u *unconfirmedError) Error() string {
+	return fmt.Sprintf("claim posted but not confirmed: %v", u.err)
+}
+func (a *assignError) Error() string {
+	return fmt.Sprintf("could not assign %s to this account: %v", a.what, a.err)
+}
 
 func (e *Engine) claimer() tracker.Claimer {
 	if !e.Cfg.Policy.Claims {
@@ -32,22 +58,12 @@ func (e *Engine) claimFor(agent, role, session, st, note, supersedes string) tra
 		Session: session, State: st, Note: note, Supersedes: supersedes}
 }
 
-// who identifies the agent a claim is made for.
-type who struct {
-	name, role, session string
-	cli, model, effort  string
-}
-
-// claimWith is claimFor plus the agent's CLI, model and thinking level.
 func (e *Engine) claimWith(w who, st, note, supersedes string) tracker.Claim {
 	c := e.claimFor(w.name, w.role, w.session, st, note, supersedes)
 	c.CLI, c.Model, c.Effort = w.cli, w.model, w.effort
 	return c
 }
 
-// issueClaims reads the claims on an issue, keeping only trustworthy ones
-// (see tracker.TrustClaims). Trusted authors: our login, tracker.claim_authors,
-// and the issue's current assignees. Network calls; run without e.mu.
 func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
 	cs, err := cl.Comments(ctx, "issue", key)
 	if err != nil {
@@ -55,8 +71,6 @@ func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string
 	}
 	is, err := e.Tracker.GetIssue(ctx, key)
 	if err != nil {
-		// without the assignees a teammate's claim would look untrusted (and
-		// "released"): no verdict this round
 		return nil, tracker.Issue{}, err
 	}
 	e.mu.Lock()
@@ -66,22 +80,14 @@ func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string
 	for _, a := range e.Cfg.Tracker.ClaimAuthors {
 		trusted[strings.ToLower(a)] = true
 	}
-	if login != "" { // unknown login: only the configured claim_authors count
+	if login != "" {
 		for _, a := range is.Assignees {
 			trusted[strings.ToLower(a)] = true
 		}
 	}
-	claims := tracker.TrustClaims(tracker.ParseClaims(cs), self, login, func(l string) bool { return trusted[strings.ToLower(l)] })
-	return claims, is, nil
+	return tracker.TrustClaims(tracker.ParseClaims(cs), self, login, func(l string) bool { return trusted[strings.ToLower(l)] }), is, nil
 }
 
-// whoamiRetry: how often a failed identity lookup is tried again.
-const whoamiRetry = time.Minute
-
-// whoami learns who we are. The issue-tracker login (claims, assignees) is
-// looked up only with claims on; the code-host login (who opened a PR, needed
-// to re-link our own PRs) always. A failed lookup is retried every few
-// minutes, each part on its own (Jira: account id ok, code host down).
 func (e *Engine) whoami(ctx context.Context) {
 	w, ok := e.Tracker.(interface {
 		Whoami(context.Context) (string, error)
@@ -90,8 +96,7 @@ func (e *Engine) whoami(ctx context.Context) {
 		return
 	}
 	e.mu.Lock()
-	needLogin := e.claimer() != nil && e.login == ""
-	needCode := e.codeLogin == ""
+	needLogin, needCode := e.claimer() != nil && e.login == "", e.codeLogin == ""
 	due := (needLogin || needCode) && (e.lastWhoami.IsZero() || e.Now().Sub(e.lastWhoami) >= whoamiRetry)
 	if due {
 		e.lastWhoami = e.Now()
@@ -105,21 +110,18 @@ func (e *Engine) whoami(ctx context.Context) {
 		CodeWhoami(context.Context) (string, error)
 	})
 	if needLogin || (needCode && !jira) {
-		l, err := w.Whoami(ctx)
-		if err != nil {
+		if l, err := w.Whoami(ctx); err != nil {
 			e.logf("whoami: %v", err)
 		} else {
 			if needLogin {
 				login = l
 			}
 			if !jira {
-				code = l // the tracker is the code host
+				code = l
 			}
 		}
 	}
 	if needCode && jira {
-		// Jira's account id is no code-host login: PR authors are checked
-		// against the code host's own identity
 		c, err := ch.CodeWhoami(ctx)
 		if err != nil {
 			e.logf("code host whoami: %v (retrying in %s)", err, whoamiRetry)
@@ -127,24 +129,14 @@ func (e *Engine) whoami(ctx context.Context) {
 		code = c
 	}
 	e.mu.Lock()
-	if login != "" {
-		e.login = login
-	}
-	if code != "" {
-		e.codeLogin = code
-	}
+	e.login, e.codeLogin = cmp.Or(login, e.login), cmp.Or(code, e.codeLogin)
 	e.mu.Unlock()
 }
 
-// foreignPR says why a PR must not be treated as the team's own work for an
-// item ("" = it may be): fork PRs never are, and with a known login neither
-// are PRs opened by another account. strict also refuses when our login is
-// unknown (adopting a PR by its branch name alone, nothing else vouches for it).
 func (e *Engine) foreignPR(p tracker.PR, strict bool) string {
-	if p.CrossRepo {
-		return fmt.Sprintf("PR #%d comes from a fork", p.Number)
-	}
 	switch {
+	case p.CrossRepo:
+		return fmt.Sprintf("PR #%d comes from a fork", p.Number)
 	case e.codeLogin != "" && p.Author != "" && !strings.EqualFold(p.Author, e.codeLogin):
 		return fmt.Sprintf("PR #%d was opened by %s, not by this account (%s)", p.Number, p.Author, e.codeLogin)
 	case strict && (e.codeLogin == "" || p.Author == ""):
@@ -153,19 +145,7 @@ func (e *Engine) foreignPR(p tracker.PR, strict bool) string {
 	return ""
 }
 
-// errNoLogin: claims cannot be judged before we know who we are.
-var errNoLogin = errors.New("own tracker login unknown (whoami failed); claims cannot be verified yet")
-
-// claimIssue claims an issue for an implementer before its agent starts.
-// It returns won=false with the current owner if another instance holds it
-// (also after a lost race: the first active claim wins).
-// assignedError: the issue is assigned to another account.
-type assignedError struct{ who string }
-
-func (a *assignedError) Error() string { return "issue is assigned to " + a.who }
-
 func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes string, explicit bool) (bool, tracker.Claim, int64, error) {
-	agent, role, session := w.name, w.role, w.session
 	cl := e.claimer()
 	if cl == nil {
 		return true, tracker.Claim{}, 0, nil
@@ -181,13 +161,11 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 		return false, tracker.Claim{}, 0, err
 	}
 	if is.State == "closed" {
-		return false, tracker.Claim{}, 0, errSpawnCancelled // closed meanwhile: reconcile finishes it
+		return false, tracker.Claim{}, 0, errSpawnCancelled
 	}
 	if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok && owner.Instance != e.St.Instance && owner.Instance != supersedes {
 		return false, owner, 0, nil
 	}
-	// assigned to someone else since it was queued: an explicit request
-	// (spawn, takeover) may proceed, automatic dispatch may not
 	if !explicit {
 		e.mu.Lock()
 		busy, who := e.assignedElsewhere(is)
@@ -196,8 +174,7 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 			return false, tracker.Claim{}, 0, &assignedError{who}
 		}
 	}
-	// the coder works only on an issue assigned to this account
-	if !e.stillWanted(agent, "worker") {
+	if !e.stillWanted(w.name, "worker") {
 		return false, tracker.Claim{}, 0, errSpawnCancelled
 	}
 	if err := cl.Assign(ctx, "issue", key); err != nil {
@@ -207,12 +184,9 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 	c := e.claimWith(w, "active", "", supersedes)
 	c.Beat, c.Status = e.Now().UTC().Format(time.RFC3339), "working"
 	e.mu.Unlock()
-	if !e.stillWanted(agent, "worker") {
+	if !e.stillWanted(w.name, "worker") {
 		return false, tracker.Claim{}, 0, errSpawnCancelled
 	}
-	// on record (saved) before the claim goes out: whatever happens to it
-	// (it lands after a release, the issue closes meanwhile, this process
-	// dies), settleClaims brings it in line later
 	e.mu.Lock()
 	e.settleLater(key, "")
 	e.save()
@@ -220,9 +194,6 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 	if err := cl.Comment(ctx, "issue", key, tracker.FormatClaim(c)); err != nil {
 		return false, tracker.Claim{}, 0, err
 	}
-	// Re-read: two instances may have claimed at the same time, and the
-	// heartbeat needs our comment's id. Without both confirmed the claim is
-	// not won: a worker without a heartbeat looks abandoned to other machines.
 	var lastErr error
 	for try := 0; try < 3; try++ {
 		if try > 0 {
@@ -238,18 +209,15 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 			continue
 		}
 		if is.State == "closed" {
-			// closed while the claim was being made: no task for it (the
-			// claim is released by settleClaims)
 			return false, tracker.Claim{}, 0, errSpawnCancelled
 		}
-		owner, ok := tracker.Owner(claims, tracker.WorkerRole)
-		if ok && owner.Instance != e.St.Instance {
-			rel := e.claimFor(agent, role, session, "released", fmt.Sprintf("Lost a simultaneous claim to session `%s`; backing off.", owner.Session), "")
+		if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok && owner.Instance != e.St.Instance {
+			rel := e.claimFor(w.name, w.role, w.session, "released", fmt.Sprintf("Lost a simultaneous claim to session `%s`; backing off.", owner.Session), "")
 			_ = cl.Comment(ctx, "issue", key, tracker.FormatClaim(rel))
 			return false, owner, 0, nil
 		}
 		for _, x := range claims {
-			if x.Instance == e.St.Instance && x.Session == session && x.CommentID != 0 {
+			if x.Instance == e.St.Instance && x.Session == w.session && x.CommentID != 0 {
 				return true, tracker.Claim{}, x.CommentID, nil
 			}
 		}
@@ -258,31 +226,13 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 	return false, tracker.Claim{}, 0, &unconfirmedError{lastErr}
 }
 
-// claimRetryDelay spaces re-reads of a just-posted claim.
-var claimRetryDelay = 2 * time.Second
-
-// unconfirmedError: our claim was posted but could not be read back.
-type unconfirmedError struct{ err error }
-
-func (u *unconfirmedError) Error() string {
-	return fmt.Sprintf("claim posted but not confirmed: %v", u.err)
-}
-
-// heartbeat is one claim comment refresh.
 type heartbeat struct {
-	itemID, key string
-	id          int64
-	claim       tracker.Claim
-	sync        bool      // state predates ClaimSynced: merge from the existing comment first
-	prevBeat    time.Time // LastBeat before this batch: put back when the edit is not made
-	beat        time.Time // the LastBeat this batch set
+	itemID, key    string
+	id             int64
+	claim          tracker.Claim
+	sync           bool
+	prevBeat, beat time.Time
 }
-
-// Heartbeats rewrites our active claim comments so other machines can tell a
-// long-running task (tests for hours) from an abandoned claim.
-// beatChoosing: the claim's item waits for a human to pick its design
-// direction. Like "working", that is no abandoned claim, however long.
-const beatChoosing = "choosing"
 
 func underWay(status string) bool { return status == "working" || status == beatChoosing }
 
@@ -301,18 +251,12 @@ func (e *Engine) heartbeats(ctx context.Context) {
 		return
 	}
 	e.mu.Lock()
-	now := e.Now()
-	// offline is judged by `sup offline` calls, not by e.resuming: `sup
-	// online` renews the confirmed claims itself while still resuming
-	gen := e.offlineGen
+	now, gen := e.Now(), e.offlineGen
 	var hbs []heartbeat
 	for _, it := range e.St.SortedItems() {
 		if it.Kind != state.KindIssue || !it.Active() || it.Foreign != nil || it.ClaimComment == 0 ||
-			now.Sub(it.LastBeat) < e.Cfg.Timing.Heartbeat.Duration {
+			now.Sub(it.LastBeat) < e.Cfg.Timing.Heartbeat.Duration || e.St.OwnerWait[it.ID] {
 			continue
-		}
-		if e.St.OwnerWait[it.ID] {
-			continue // not renewed while another supervisor may hold it now: the check decides first
 		}
 		status := "waiting"
 		if a := e.St.Agents[it.Worker]; a != nil && a.Ready {
@@ -326,7 +270,6 @@ func (e *Engine) heartbeats(ctx context.Context) {
 		if it.Held {
 			status = "held"
 		}
-		// keep Supersedes: dropping it would revive the claim we took over
 		c := e.claimWith(who{it.ClaimAgent, it.ClaimRole, it.ClaimSession, it.ClaimCLI, it.ClaimModel, it.ClaimEffort}, "active", "", it.ClaimSupersede)
 		c.Beat, c.Status = now.UTC().Format(time.RFC3339), status
 		hbs = append(hbs, heartbeat{it.ID, it.Key, it.ClaimComment, c, !it.ClaimSynced, it.LastBeat, now})
@@ -335,7 +278,7 @@ func (e *Engine) heartbeats(ctx context.Context) {
 	e.mu.Unlock()
 	for _, hb := range hbs {
 		if hb.sync && !e.syncClaim(ctx, cl, &hb) {
-			continue // could not read our comment: never rewrite it blind
+			continue
 		}
 		if m := sessionModel(hb.claim.Session); m != "" && m != hb.claim.Model {
 			hb.claim.Model = m
@@ -345,10 +288,6 @@ func (e *Engine) heartbeats(ctx context.Context) {
 			}
 			e.mu.Unlock()
 		}
-		// what was true when the batch was made may not be now: an item put
-		// on hold, closed, given up or claimed anew meanwhile (or the team
-		// gone offline) is not written. Its beat is not counted as done
-		// either, so the next round renews it once that clears.
 		e.mu.Lock()
 		it := e.St.Items[hb.itemID]
 		skip := e.St.Offline || e.offlineGen != gen || e.St.OwnerWait[hb.itemID] ||
@@ -357,18 +296,14 @@ func (e *Engine) heartbeats(ctx context.Context) {
 			it.LastBeat = hb.prevBeat
 		}
 		e.mu.Unlock()
-		if skip {
-			continue
-		}
-		if err := cl.EditComment(ctx, "issue", hb.key, hb.id, tracker.FormatClaim(hb.claim)); err != nil {
-			e.logf("heartbeat issue #%s: %v", hb.key, err)
+		if !skip {
+			if err := cl.EditComment(ctx, "issue", hb.key, hb.id, tracker.FormatClaim(hb.claim)); err != nil {
+				e.logf("heartbeat issue #%s: %v", hb.key, err)
+			}
 		}
 	}
 }
 
-// syncClaim fills fields an older sup kept only in the claim comment (state
-// files written before ClaimSupersede/ClaimModel existed), so a heartbeat
-// edit cannot drop them; above all Supersedes, which ends a taken-over claim.
 func (e *Engine) syncClaim(ctx context.Context, cl tracker.Claimer, hb *heartbeat) bool {
 	cs, err := cl.Comments(ctx, "issue", hb.key)
 	if err != nil {
@@ -390,18 +325,10 @@ func (e *Engine) syncClaim(ctx context.Context, cl tracker.Claimer, hb *heartbea
 		e.mu.Unlock()
 		return false
 	}
-	if hb.claim.Supersedes == "" {
-		hb.claim.Supersedes = cur.Supersedes
-	}
-	if hb.claim.Model == "" {
-		hb.claim.Model = cur.Model
-	}
-	if hb.claim.CLI == "" {
-		hb.claim.CLI = cur.CLI
-	}
-	if hb.claim.Effort == "" {
-		hb.claim.Effort = cur.Effort
-	}
+	hb.claim.Supersedes = cmp.Or(hb.claim.Supersedes, cur.Supersedes)
+	hb.claim.Model = cmp.Or(hb.claim.Model, cur.Model)
+	hb.claim.CLI = cmp.Or(hb.claim.CLI, cur.CLI)
+	hb.claim.Effort = cmp.Or(hb.claim.Effort, cur.Effort)
 	e.mu.Lock()
 	if it := e.St.Items[hb.itemID]; it != nil && it.ClaimComment == hb.id {
 		it.ClaimSupersede, it.ClaimModel, it.ClaimSynced = hb.claim.Supersedes, hb.claim.Model, true
@@ -411,15 +338,12 @@ func (e *Engine) syncClaim(ctx context.Context, cl tracker.Claimer, hb *heartbea
 	return true
 }
 
-// claimPR records who works on a PR (coder or reviewer). Best effort.
 func (e *Engine) claimPR(ctx context.Context, pr int, w who, note string) error {
 	cl := e.claimer()
 	if cl == nil || pr <= 0 {
 		return nil
 	}
 	key := fmt.Sprint(pr)
-	// the reviewer works only on a PR assigned to this account, with its
-	// session on record
 	if !e.stillWanted(w.name, "reviewer") {
 		return errSpawnCancelled
 	}
@@ -439,19 +363,6 @@ func (e *Engine) claimPR(ctx context.Context, pr int, w who, note string) error 
 	return nil
 }
 
-// assignError: the issue or PR could not be assigned to this account, so
-// nobody starts on it (a claim is assign + comment).
-type assignError struct {
-	what string
-	err  error
-}
-
-func (a *assignError) Error() string {
-	return fmt.Sprintf("could not assign %s to this account: %v", a.what, a.err)
-}
-
-// releaseIssueClaim marks our claim released (item finished/retired) and
-// has settleClaims make sure it reads so. Caller holds e.mu.
 func (e *Engine) releaseIssueClaim(ctx context.Context, it *state.Item, note string) {
 	cl := e.claimer()
 	if cl == nil || it.Kind != state.KindIssue {
@@ -464,8 +375,6 @@ func (e *Engine) releaseIssueClaim(ctx context.Context, it *state.Item, note str
 	}
 }
 
-// settleLater puts issue key on the list settleClaims checks; a note given
-// replaces the one there. Caller holds e.mu.
 func (e *Engine) settleLater(key, note string) {
 	if e.St.ClaimSettle == nil {
 		e.St.ClaimSettle = map[string]string{}
@@ -475,30 +384,15 @@ func (e *Engine) settleLater(key, note string) {
 	}
 }
 
-// settleClaims brings our claim comments in line with what this instance
-// does: for each issue on the list that is not ours in progress (finished,
-// dropped, closed, or someone else's now), it reads the claims, releases
-// ours when its latest still says active, and drops the issue from the list
-// once a read shows it does not. Every write was checked against our state
-// when made; this catches what slipped between: a claim that landed after
-// its release, a release the tracker refused, a claim posted for an issue
-// closed meanwhile. Caller holds e.mu (tracker reachable, online).
 func (e *Engine) settleClaims(ctx context.Context) {
 	cl := e.claimer()
 	if cl == nil || len(e.St.ClaimSettle) == 0 {
 		return
 	}
-	keys := make([]string, 0, len(e.St.ClaimSettle))
-	for k := range e.St.ClaimSettle {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(e.St.ClaimSettle)) {
 		ours := false
 		for _, it := range e.St.Items {
-			if it.Kind == state.KindIssue && it.Key == key && it.Active() && it.Foreign == nil {
-				ours = true // in progress here: its own steps (heartbeat, finish) speak for it
-			}
+			ours = ours || (it.Kind == state.KindIssue && it.Key == key && it.Active() && it.Foreign == nil)
 		}
 		if ours {
 			continue
@@ -519,11 +413,7 @@ func (e *Engine) settleClaims(ctx context.Context) {
 			delete(e.St.ClaimSettle, key)
 			continue
 		}
-		note := e.St.ClaimSettle[key]
-		if note == "" {
-			note = "This team no longer works on this issue."
-		}
-		rel := e.claimFor("supervisor", "coordinator", "", "released", note, "")
+		rel := e.claimFor("supervisor", "coordinator", "", "released", cmp.Or(e.St.ClaimSettle[key], "This team no longer works on this issue."), "")
 		if err := cl.Comment(ctx, "issue", key, tracker.FormatClaim(rel)); err != nil {
 			e.logf("settle claim issue #%s: release: %v (next time)", key, err)
 			continue
@@ -542,10 +432,6 @@ func describeForeign(f *state.ForeignClaim) string {
 		f.Agent, f.Session, f.Team, f.Host, f.Login, f.At.Format(time.RFC3339))
 }
 
-// assignedElsewhere decides whether a new issue must be left alone because
-// of its assignees: only other accounts block, in solo and team mode alike.
-// An issue assigned to your own account with no agent of this team on it is
-// yours to staff (the mode only matters for other people's work).
 func (e *Engine) assignedElsewhere(is tracker.Issue) (bool, string) {
 	if len(is.Assignees) == 0 || e.claimer() == nil {
 		return false, ""
@@ -562,10 +448,8 @@ func (e *Engine) assignedElsewhere(is tracker.Issue) (bool, string) {
 }
 
 type claimCheck struct {
-	itemID, key string
-	foreign     bool
-	// what the item looked like when the check started; the result is
-	// dropped if it changed meanwhile (takeover, release, new worker)
+	itemID, key           string
+	foreign               bool
 	wasForeign, wasWorker string
 	owner                 tracker.Claim
 	hasOwner              bool
@@ -573,8 +457,6 @@ type claimCheck struct {
 	err                   error
 }
 
-// ClaimChecks re-verifies our claims (were we taken over?) and re-evaluates
-// foreign claims (released? stale → take over?). Network calls run unlocked.
 func (e *Engine) ClaimChecks(ctx context.Context) {
 	e.mu.Lock()
 	off := e.offlineLocked()
@@ -584,10 +466,6 @@ func (e *Engine) ClaimChecks(ctx context.Context) {
 	}
 }
 
-// claimChecks does the work of ClaimChecks (also for `sup online`, which runs
-// it while the run loop's is still held back). verified lists the items whose
-// owner was read; why says why none could be (empty: claims are off or the
-// checks ran).
 func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why string) {
 	verified = map[string]bool{}
 	cl := e.claimer()
@@ -595,7 +473,7 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 		return verified, ""
 	}
 	e.mu.Lock()
-	if e.login == "" { // cannot tell trusted claims from forged ones
+	if e.login == "" {
 		e.mu.Unlock()
 		return verified, "the tracker login is not known yet"
 	}
@@ -621,12 +499,13 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 	for _, c := range checks {
 		claims, is, err := e.issueClaims(ctx, cl, c.key)
 		if err != nil {
-			c.err = err
-			why = err.Error()
+			c.err, why = err, err.Error()
 			continue
 		}
-		c.owner, c.hasOwner = tracker.Owner(claims, tracker.WorkerRole)
-		c.updated = is.Updated
+		c.owner, c.hasOwner, c.updated = func() (tracker.Claim, bool, time.Time) {
+			o, ok := tracker.Owner(claims, tracker.WorkerRole)
+			return o, ok, is.Updated
+		}()
 	}
 	var teams []registry.Team
 	if e.Teams != nil {
@@ -637,21 +516,15 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 	defer e.save()
 	for _, c := range checks {
 		it := e.St.Items[c.itemID]
-		if it == nil || c.err != nil || !it.Active() {
+		if it == nil || c.err != nil || !it.Active() || (c.foreign && (it.Foreign == nil || it.Foreign.Instance != c.wasForeign)) {
 			continue
 		}
-		if c.foreign && (it.Foreign == nil || it.Foreign.Instance != c.wasForeign) {
-			continue // taken over / re-judged while we were reading
-		}
 		if !c.foreign && (it.Foreign != nil || it.Worker+"\x00"+it.Reviewer != c.wasWorker) {
-			// changed while we were reading: this result says nothing about
-			// it now. Its hold stays; check again at the next reconcile.
 			it.OwnerChecked = time.Time{}
 			continue
 		}
-		// only a result that applies confirms the owner
 		verified[c.itemID] = true
-		delete(e.St.OwnerWait, c.itemID) // prompts held since `sup online` may go out
+		delete(e.St.OwnerWait, c.itemID)
 		if !c.foreign {
 			if c.hasOwner && c.owner.Instance != e.St.Instance {
 				e.supersededBy(ctx, it, c.owner)
@@ -673,9 +546,6 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 	return verified, why
 }
 
-// workingOn: we hold this item's claim and act on it — a ready worker or
-// reviewer, or a coder parked for capacity (its reviewer may be starting).
-// Those are what a takeover by another instance must stop. Caller holds e.mu.
 func (e *Engine) workingOn(it *state.Item) bool {
 	for _, n := range []string{it.Worker, it.Reviewer} {
 		if a := e.St.Agents[n]; a != nil && a.Ready {
@@ -685,7 +555,6 @@ func (e *Engine) workingOn(it *state.Item) bool {
 	return it.WorkerParked && it.Worker == "" && it.Reviewer == ""
 }
 
-// supersededBy handles another instance taking over an item we were working on.
 func (e *Engine) supersededBy(ctx context.Context, it *state.Item, owner tracker.Claim) {
 	e.logf("%s taken over by %s@%s (%s)", it.ID, owner.Team, owner.Host, owner.Instance)
 	for _, n := range []string{it.Worker, it.Reviewer} {
@@ -693,19 +562,12 @@ func (e *Engine) supersededBy(ctx context.Context, it *state.Item, owner tracker
 			e.release(ctx, a, "claim superseded")
 		}
 	}
-	it.Worker, it.Reviewer = "", ""
-	it.WorkerParked = false
-	it.Phase = state.PhaseQueued
-	it.Foreign = toForeign(owner, e.Now())
+	it.Worker, it.Reviewer, it.WorkerParked, it.Phase, it.Foreign = "", "", false, state.PhaseQueued, toForeign(owner, e.Now())
 	e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
 		"Issue #%s was taken over by %s. Our workers on it were released (the branch is kept). It stays with them unless their claim goes stale.",
 		it.Key, describeForeign(it.Foreign)), false)
 }
 
-// judgeForeign decides what to do about a claim held by another instance
-// with no visible progress: take over automatically when the evidence is
-// unambiguous (solo mode, same host, that daemon is not running), otherwise
-// ask the coordinator with the evidence.
 func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.Time, teams []registry.Team, now time.Time) {
 	f := it.Foreign
 	var peer *registry.Team
@@ -714,32 +576,15 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 			peer = &teams[i]
 		}
 	}
-	working := false
-	if peer != nil && peer.Alive {
-		for _, k := range peer.Working {
-			if k == it.ID {
-				working = true
-			}
-		}
-	}
-	if working {
-		f.Since = now // visibly busy: reset the clock
+	if peer != nil && peer.Alive && slices.Contains(peer.Working, it.ID) {
+		f.Since = now
 		return
 	}
 	sameAccount := owner.Login == "" || e.login == "" || strings.EqualFold(owner.Login, e.login)
-	local := owner.Host == e.Host
-	solo := e.Cfg.Policy.Mode != "team"
+	ownAccount := owner.Login != "" && e.login != "" && strings.EqualFold(owner.Login, e.login)
 	hbTimeout := e.Cfg.Timing.HeartbeatTimeout.Duration
 	freshWorking := !owner.BeatAt.IsZero() && now.Sub(owner.BeatAt) <= hbTimeout && underWay(owner.Status)
-	ownAccount := owner.Login != "" && e.login != "" && strings.EqualFold(owner.Login, e.login)
-
-	// Unambiguous only when that sup's process is gone: the registry drops
-	// entries of dead PIDs, so no entry at all. A stale entry (peer != nil,
-	// !Alive) is a busy daemon, e.g. a slow tracker call, and is judged by
-	// its heartbeat below. Our own account only: another OS user on this host
-	// has its own registry, so its daemon is never visible here. A fresh
-	// "working" heartbeat always wins.
-	if local && peer == nil && ownAccount && !freshWorking {
+	if owner.Host == e.Host && peer == nil && ownAccount && !freshWorking {
 		it.Takeover, it.Foreign, it.Priority = owner.Instance, nil, true
 		e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
 			"Issue #%s was claimed by %s, but that sup instance is not running on this host. Taking it over (the new claim supersedes the old one).",
@@ -747,16 +592,12 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 		e.Kick()
 		return
 	}
-
-	// Remote (or not visible in the local registry): judge by heartbeat.
-	// A fresh "working" heartbeat means the task is running, however long.
-	key := "foreign-" + it.ID
-	who := "the same account on another machine"
+	key, who := "foreign-"+it.ID, "the same account on another machine"
 	if !sameAccount {
 		who = "another person (" + owner.Login + ")"
 	}
 	advice := fmt.Sprintf("If that work is abandoned, take it over with `sup takeover %s \"reason\"`; otherwise `sup ack <this id>`.", it.ID)
-	if !solo && !sameAccount {
+	if e.Cfg.Policy.Mode == "team" && !sameAccount {
 		advice = fmt.Sprintf("This is another person's claim in team mode: check with them (or escalate) before `sup takeover %s`.", it.ID)
 	}
 	stale := e.Cfg.Timing.StaleClaim.Duration
@@ -764,7 +605,7 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 		age := now.Sub(owner.BeatAt)
 		switch {
 		case age <= hbTimeout && underWay(owner.Status):
-			f.Since = now // alive and working: never stale
+			f.Since = now
 			delete(e.St.Notices, key)
 		case age <= hbTimeout:
 			if now.Sub(f.Since) >= stale {
@@ -779,7 +620,6 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 		}
 		return
 	}
-	// claim without heartbeats (older sup): fall back to tracker activity
 	last := owner.At
 	if updated.After(last) {
 		last = updated
@@ -791,14 +631,12 @@ func (e *Engine) judgeForeign(it *state.Item, owner tracker.Claim, updated time.
 	}
 }
 
-// Takeover lets the coordinator take an item from another instance/person.
 func (e *Engine) Takeover(ctx context.Context, key, reason string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
 	it := e.findItem(key)
 	if it == nil {
-		// e.g. an issue skipped because it is assigned elsewhere
 		k := strings.TrimPrefix(strings.TrimPrefix(key, "issue-"), "#")
 		is, err := e.Tracker.GetIssue(ctx, k)
 		if err != nil {
@@ -818,11 +656,9 @@ func (e *Engine) Takeover(ctx context.Context, key, reason string) (string, erro
 	if it.Worker == "" && it.Phase != state.PhaseQueued && it.PR == 0 {
 		it.Phase = state.PhaseQueued
 	}
-	for _, m := range e.St.OpenMessages() {
-		if m.ItemID == it.ID && m.Kind == state.MsgQuestion && m.From == "supervisor" {
-			m.Closed, m.Resolution = e.Now(), "takeover: "+reason
-		}
-	}
+	e.closeMsgs("takeover: "+reason, func(m *state.Message) bool {
+		return m.ItemID == it.ID && m.Kind == state.MsgQuestion && m.From == "supervisor"
+	})
 	delete(e.St.Notices, "foreign-"+it.ID)
 	delete(e.St.Notices, "assigned-"+it.ID)
 	e.logf("takeover %s: %s", it.ID, reason)

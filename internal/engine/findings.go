@@ -1,59 +1,390 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shaun/supervisor/internal/state"
 	"github.com/shaun/supervisor/internal/tracker"
 )
 
-// Review findings carry a severity, P0 (most severe) to P3. The supervisor
-// counts them from the reviewer's report and states the round's tally
-// ("P1x3 P2x2") everywhere the round is mentioned.
+const qaAll = "all"
 
 var (
-	// "Out of scope:" heading line (markdown decoration allowed)
-	scopeRe = regexp.MustCompile(`(?im)^[ \t#*_>-]*out[- ]of[- ]scope\b.*$`)
-	// issue references: #12, .../issues/12, .../-/issues/12; Jira keys PROJ-12
-	issueRefRe = regexp.MustCompile(`(?:#|/issues/)(\d+)\b`)
-	jiraRefRe  = regexp.MustCompile(`\b([A-Z][A-Z0-9]+-\d+)\b`)
-	// one finding: optional list marker, then the level: [P1], (P1), P1:, **P1**
-	findingRe = regexp.MustCompile(`(?m)^[ \t]*(?:\d+[.)][ \t]+|[-*+][ \t]+)?(?:\*\*)?[\[(]?P([0-3])[\])]?(?:\*\*)?(?:[:：]|[ \t])`)
-	tallyRe   = regexp.MustCompile(`(?m)^[ \t]*(P[0-3]x\d+(?:[ \t]+P[0-3]x\d+)*)[ \t]*$`)
-	// a list item: indentation, marker (1. 1) - * +), text
-	itemRe = regexp.MustCompile(`^([ \t]*)(\d+[.)]|[-*+])[ \t]+(.*)$`)
-	// a follow-up list item starts with its issue: optional level tag, then #12,
-	// an issue URL, or a Jira key
-	levelTagRe = regexp.MustCompile(`^(?:\*\*)?[\[(]?P[0-3][\])]?(?:\*\*)?[:：]?[ \t]*`)
-	leadRefRe  = regexp.MustCompile(`^(?:#(\d+)|\S*/issues/(\d+))\b`)
-	leadJiraRe = regexp.MustCompile(`^([A-Z][A-Z0-9]+-\d+)\b`)
+	qaConfirmEvery = 5 * time.Minute
+	plainWordRe    = regexp.MustCompile(`^[A-Za-z0-9._/+-]+$`)
+	qaResultRe     = regexp.MustCompile(`(?im)^[ \t*_>#-]*result[ \t*_]*:[ \t*_]*(pass|fail)\b`)
+	qaIssuesRe     = regexp.MustCompile(`(?im)^[ \t*_#]*issues[ \t*_]*:[ \t*_]*$`)
+	qaHeadRe       = regexp.MustCompile(`^(#+\s|[A-Za-z][^:\n]{0,40}:\s*$)`)
+	scopeRe        = regexp.MustCompile(`(?im)^[ \t#*_>-]*out[- ]of[- ]scope\b.*$`)
+	issueRefRe     = regexp.MustCompile(`(?:#|/issues/)(\d+)\b`)
+	jiraRefRe      = regexp.MustCompile(`\b([A-Z][A-Z0-9]+-\d+)\b`)
+	findingRe      = regexp.MustCompile(`(?m)^[ \t]*(?:\d+[.)][ \t]+|[-*+][ \t]+)?(?:\*\*)?[\[(]?P([0-3])[\])]?(?:\*\*)?(?:[:：]|[ \t])`)
+	tallyRe        = regexp.MustCompile(`(?m)^[ \t]*(P[0-3]x\d+(?:[ \t]+P[0-3]x\d+)*)[ \t]*$`)
+	itemRe         = regexp.MustCompile(`^([ \t]*)(\d+[.)]|[-*+])[ \t]+(.*)$`)
+	levelTagRe     = regexp.MustCompile(`^(?:\*\*)?[\[(]?P[0-3][\])]?(?:\*\*)?[:：]?[ \t]*`)
+	leadRefRe      = regexp.MustCompile(`^(?:#(\d+)|\S*/issues/(\d+))\b`)
+	leadJiraRe     = regexp.MustCompile(`^([A-Z][A-Z0-9]+-\d+)\b`)
+	threadRefRe    = regexp.MustCompile(`(?i)\b(?:comment|thread)[ \t]*[:#][ \t]*(\d+)`)
+	commentLevelRe = regexp.MustCompile(`^[ \t]*(?:\*\*)?[\[(]?P([0-3])[\])]?(?:\*\*)?(?:[:：\s]|$)`)
 )
 
-// finding is one in-scope finding of a review report.
-type finding struct {
-	level int    // 0..3, -1 when the item carries no level
-	start int    // byte offset of its first line in the in-scope text
-	line  string // its first line
+func formatRefs(refs []string) string {
+	named := make([]string, len(refs))
+	for i, r := range refs {
+		if r[0] >= '0' && r[0] <= '9' {
+			r = "#" + r
+		}
+		named[i] = r
+	}
+	return strings.Join(named, ", ")
 }
 
-// parseFindings splits the in-scope part of a report into findings, item by
-// item. A finding is a line with a level ([P1], P1:, **P1** …, list marker
-// optional), or a list item of the same kind and indentation as the labeled
-// ones. Such an item without a level is a finding whose level is missing
-// (level -1), not prose to skip: the tally must count every finding.
+func qaMilestone(target string) (string, bool) { return strings.CutPrefix(target, "milestone:") }
+
+func qaLabel(target string) string {
+	if ms, ok := qaMilestone(target); ok {
+		return fmt.Sprintf("milestone %q", ms)
+	}
+	return "the whole project (all issues)"
+}
+
+func qaSpawnHint(target string) string {
+	if ms, ok := qaMilestone(target); ok {
+		if !plainWordRe.MatchString(ms) {
+			ms = shellQuote(ms)
+		}
+		return fmt.Sprintf("`sup spawn qa --milestone %s`", ms)
+	}
+	return "`sup spawn qa --all`"
+}
+
+func (e *Engine) qaTrack(target string) *state.QATrack {
+	if e.St.QA == nil {
+		e.St.QA = map[string]*state.QATrack{}
+	}
+	if e.St.QA[target] == nil {
+		e.St.QA[target] = &state.QATrack{}
+	}
+	return e.St.QA[target]
+}
+
+func (e *Engine) qaActive(target string) *state.Item {
+	for _, it := range e.St.Items {
+		if it.QATarget == target && it.Active() {
+			return it
+		}
+	}
+	return nil
+}
+
+func (e *Engine) qaTriggers(ctx context.Context, issues []tracker.Issue) {
+	if e.Roles["qa"] == nil {
+		return
+	}
+	open, anyWanted := map[string]int{}, false
+	for _, is := range issues {
+		if is.Milestone != "" {
+			open[is.Milestone]++
+		}
+		if e.wanted(is) {
+			anyWanted = true
+			if is.Milestone != "" {
+				e.qaTrack("milestone:" + is.Milestone).Armed = true
+			}
+		}
+	}
+	if anyWanted {
+		e.qaTrack(qaAll).Armed = true
+	}
+	if e.St.Paused || e.draining {
+		return
+	}
+	if e.Cfg.Policy.QAMilestones {
+		for _, t := range slices.Sorted(maps.Keys(e.St.QA)) {
+			ms, ok := qaMilestone(t)
+			if !ok || !e.St.QA[t].Armed || open[ms] > 0 || e.qaActive(t) != nil || e.milestoneBusy(ms) {
+				continue
+			}
+			mc, ok := e.Tracker.(tracker.MilestoneCounter)
+			if last, asked := e.qaAsked[t]; !ok || (asked && e.Now().Sub(last) < qaConfirmEvery) {
+				continue
+			}
+			if n, err := mc.OpenInMilestone(ctx, ms); err != nil || n > 0 {
+				if e.qaAsked == nil {
+					e.qaAsked = map[string]time.Time{}
+				}
+				e.qaAsked[t] = e.Now()
+				if err != nil {
+					e.logf("qa: milestone %q looks done, but checking it failed: %v", ms, err)
+				}
+				continue
+			}
+			delete(e.qaAsked, t)
+			if b := e.milestoneOffBase(ms); b != "" {
+				e.notice("qa-base-"+t, 0, state.MsgFYI, "", fmt.Sprintf(
+					"Milestone %q is done, but its acceptance did not start: some of its issues target %s, and acceptance checks %s only. "+
+						"Start it yourself if it makes sense: `sup spawn qa --milestone %q`.", ms, b, e.WT.BaseBranch(), ms), false)
+				continue
+			}
+			e.qaAuto(t)
+		}
+	}
+	if e.Cfg.Policy.QAFull {
+		if t := e.St.QA[qaAll]; t != nil && t.Armed && len(issues) == 0 && e.qaActive(qaAll) == nil && !e.anyActive() && e.allClosed(ctx) {
+			e.qaAuto(qaAll)
+		}
+	}
+}
+
+func (e *Engine) allClosed(ctx context.Context) bool {
+	oc, ok := e.Tracker.(tracker.OpenCounter)
+	if !ok {
+		return true
+	}
+	if last, asked := e.qaAsked[qaAll]; asked && e.Now().Sub(last) < qaConfirmEvery {
+		return false
+	}
+	if n, err := oc.OpenIssues(ctx); err != nil || n > 0 {
+		if e.qaAsked == nil {
+			e.qaAsked = map[string]time.Time{}
+		}
+		e.qaAsked[qaAll] = e.Now()
+		if err != nil {
+			e.logf("qa: every listed issue is done, but counting the whole project's open issues failed: %v", err)
+			if !e.qaFullWarned {
+				e.qaFullWarned = true
+				e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Full acceptance is due, but whether every issue of the project is closed cannot be checked: %v. "+
+					"It starts once that works; `sup spawn qa --all` starts it now.", err), false)
+			}
+		}
+		return false
+	}
+	delete(e.qaAsked, qaAll)
+	e.qaFullWarned = false
+	return true
+}
+
+func (e *Engine) milestoneBusy(ms string) bool {
+	for _, it := range e.St.Items {
+		if it.Active() && it.Milestone == ms {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) milestoneOffBase(ms string) string {
+	for _, it := range e.St.SortedItems() {
+		if it.Kind == state.KindIssue && (ms == "" || it.Milestone == ms) && it.Base != "" {
+			return it.Base
+		}
+	}
+	return ""
+}
+
+func (e *Engine) anyActive() bool {
+	for _, it := range e.St.Items {
+		if it.Active() && !it.Retro {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) qaAuto(target string) {
+	e.qaTrack(target).Armed = false
+	why := ""
+	switch {
+	case !e.Cfg.Policy.AutoDispatch:
+		why = "auto_dispatch is off"
+	case e.Cfg.Policy.Mode == "team":
+		why = "this repository is in team mode, so other people's supervisors may start one too"
+	default:
+		for _, it := range e.St.SortedItems() {
+			if it.Foreign != nil {
+				why = fmt.Sprintf("another supervisor works on this repository (%s, %s)", it.ID, describeForeign(it.Foreign))
+				break
+			}
+		}
+	}
+	if why != "" {
+		e.msgNow("supervisor", "", fmt.Sprintf("Every issue of %s is done. Acceptance was not started automatically: %s. Start it on one machine with %s.",
+			qaLabel(target), why, qaSpawnHint(target)))
+		return
+	}
+	e.newQA(target, "", false)
+}
+
+func (e *Engine) newQA(target, extra string, explicit bool) *state.Item {
+	t := e.qaTrack(target)
+	t.Armed = false
+	now, key := e.Now(), strconv.Itoa(e.St.NextTask)
+	e.St.NextTask++
+	id, task := "task-"+key, "Acceptance of "+qaLabel(target)
+	if extra = strings.TrimSpace(extra); extra != "" {
+		task += "\nExtra instructions from the coordinator: " + extra
+	}
+	it := &state.Item{ID: id, Kind: state.KindTask, Key: key, Role: "qa", Task: task, QATarget: target, QARound: t.Rounds + 1,
+		Phase: state.PhaseQueued, Created: now, Updated: now, Priority: explicit,
+		TestsManual: "acceptance", FullTests: "acceptance", FullTestsManual: true}
+	e.St.Items[id] = it
+	if max := e.Cfg.Policy.QAMaxRounds; !explicit && max > 0 && it.QARound > max {
+		it.Held, it.HeldWhy = true, fmt.Sprintf("acceptance filed issues %d rounds in a row", t.Rounds)
+		e.msg(state.MsgFailed, "supervisor", id, fmt.Sprintf("Acceptance of %s has filed issues %d rounds in a row (qa_max_rounds = %d), so round %d waits for you. "+
+			"Last report (%s):\n%s\nDecide: `sup unhold %s` for another round, or drop it (`sup hold %s \"why\"` keeps it parked).",
+			qaLabel(target), t.Rounds, max, it.QARound, t.LastResult, clip(t.LastReport, 1500), id, id), true)
+		return it
+	}
+	e.msg(state.MsgFYI, "supervisor", id, fmt.Sprintf("Acceptance of %s queued (%s, round %d).", qaLabel(target), id, it.QARound), false)
+	e.Kick()
+	return it
+}
+
+func (e *Engine) qaPrompt(it *state.Item, t state.QATrack, wt string) string {
+	all, inMS, newIssue := tracker.QACommands(e.Tracker.Name(), e.baseOf(it))
+	var b strings.Builder
+	fmt.Fprintf(&b, "Your assignment (%s): acceptance of %s, round %d.\n", it.ID, qaLabel(it.QATarget), it.QARound)
+	if extra, ok := strings.CutPrefix(it.Task, "Acceptance of "+qaLabel(it.QATarget)+"\n"); ok {
+		b.WriteString(extra + "\n")
+	}
+	fmt.Fprintf(&b, "Your worktree %s is a detached checkout of %s: the merged work. Do not commit or push from it.\n", wt, e.WT.BaseRef())
+	ms, isMS := qaMilestone(it.QATarget)
+	if isMS {
+		fmt.Fprintf(&b, "Scope: every issue in milestone %q. List them: %s.\nFile each problem as its own issue IN THAT MILESTONE: %s. ",
+			ms, strings.ReplaceAll(inMS, "<title>", ms), strings.ReplaceAll(newIssue, "<title>", ms))
+	} else {
+		fmt.Fprintf(&b, "Scope: every issue of the repository, open and closed. List them: %s.\nFile each problem as its own issue: %s (keep the milestone of the issue it belongs to, or leave it out). ", all, newIssue)
+		if len(e.bases()) > 1 || e.milestoneOffBase("") != "" {
+			fmt.Fprintf(&b, "Issues whose branch (ref) is not %s are worked on another branch, not in this checkout: leave them out. ", e.WT.BaseBranch())
+		}
+	}
+	b.WriteString("Start each title with `QA: `.\n")
+	if it.QARound == 1 && t.LastResult == "PASS" && t.LastSHA != "" {
+		fmt.Fprintf(&b, "\nThe last acceptance of this scope passed at %s (%s). Re-run the full test suite and walk the main flows again, "+
+			"but check requirement by requirement only the issues closed since then (`git log %s..HEAD` shows what changed).\n",
+			short(t.LastSHA), t.Last.Format("2006-01-02"), t.LastSHA)
+	}
+	if it.QARound > 1 && t.LastReport != "" {
+		fmt.Fprintf(&b, "\nThe previous round (%s, at %s) reported:\n\n%s\n\n"+
+			"Its issues have been worked on since. Re-check those findings first, then the flows they touch, and look for regressions. "+
+			"Re-check the rest only where the fixes changed it.\n", t.LastResult, short(t.LastSHA), clip(t.LastReport, 4000))
+	}
+	if it.Respawns > 0 {
+		b.WriteString("\nA previous qa agent on this task exited. Before filing anything, look for the `QA: ` issues it already filed, so nothing is filed twice.\n")
+	}
+	fmt.Fprintf(&b, "\nFollow your role. Report with `sup report done -F <file>`; the report must contain the lines\n"+
+		"`Result: PASS` or `Result: FAIL`, and under `Issues:` one line per issue you filed (`- %s <title>`).", IssueRefFormat(e.Tracker.Name()))
+	if isMS {
+		fmt.Fprintf(&b, " FAIL needs at least one issue, each in milestone %q. A PASS may list non-blocking follow-ups, filed outside the milestone.", ms)
+	} else {
+		b.WriteString(" FAIL needs at least one issue. A PASS may list non-blocking follow-ups.")
+	}
+	return b.String()
+}
+
+func qaIssueSection(text string) string {
+	loc := qaIssuesRe.FindStringIndex(text)
+	if loc == nil {
+		return ""
+	}
+	var out []string
+	items := false
+	for _, ln := range strings.Split(text[loc[1]:], "\n") {
+		t, isItem := strings.TrimSpace(ln), itemRe.MatchString(ln)
+		switch {
+		case t == "":
+		case isItem && !strings.HasPrefix(ln, " ") && !strings.HasPrefix(ln, "\t"):
+			items = true
+		case isItem:
+		case items || qaHeadRe.MatchString(t):
+			return strings.Join(out, "\n")
+		}
+		out = append(out, ln)
+	}
+	return strings.Join(out, "\n")
+}
+
+func (e *Engine) qaDone(ctx context.Context, a *state.Agent, it *state.Item, text string) error {
+	m := qaResultRe.FindStringSubmatch(text)
+	if m == nil {
+		return fmt.Errorf("an acceptance report needs a line `Result: PASS` or `Result: FAIL`, and under `Issues:` the issues you filed. Report again")
+	}
+	pass, result := strings.EqualFold(m[1], "pass"), "FAIL"
+	if pass {
+		result = "PASS"
+	}
+	var refs []string
+	if e.Tracker.Name() != "none" {
+		var bad []string
+		refs, bad = followUpRefs(qaIssueSection(text), tracker.IssueHost(e.Tracker.Name()) == "jira")
+		format := IssueRefFormat(e.Tracker.Name())
+		if len(bad) > 0 {
+			return fmt.Errorf("these `Issues:` entries do not start with an issue: %s. List each as `- %s <title>`, then report again", strings.Join(quoteAll(bad), "; "), format)
+		}
+		if !pass && len(refs) == 0 {
+			return fmt.Errorf("Result: FAIL lists no issue. File each problem as its own issue and list it under `Issues:` as `- %s <title>` (the team only works on issues), then report again", format)
+		}
+		ms, isMS := qaMilestone(it.QATarget)
+		for _, k := range refs {
+			is, err := e.Tracker.GetIssue(ctx, k)
+			switch {
+			case err != nil:
+				return fmt.Errorf("issue %s not found on %s (%v). File it, or fix the number, then report again", k, e.Tracker.Name(), err)
+			case is.State != "open":
+				return fmt.Errorf("issue %s is %s; list the open issues you filed for this acceptance", k, is.State)
+			case !e.wanted(is):
+				return fmt.Errorf("issue %s is left out by this team's tracker filters (authors, labels), so nobody would work on it. File it so that it is in scope (your account as author, the labels the team takes), then report again", k)
+			case isMS && !pass && is.Milestone != ms:
+				return fmt.Errorf("issue %s is not in milestone %q (it is in %q). Set its milestone, so the next acceptance round waits for it, then report again", k, ms, is.Milestone)
+			case isMS && pass && is.Milestone == ms:
+				return fmt.Errorf("Result: PASS, but issue %s is open in milestone %q, so the milestone is not done. Report FAIL, or move a non-blocking follow-up out of the milestone", k, ms)
+			}
+		}
+	}
+	t := e.qaTrack(it.QATarget)
+	sha, err := e.WT.Head(ctx, a.Worktree)
+	if err != nil {
+		e.logf("qa %s: commit of %s: %v", it.ID, a.Worktree, err)
+	}
+	it.QASHA = sha
+	t.LastResult, t.LastReport, t.LastSHA, t.Last, t.Armed, t.Rounds = result, clip(text, 8000), sha, e.Now(), false, it.QARound
+	if pass && len(refs) == 0 {
+		t.Rounds = 0
+	}
+	next, at := "", ""
+	if len(refs) > 0 && !pass {
+		next = fmt.Sprintf(" Filed: %s. They are dispatched like any issue; acceptance runs again when they are done.", formatRefs(refs))
+	} else if len(refs) > 0 {
+		next = fmt.Sprintf(" Non-blocking follow-ups: %s.", formatRefs(refs))
+	}
+	if sha != "" {
+		at = " at " + short(sha)
+	}
+	e.msgNow(a.Name, it.ID, fmt.Sprintf("Acceptance of %s (round %d)%s: %s.%s\n\n%s", qaLabel(it.QATarget), it.QARound, at, result, next, clip(text, 3000)))
+	return nil
+}
+
+type finding struct {
+	level, start int
+	line         string
+}
+
 func parseFindings(in string) []finding {
 	type item struct {
 		finding
 		indent, kind string
 	}
 	var items []item
-	labeled := map[[2]string]bool{} // (indent, marker kind) of labeled list items
-	off := 0
+	labeled, off := map[[2]string]bool{}, 0
 	for _, ln := range strings.SplitAfter(in, "\n") {
 		text := strings.TrimRight(ln, "\r\n")
 		f := finding{level: -1, start: off, line: strings.TrimSpace(text)}
@@ -65,13 +396,12 @@ func parseFindings(in string) []finding {
 			if m[2][0] >= '0' && m[2][0] <= '9' {
 				kind = "number"
 			}
-			it := item{f, m[1], kind}
-			items = append(items, it)
+			items = append(items, item{f, m[1], kind})
 			if f.level >= 0 {
-				labeled[[2]string{it.indent, kind}] = true
+				labeled[[2]string{m[1], kind}] = true
 			}
 		} else if f.level >= 0 {
-			items = append(items, item{f, "\x00", "plain"}) // labeled line without a list marker
+			items = append(items, item{f, "\x00", "plain"})
 		}
 		off += len(ln)
 	}
@@ -81,33 +411,25 @@ func parseFindings(in string) []finding {
 	}
 	var out []finding
 	for _, it := range items {
-		switch {
-		case it.level >= 0:
+		if it.level >= 0 || labeled[[2]string{it.indent, it.kind}] || (it.kind == "number" && it.indent == "" && (numbered || len(labeled) == 0)) {
 			out = append(out, it.finding)
-		case labeled[[2]string{it.indent, it.kind}]:
-			out = append(out, it.finding) // a sibling of labeled findings: level missing
-		case it.kind == "number" && it.indent == "" && (numbered || len(labeled) == 0):
-			out = append(out, it.finding) // a top-level numbered item is a finding
 		}
 	}
 	return out
 }
 
-// Tally counts the findings in a report by level and formats them
-// ("P1x3 P2x2", levels in order, only those present). It errors when no
-// finding carries a level, or when a tally line in the report disagrees.
 func Tally(text string) (string, error) {
 	text, _ = SplitScope(text)
 	var n [4]int
-	total := 0
 	var missing []string
+	total := 0
 	for _, f := range parseFindings(text) {
 		if f.level < 0 {
 			missing = append(missing, oneLine(f.line, 80))
-			continue
+		} else {
+			n[f.level]++
+			total++
 		}
-		n[f.level]++
-		total++
 	}
 	if total > 0 && len(missing) > 0 {
 		return "", fmt.Errorf("%d finding(s) have no severity: %s. Start every finding with its level ([P0]…[P3]), fix the tally, and report again",
@@ -133,18 +455,13 @@ func Tally(text string) (string, error) {
 	return got, nil
 }
 
-// SplitScope separates a review report into the in-scope part and the
-// "Out of scope:" section (follow-up issues), if any.
 func SplitScope(text string) (in, out string) {
-	loc := scopeRe.FindStringIndex(text)
-	if loc == nil {
-		return text, ""
+	if loc := scopeRe.FindStringIndex(text); loc != nil {
+		return text[:loc[0]], text[loc[0]:]
 	}
-	return text[:loc[0]], text[loc[0]:]
+	return text, ""
 }
 
-// IssueRefs returns the distinct issue keys referenced in s, in order. Jira
-// keys (PROJ-12) are only recognized for Jira: elsewhere "UTF-8" is not an issue.
 func IssueRefs(s string, jira bool) []string {
 	re := issueRefRe
 	if jira {
@@ -153,24 +470,19 @@ func IssueRefs(s string, jira bool) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(s, -1) {
-		k := m[1]
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, k)
+		if !seen[m[1]] {
+			seen[m[1]] = true
+			out = append(out, m[1])
 		}
 	}
 	return out
 }
 
-// followUpRefs reads the "Out of scope:" section entry by entry: each list
-// item must start with its issue (after an optional level tag). Only that
-// leading reference counts, so a title that mentions another issue is not
-// misread, and an entry without an issue is reported, not hidden by others.
 func followUpRefs(out string, jira bool) (refs, bad []string) {
 	seen := map[string]bool{}
 	for _, ln := range strings.Split(out, "\n") {
 		m := itemRe.FindStringSubmatch(strings.TrimRight(ln, "\r"))
-		if m == nil || m[1] != "" { // headings, prose and sub-items are not entries
+		if m == nil || m[1] != "" {
 			continue
 		}
 		body := levelTagRe.ReplaceAllString(strings.TrimSpace(m[3]), "")
@@ -184,9 +496,7 @@ func followUpRefs(out string, jira bool) (refs, bad []string) {
 		}
 		if k == "" {
 			bad = append(bad, oneLine(body, 80))
-			continue
-		}
-		if !seen[k] {
+		} else if !seen[k] {
 			seen[k] = true
 			refs = append(refs, k)
 		}
@@ -202,22 +512,14 @@ func quoteAll(xs []string) []string {
 	return out
 }
 
-// IssueRefFormat is how a report names an issue on this tracker.
 func IssueRefFormat(trackerName string) string { return tracker.IssueRef(trackerName) }
 
-// followUps checks the "Out of scope:" section of a review report: every
-// out-of-scope finding must have become an open follow-up issue (not this
-// item's own issue). It returns the issue keys ("" section: none).
 func (e *Engine) followUps(ctx context.Context, it *state.Item, text string) ([]string, error) {
 	_, out := SplitScope(text)
-	if out == "" {
+	if out == "" || e.Tracker.Name() == "none" {
 		return nil, nil
 	}
-	if e.Tracker.Name() == "none" {
-		return nil, nil // nothing to verify; the section is passed on as text
-	}
-	jira := tracker.IssueHost(e.Tracker.Name()) == "jira"
-	refs, bad := followUpRefs(out, jira)
+	refs, bad := followUpRefs(out, tracker.IssueHost(e.Tracker.Name()) == "jira")
 	format := IssueRefFormat(e.Tracker.Name())
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("these Out of scope entries do not start with an issue: %s. File one new issue per out-of-scope finding and list each as `- %s <title>`, then report again",
@@ -241,7 +543,6 @@ func (e *Engine) followUps(ctx context.Context, it *state.Item, text string) ([]
 	return refs, nil
 }
 
-// noteFollowUps tells the coordinator which follow-up issues a review filed.
 func (e *Engine) noteFollowUps(agent string, it *state.Item, refs []string, text string) {
 	_, out := SplitScope(text)
 	if out == "" {
@@ -249,37 +550,24 @@ func (e *Engine) noteFollowUps(agent string, it *state.Item, refs []string, text
 	}
 	what := strings.TrimSpace(out)
 	if len(refs) > 0 {
-		var named []string
-		for _, r := range refs {
-			if r[0] >= '0' && r[0] <= '9' {
-				r = "#" + r
-			}
-			named = append(named, r)
-		}
-		what = strings.Join(named, ", ")
+		what = formatRefs(refs)
 	}
 	e.msg(state.MsgFYI, agent, it.ID, fmt.Sprintf("Review of PR #%d moved out-of-scope findings to follow-up issue(s): %s. They are dispatched like any new issue.",
 		it.PR, oneLine(what, 400)), false)
 }
 
-// fullTestLabel returns the first configured full-test label on an issue.
 func (e *Engine) fullTestLabel(labels []string) string {
 	for _, l := range labels {
-		for _, f := range e.Cfg.Policy.FullTestLabels {
-			if strings.EqualFold(l, f) {
-				return l
-			}
+		if anyFold([]string{l}, e.Cfg.Policy.FullTestLabels) {
+			return l
 		}
 	}
 	return ""
 }
 
-// applyTestScope recomputes an item's effective test scope from its label
-// and manual sources and tells its live workers when it changed (queued if
-// a worker cannot take it now). Caller holds e.mu.
 func (e *Engine) applyTestScope(ctx context.Context, it *state.Item) {
 	why := effectiveTestScope(it)
-	it.FullTestsManual = it.TestsManual != "" // what an older sup reads: keep its hands off
+	it.FullTestsManual = it.TestsManual != ""
 	if it.FullTests == why {
 		return
 	}
@@ -287,8 +575,7 @@ func (e *Engine) applyTestScope(ctx context.Context, it *state.Item) {
 	if !it.Active() {
 		return
 	}
-	text := "[supervisor] Test scope for " + e.itemLabel(it) + " changed: " + testScopeText(it) +
-		" Apply it before your next report."
+	text := "[supervisor] Test scope for " + e.itemLabel(it) + " changed: " + testScopeText(it) + " Apply it before your next report."
 	for _, n := range []string{it.Worker, it.Reviewer} {
 		if a := e.St.Agents[n]; a != nil && a.Ready {
 			e.handoff(ctx, a, text)
@@ -297,7 +584,6 @@ func (e *Engine) applyTestScope(ctx context.Context, it *state.Item) {
 	e.logf("%s test scope: %s", it.ID, testScopeText(it))
 }
 
-// testScopeText states what tests an item needs.
 func testScopeText(it *state.Item) string {
 	if it.FullTests != "" {
 		return "run the FULL test suite (unit and e2e) before you report (" + it.FullTests + ")."
@@ -306,7 +592,6 @@ func testScopeText(it *state.Item) string {
 		"the e2e cases of the changed flows). Do not run the full suite unless told to."
 }
 
-// Tests sets an item's test scope by hand (`sup tests <item> full|incremental`).
 func (e *Engine) Tests(ctx context.Context, key, scope, why string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -318,14 +603,11 @@ func (e *Engine) Tests(ctx context.Context, key, scope, why string) (string, err
 	migrateTestScope(it)
 	switch scope {
 	case "full":
-		if why == "" {
-			why = "requested"
-		}
-		it.TestsManual = "requested: " + why
+		it.TestsManual = "requested: " + cmp.Or(why, "requested")
 	case "incremental", "inc":
-		it.TestsManual = "incremental" // also beats a full-test label
+		it.TestsManual = "incremental"
 	case "auto", "label":
-		it.TestsManual = "" // back to what the labels say
+		it.TestsManual = ""
 	default:
 		return "", fmt.Errorf("scope must be full, incremental or auto, not %q", scope)
 	}
@@ -333,10 +615,6 @@ func (e *Engine) Tests(ctx context.Context, key, scope, why string) (string, err
 	return it.ID + " test scope: " + testScopeText(it), nil
 }
 
-var threadRefRe = regexp.MustCompile(`(?i)\b(?:comment|thread)[ \t]*[:#][ \t]*(\d+)`)
-
-// inlineMark returns the highest inline review comment id on a PR (-1 if the
-// tracker cannot list them). Taken when a review round starts.
 func (e *Engine) inlineMark(ctx context.Context, pr int) int64 {
 	rc, ok := e.Tracker.(tracker.ReviewCommenter)
 	if !ok || pr <= 0 {
@@ -351,20 +629,11 @@ func (e *Engine) inlineMark(ctx context.Context, pr int) int64 {
 	}
 	var m int64
 	for _, c := range cs {
-		if c.ID > m {
-			m = c.ID
-		}
+		m = max(m, c.ID)
 	}
 	return m
 }
 
-// commentLevelRe: the level an inline comment starts with ([P1], **P1**, P1: …).
-var commentLevelRe = regexp.MustCompile(`^[ \t]*(?:\*\*)?[\[(]?P([0-3])[\])]?(?:\*\*)?(?:[:：\s]|$)`)
-
-// levelMismatch says why finding level lvl disagrees with its inline
-// comments ("" when it agrees): the level is the first one stated in order.
-// c is the comment the finding cites; a body the tracker did not give is
-// not checked.
 func levelMismatch(lvl int, c tracker.ReviewComment, order []tracker.ReviewComment) string {
 	if c.Body == "" || lvl < 0 {
 		return ""
@@ -387,7 +656,6 @@ func levelMismatch(lvl int, c tracker.ReviewComment, order []tracker.ReviewComme
 	return ""
 }
 
-// findingBlocks splits the in-scope part of a report into one text per finding.
 func findingBlocks(in string) []string {
 	fs := parseFindings(in)
 	out := make([]string, len(fs))
@@ -401,11 +669,6 @@ func findingBlocks(in string) []string {
 	return out
 }
 
-// inlineCheck verifies that every in-scope finding is an inline review thread
-// on the PR with something posted this round: a new inline comment, or a new
-// reply in an existing thread (an unfixed finding from an earlier round). The
-// report cites each thread as comment:<id>. Trackers that cannot list inline
-// comments are not checked.
 func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) error {
 	rc, ok := e.Tracker.(tracker.ReviewCommenter)
 	if !ok || it.PR <= 0 {
@@ -419,47 +682,34 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 		e.logf("PR #%d: cannot verify inline findings: %v (accepting the report)", it.PR, err)
 		return nil
 	}
-	byID := map[int64]tracker.ReviewComment{}
-	for _, c := range cs {
-		if c.Path != "" {
-			byID[c.ID] = c
-		}
-	}
-	// a thread: GitHub links replies to it; Gitea does not, and shows the
-	// comments on one line as one conversation
 	threadOf := func(c tracker.ReviewComment) string {
 		if c.Thread != 0 {
 			return "t" + strconv.FormatInt(c.Thread, 10)
 		}
 		return fmt.Sprintf("a%s:%d:%v", c.Path, c.Line, c.Old)
 	}
-	thisRound := map[string][]int64{} // thread -> its comments posted this round
-	first := map[string]tracker.ReviewComment{}
+	isNew := func(c tracker.ReviewComment) bool { return it.ReviewMark < 0 || c.ID > it.ReviewMark }
+	byID, thisRound, first := map[int64]tracker.ReviewComment{}, map[string][]int64{}, map[string]tracker.ReviewComment{}
 	for _, c := range cs {
 		if c.Path == "" {
 			continue
 		}
+		byID[c.ID] = c
 		k := threadOf(c)
 		if f, ok := first[k]; !ok || c.ID < f.ID {
 			first[k] = c
 		}
-		if it.ReviewMark < 0 || c.ID > it.ReviewMark {
+		if isNew(c) {
 			thisRound[k] = append(thisRound[k], c.ID)
 		}
 	}
-	isNew := func(c tracker.ReviewComment) bool { return it.ReviewMark < 0 || c.ID > it.ReviewMark }
 	in, _ := SplitScope(text)
-	levels := parseFindings(in)
-	blocks := findingBlocks(in)
+	levels, blocks := parseFindings(in), findingBlocks(in)
 	type backed struct {
 		cited, backing tracker.ReviewComment
 		why            string
 	}
-	res := make([]backed, len(blocks))
-	// what each finding cites: one comment per finding, and with reply links
-	// one thread per finding
-	citedBy := map[int64]int{}
-	linked := map[string]int{}
+	res, citedBy, linked := make([]backed, len(blocks)), map[int64]int{}, map[string]int{}
 	for i, b := range blocks {
 		why := "no `comment:<id>` given"
 		for _, r := range threadRefRe.FindAllStringSubmatch(b, -1) {
@@ -485,17 +735,12 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 		}
 		res[i].why = why
 	}
-	// what backs each finding, a comment posted this round: first the ones
-	// it cites directly, then, for one citing an earlier thread, a comment
-	// of that thread posted this round that no finding cites (the order the
-	// comments were posted in does not matter)
-	backs := map[int64]int{}
+	backs, borrowers := map[int64]int{}, map[string]int{}
 	for i := range res {
 		if c := res[i].cited; res[i].why == "" && isNew(c) {
 			res[i].backing, backs[c.ID] = c, i+1
 		}
 	}
-	borrowers := map[string]int{}
 	for i := range res {
 		c := res[i].cited
 		if res[i].why != "" || isNew(c) {
@@ -512,22 +757,20 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 			borrowers[k]++
 			break
 		}
-		switch {
-		case res[i].backing.ID != 0:
-		case len(taken) == 0:
-			res[i].why = fmt.Sprintf("thread %d (%s:%d) got nothing new this round", c.ID, c.Path, c.Line)
-		default:
-			res[i].why = fmt.Sprintf("the comments posted this round on %s:%d back finding %s already; every finding needs its own inline comment this round", c.Path, c.Line, strings.Join(taken, ", "))
+		if res[i].backing.ID == 0 {
+			if len(taken) == 0 {
+				res[i].why = fmt.Sprintf("thread %d (%s:%d) got nothing new this round", c.ID, c.Path, c.Line)
+			} else {
+				res[i].why = fmt.Sprintf("the comments posted this round on %s:%d back finding %s already; every finding needs its own inline comment this round", c.Path, c.Line, strings.Join(taken, ", "))
+			}
 		}
 	}
 	var bad []string
-	cited := map[int]tracker.ReviewComment{} // finding index -> the comment it cites
+	cited := map[int]tracker.ReviewComment{}
 	for i, b := range blocks {
 		r := res[i]
 		if r.why == "" {
 			k := threadOf(r.cited)
-			// the level a borrowed reply states is this finding's only
-			// when no other finding borrows from that thread
 			order := []tracker.ReviewComment{r.cited, first[k]}
 			if r.backing.ID != r.cited.ID && borrowers[k] == 1 {
 				order = append([]tracker.ReviewComment{r.backing}, order...)
@@ -540,9 +783,9 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 		}
 		if r.why != "" {
 			bad = append(bad, fmt.Sprintf("- finding %d (%s): %s", i+1, oneLine(strings.TrimSpace(b), 90), r.why))
-			continue
+		} else {
+			cited[i] = r.cited
 		}
-		cited[i] = r.cited
 	}
 	if len(bad) == 0 {
 		return e.scopeCheck(ctx, it, cs, levels, cited)
@@ -554,12 +797,6 @@ func (e *Engine) inlineCheck(ctx context.Context, it *state.Item, text string) e
 		it.PR, strings.Join(bad, "\n"), tracker.Inline(e.Tracker.Name()).Post)
 }
 
-// scopeCheck holds a re-review to what changed since the round before it
-// (ScopeBase, which the reviewer's prompt named): a new [P2]/[P3] thread must
-// sit on a line changed since then. Replies in earlier threads (unfixed
-// findings) are free. Whatever cannot be told is let through: no base, the
-// head moved during the round, an unknown mark, a comment on a removed line,
-// or a diff git cannot make.
 func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.ReviewComment, fs []finding, cited map[int]tracker.ReviewComment) error {
 	if it.ScopeBase == "" || it.ReviewSHA == "" || it.RoundMoved || it.ReviewMark < 0 {
 		return nil
@@ -568,34 +805,22 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 		if c.ID <= it.ReviewMark || (c.Thread != 0 && c.Thread != c.ID) {
 			return false
 		}
-		if c.Thread == 0 { // no reply links: an older comment on that line is the thread
-			for _, x := range cs {
-				if x.ID <= it.ReviewMark && x.Path == c.Path && x.Line == c.Line {
-					return false
-				}
-			}
-		}
-		return true
+		return c.Thread != 0 || !slices.ContainsFunc(cs, func(x tracker.ReviewComment) bool {
+			return x.ID <= it.ReviewMark && x.Path == c.Path && x.Line == c.Line
+		})
 	}
-	changed := map[string][][2]int{}
-	failed := map[string]bool{}
-	// a base merged in since ScopeBase shows up in its diff: what is in
-	// scope also has to be the PR's own change against the base
-	own := ""
-	if mb, err := e.WT.MergeBase(ctx, e.baseRefOf(it), it.ReviewSHA); err == nil {
-		own = mb
-	}
+	changed, failed := map[string][][2]int{}, map[string]bool{}
+	own, _ := e.WT.MergeBase(ctx, e.baseRefOf(it), it.ReviewSHA)
 	var bad []string
 	for i, f := range fs {
 		c, ok := cited[i]
-		if !ok || f.level == 0 || f.level == 1 || c.Old || c.Line <= 0 || !newThread(c) || failed[c.Path] {
+		if !ok || f.level <= 1 || c.Old || c.Line <= 0 || !newThread(c) || failed[c.Path] {
 			continue
 		}
 		rs, ok := changed[c.Path]
 		if !ok {
 			var err error
-			rs, err = e.WT.ChangedLines(ctx, it.ScopeBase, it.ReviewSHA, c.Path)
-			if err != nil {
+			if rs, err = e.WT.ChangedLines(ctx, it.ScopeBase, it.ReviewSHA, c.Path); err != nil {
 				e.logf("PR #%d: re-review scope of %s not checked: %v", it.PR, c.Path, err)
 				failed[c.Path] = true
 				continue
@@ -607,11 +832,7 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 			}
 			changed[c.Path] = rs
 		}
-		in := false
-		for _, r := range rs {
-			in = in || (c.Line >= r[0] && c.Line <= r[1])
-		}
-		if !in {
+		if !slices.ContainsFunc(rs, func(r [2]int) bool { return c.Line >= r[0] && c.Line <= r[1] }) {
 			bad = append(bad, fmt.Sprintf("- finding %d (%s): new thread %d on %s:%d, a line this PR has not changed since %s",
 				i+1, oneLine(f.line, 90), c.ID, c.Path, c.Line, short(it.ScopeBase)))
 		}
@@ -631,7 +852,6 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 		short(it.ScopeBase), strings.Join(bad, "\n"), short(it.ScopeBase), it.ScopeBase, it.ReviewSHA)
 }
 
-// overlap: the parts of the line ranges a that are also in b.
 func overlap(a, b [][2]int) [][2]int {
 	var out [][2]int
 	for _, x := range a {

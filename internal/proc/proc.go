@@ -8,43 +8,34 @@ import (
 	"time"
 )
 
-// TreeCPU returns the total CPU time of root and all its descendants.
 func TreeCPU(root int) (time.Duration, error) {
 	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,time=").Output()
 	if err != nil {
 		return 0, err
 	}
-	children := map[int][]int{}
-	cpu := map[int]time.Duration{}
+	children, cpu := map[int][]int{}, map[int]time.Duration{}
 	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 {
-			continue
+		if f := strings.Fields(line); len(f) >= 3 {
+			pid, _ := strconv.Atoi(f[0])
+			ppid, _ := strconv.Atoi(f[1])
+			children[ppid] = append(children[ppid], pid)
+			cpu[pid] = parseCPU(f[2])
 		}
-		pid, _ := strconv.Atoi(f[0])
-		ppid, _ := strconv.Atoi(f[1])
-		children[ppid] = append(children[ppid], pid)
-		cpu[pid] = parseCPU(f[2])
 	}
 	var total time.Duration
-	seen := map[int]bool{}
-	stack := []int{root}
+	seen, stack := map[int]bool{}, []int{root}
 	for len(stack) > 0 {
 		p := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if seen[p] {
-			continue
+		if !seen[p] {
+			seen[p] = true
+			total += cpu[p]
+			stack = append(stack, children[p]...)
 		}
-		seen[p] = true
-		total += cpu[p]
-		stack = append(stack, children[p]...)
 	}
 	return total, nil
 }
 
-// HasChildren reports whether pid has any child process (local only). An
-// agent typed into a pane's shell runs as the shell's child; no child means
-// it exited (or never started).
 func HasChildren(pid int) (bool, error) {
 	out, err := exec.Command("ps", "-A", "-o", "ppid=").Output()
 	if err != nil {
@@ -59,16 +50,14 @@ func HasChildren(pid int) (bool, error) {
 	return false, nil
 }
 
-// parseCPU parses ps TIME: [[dd-]hh:]mm:ss[.ff]
 func parseCPU(s string) time.Duration {
 	days := 0
-	if i := strings.Index(s, "-"); i >= 0 {
-		days, _ = strconv.Atoi(s[:i])
-		s = s[i+1:]
+	if d, rest, ok := strings.Cut(s, "-"); ok {
+		days, _ = strconv.Atoi(d)
+		s = rest
 	}
-	parts := strings.Split(s, ":")
 	var secs float64
-	for _, p := range parts {
+	for _, p := range strings.Split(s, ":") {
 		v, _ := strconv.ParseFloat(p, 64)
 		secs = secs*60 + v
 	}

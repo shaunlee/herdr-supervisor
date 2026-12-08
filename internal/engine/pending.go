@@ -15,15 +15,13 @@ import (
 	"github.com/shaun/supervisor/internal/tracker"
 )
 
-// Side effects that must not be lost when they fail once: workflow prompts
-// (handoffs), issue closes, and resource cleanup. Each failure is recorded in
-// the state and retried by Poll/Reconcile; the reply to whoever caused the
-// side effect says that it is pending. All of these run with e.mu held.
+const baseSyncEvery = 5 * time.Minute
 
-// handoff sends a workflow prompt to an agent. If it cannot be delivered now
-// (blocked dialog, herdr error), or older prompts are still waiting, it is
-// queued on the agent and Poll delivers it later, in order. It returns a note
-// for the reporter: "" when delivered.
+var (
+	orphanSweepEvery = time.Hour
+	orphanGrace      = 24 * time.Hour
+)
+
 func (e *Engine) handoff(ctx context.Context, a *state.Agent, text string) string {
 	if why := e.holdPrompt(a); why != "" {
 		a.Outbox = append(a.Outbox, text)
@@ -40,9 +38,6 @@ func (e *Engine) handoff(ctx context.Context, a *state.Agent, text string) strin
 	return ""
 }
 
-// cleanupHandoff tells a worker its item is over (merged, retired) and to
-// clean up. Workflow prompts still queued for it (findings, re-review notes)
-// are stale now and dropped, so it never acts on them after the merge.
 func (e *Engine) cleanupHandoff(ctx context.Context, a *state.Agent, text string) string {
 	if n := len(a.Outbox); n > 0 {
 		e.logf("dropping %d stale queued prompt(s) for %s: its item is over", n, a.Name)
@@ -54,7 +49,6 @@ func (e *Engine) cleanupHandoff(ctx context.Context, a *state.Agent, text string
 	return e.handoff(ctx, a, text)
 }
 
-// flushOutbox delivers queued prompts until one fails.
 func (e *Engine) flushOutbox(ctx context.Context, a *state.Agent) {
 	for len(a.Outbox) > 0 {
 		a.Outbox[0] = e.forReviewer(a, a.Outbox[0])
@@ -67,9 +61,6 @@ func (e *Engine) flushOutbox(ctx context.Context, a *state.Agent) {
 	a.Outbox = nil
 }
 
-// closeIssue closes an item's issue (if still open) and returns a note for
-// messages. A failed lookup or close is kept as PendingClose and retried by
-// Reconcile, so the open issue is not mistaken for a reopened one.
 func (e *Engine) closeIssue(ctx context.Context, it *state.Item, comment string) string {
 	if it.Kind != state.KindIssue || e.Tracker.Name() == "none" {
 		return ""
@@ -91,16 +82,14 @@ func (e *Engine) closeIssue(ctx context.Context, it *state.Item, comment string)
 	return fmt.Sprintf(" Issue #%s closed by supervisor.", it.Key)
 }
 
-// retryCloses retries pending issue closes.
 func (e *Engine) retryCloses(ctx context.Context) {
 	for _, it := range e.St.SortedItems() {
 		if it.PendingClose == "" || e.St.OwnerWait[it.ID] {
-			continue // an unconfirmed owner: nothing is closed until it is
+			continue
 		}
 		if note := e.closeIssue(ctx, it, it.PendingClose); it.PendingClose != "" {
 			e.notice("close-"+it.ID, e.Cfg.Timing.StaleClaim.Duration, state.MsgFailed, it.ID, fmt.Sprintf(
-				"Issue #%s should be closed (%s is finished), but closing it keeps failing:%s Close it by hand if this persists.",
-				it.Key, it.ID, note), true)
+				"Issue #%s should be closed (%s is finished), but closing it keeps failing:%s Close it by hand if this persists.", it.Key, it.ID, note), true)
 			continue
 		}
 		delete(e.St.Notices, "close-"+it.ID)
@@ -108,14 +97,6 @@ func (e *Engine) retryCloses(ctx context.Context) {
 	}
 }
 
-// closePane closes the pane agent was started in: the one way every pane
-// of ours is closed. herdr hands pane ids out again, so it is closed only
-// while it provably still is ours (paneStillOurs: the terminal recorded at
-// spawn, term, or, without one, our agent running there under its name).
-// Gone or another terminal's: nothing to close. One that cannot be told
-// apart is left alone and kept as a leftover (retryLeftovers checks it again
-// quietly and tells the coordinator once); so is a failed close. Caller
-// holds e.mu.
 func (e *Engine) closePane(ctx context.Context, agent, pane, term string) {
 	if pane == "" {
 		return
@@ -128,7 +109,7 @@ func (e *Engine) closePane(ctx context.Context, agent, pane, term string) {
 		e.recordLeftover(l, err)
 	case unsure:
 		e.logf("pane %s of %s: which terminal it holds cannot be told; not closing it", pane, agent)
-		e.St.Leftovers = append(e.St.Leftovers, l) // retryLeftovers marks it and tells the coordinator
+		e.St.Leftovers = append(e.St.Leftovers, l)
 	case !ours:
 		e.logf("pane %s of %s is gone or holds another terminal now: not closing it", pane, agent)
 	default:
@@ -139,9 +120,6 @@ func (e *Engine) closePane(ctx context.Context, agent, pane, term string) {
 	}
 }
 
-// paneStillOurs: the leftover's pane still holds what we failed to close.
-// Gone, or another terminal (or another agent) there now, means it closed.
-// unsure: which terminal it holds cannot be told (it is left alone).
 func (e *Engine) paneStillOurs(ctx context.Context, l state.Leftover) (ours, unsure bool, err error) {
 	p, err := e.Herdr.PaneGet(ctx, l.Pane)
 	if herdr.IsCode(err, "pane_not_found") {
@@ -153,18 +131,12 @@ func (e *Engine) paneStillOurs(ctx context.Context, l state.Leftover) (ours, uns
 	if l.Terminal != "" && p.TerminalID != "" {
 		return p.TerminalID == l.Terminal, false, nil
 	}
-	// terminal unknown (an older record, or herdr gave none): only our own
-	// agent, still running under its name, proves the pane is ours. Anything
-	// else may be another terminal that got the id: not closed, the human is
-	// told.
 	if ag, err := e.Herdr.AgentGet(ctx, l.Pane); err == nil && ag.Name == l.Agent && ag.Name != "" {
 		return true, false, nil
 	}
 	return false, true, nil
 }
 
-// orphanPane: the pane (and agent) a kept checkout's record says may still
-// run in it. Records saved before Pane/Agent existed carry it in Left only.
 func orphanPane(o state.Orphan) (pane, agent string) {
 	if o.Pane != "" {
 		return o.Pane, o.Agent
@@ -176,9 +148,6 @@ func orphanPane(o state.Orphan) (pane, agent string) {
 	return "", ""
 }
 
-// paneHeld: a pane whose identity cannot be told may still run an agent in
-// this checkout (an unsure pane record, or an older kept-checkout mark), so
-// it must not be handed to anyone. Caller holds e.mu.
 func (e *Engine) paneHeld(path string) (pane, agent string) {
 	if path == "" {
 		return "", ""
@@ -191,26 +160,14 @@ func (e *Engine) paneHeld(path string) (pane, agent string) {
 	return orphanPane(e.St.Orphans[path])
 }
 
-// paneLeft: a pane of this agent failed to close and is pending a retry (the
-// agent may still be running there). Caller holds e.mu.
 func (e *Engine) paneLeft(agent string) bool {
-	for _, l := range e.St.Leftovers {
-		if l.Agent == agent && l.Pane != "" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(e.St.Leftovers, func(l state.Leftover) bool { return l.Agent == agent && l.Pane != "" })
 }
 
-// removeWorktree removes a checkout we created. Git runs in the background,
-// not under e.mu: a slow or hung git must not freeze the team. A failure is
-// kept for retry.
 func (e *Engine) removeWorktree(agent, path, branch string, del bool, mergedSHA string) {
 	if path == "" || path == e.Cfg.Root {
 		return
 	}
-	// the agent's pane did not close: it may still run in this checkout, and
-	// git removes it with --force. It goes once the pane is closed.
 	for i := range e.St.Leftovers {
 		if l := &e.St.Leftovers[i]; l.Agent == agent && l.Pane != "" && l.Worktree == "" {
 			l.Worktree, l.Branch, l.Delete, l.MergedSHA = path, branch, del, mergedSHA
@@ -221,14 +178,9 @@ func (e *Engine) removeWorktree(agent, path, branch string, del bool, mergedSHA 
 	e.removeAsync(state.Leftover{Agent: agent, Worktree: path, Branch: branch, Delete: del, MergedSHA: mergedSHA, Since: e.Now()})
 }
 
-// removeAsync removes a worktree off the lock. Its record goes into
-// St.Leftovers first, and the removal starts only after a state save that
-// contains it succeeded (see save): a daemon that dies mid-removal finds the
-// record on disk and retries. The record is dropped once the removal
-// succeeds. Caller holds e.mu.
 func (e *Engine) removeAsync(l state.Leftover) {
 	if e.removing[l.Worktree] {
-		return // queued or in flight
+		return
 	}
 	for _, a := range e.St.Agents {
 		if a.Name != l.Agent && a.Worktree == l.Worktree {
@@ -246,13 +198,8 @@ func (e *Engine) removeAsync(l state.Leftover) {
 	e.removeQueue = append(e.removeQueue, l)
 }
 
-// startRemovals starts the queued worktree removals; save calls it once their
-// records are on disk. Caller holds e.mu.
 func (e *Engine) startRemovals() {
 	if e.draining || e.offlineLocked() {
-		// draining: Quiesce waited already, the next process runs them from
-		// the saved records. Offline: they may need the remote; they start
-		// with the first save after `sup online`.
 		return
 	}
 	q := e.removeQueue
@@ -275,8 +222,6 @@ func (e *Engine) runRemoval(l state.Leftover) {
 	delete(e.removing, l.Worktree)
 	switch {
 	case res.Attic != "" && res.Kept != "":
-		// nothing is lost (it is all in the attic), but it is not deleted
-		// later either: someone has to look
 		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Moved worktree %s (from %s) to the attic at %s. It is kept there until the human removes it: %s. "+
 			"For the human (not for agents): look at it, then `git worktree remove --force %s` when it is not needed.", l.Worktree, l.Agent, res.Attic, res.Kept, res.Attic), false)
 	case res.Attic != "":
@@ -290,9 +235,8 @@ func (e *Engine) runRemoval(l state.Leftover) {
 	}
 	i := leftoverAt(e.St.Leftovers, l.Worktree)
 	if left != "" {
-		// would lose work: left alone, said once, not retried
 		if i >= 0 {
-			e.St.Leftovers = append(e.St.Leftovers[:i], e.St.Leftovers[i+1:]...)
+			e.St.Leftovers = slices.Delete(e.St.Leftovers, i, i+1)
 		}
 		if e.St.Orphans == nil {
 			e.St.Orphans = map[string]state.Orphan{}
@@ -307,7 +251,7 @@ func (e *Engine) runRemoval(l state.Leftover) {
 			if e.St.Leftovers[i].Tries > 0 {
 				e.logf("cleanup of %s done on retry", leftoverName(l))
 			}
-			e.St.Leftovers = append(e.St.Leftovers[:i], e.St.Leftovers[i+1:]...)
+			e.St.Leftovers = slices.Delete(e.St.Leftovers, i, i+1)
 		}
 		return
 	}
@@ -319,37 +263,14 @@ func (e *Engine) runRemoval(l state.Leftover) {
 	e.St.Leftovers[i] = e.failedLeftover(e.St.Leftovers[i], err)
 }
 
-// removalPending reports whether a worktree is queued for removal, being
-// removed, or has a failed removal waiting for its retry: it must not be
-// handed to an agent until that is settled. Caller holds e.mu.
 func (e *Engine) removalPending(path string) bool {
-	if path == "" {
-		return false
-	}
-	if e.removing[path] {
-		return true
-	}
-	for _, l := range e.St.Leftovers {
-		if l.Worktree == path { // its removal, or waiting for its pane to close
-			return true
-		}
-	}
-	return false
+	return path != "" && (e.removing[path] || slices.ContainsFunc(e.St.Leftovers, func(l state.Leftover) bool { return l.Worktree == path }))
 }
 
-// leftoverAt is the index of a worktree's removal record, or -1 (a pane
-// record that carries the worktree for later is not one).
 func leftoverAt(ls []state.Leftover, worktree string) int {
-	for i, l := range ls {
-		if l.Worktree == worktree && l.Pane == "" {
-			return i
-		}
-	}
-	return -1
+	return slices.IndexFunc(ls, func(l state.Leftover) bool { return l.Worktree == worktree && l.Pane == "" })
 }
 
-// failedLeftover counts a failed cleanup attempt; after three failures the
-// coordinator is told once. Caller holds e.mu.
 func (e *Engine) failedLeftover(l state.Leftover, err error) state.Leftover {
 	l.Tries++
 	l.Err = err.Error()
@@ -360,14 +281,10 @@ func (e *Engine) failedLeftover(l state.Leftover, err error) state.Leftover {
 	return l
 }
 
-// recordLeftover keeps a failed pane cleanup. Caller holds e.mu.
 func (e *Engine) recordLeftover(l state.Leftover, err error) {
 	e.St.Leftovers = append(e.St.Leftovers, e.failedLeftover(l, err))
 }
 
-// retryLeftovers retries pending cleanups. Caller holds e.mu. Panes are
-// retried here; worktrees in the background (records stay until they succeed,
-// and one already in flight is not started twice).
 func (e *Engine) retryLeftovers(ctx context.Context) {
 	var keep, freed []state.Leftover
 	for _, l := range e.St.Leftovers {
@@ -382,9 +299,6 @@ func (e *Engine) retryLeftovers(ctx context.Context) {
 			err = e.Herdr.PaneClose(ctx, l.Pane)
 		}
 		if err == nil && unsure {
-			// not closed, and its agent may still run there: the record stays
-			// (checked again quietly each pass), and with it the checkout and
-			// the scratch dir, until the pane is gone or another terminal's
 			if !l.Unsure {
 				l.Unsure = true
 				kept := ""
@@ -400,9 +314,9 @@ func (e *Engine) retryLeftovers(ctx context.Context) {
 		if err == nil || herdr.IsCode(err, "pane_not_found") {
 			e.logf("cleanup of %s done on retry", leftoverName(l))
 			if e.St.Agents[l.Agent] == nil {
-				e.dropScratch(l.Agent) // its agent is gone with the pane
+				e.dropScratch(l.Agent)
 			}
-			if l.Worktree != "" { // its checkout can go now
+			if l.Worktree != "" {
 				freed = append(freed, state.Leftover{Agent: l.Agent, Worktree: l.Worktree, Branch: l.Branch, Delete: l.Delete, MergedSHA: l.MergedSHA, Since: e.Now()})
 			}
 			continue
@@ -427,11 +341,6 @@ func leftoverName(l state.Leftover) string {
 	return "worktree " + l.Worktree
 }
 
-// Test scope: the label and `sup tests` are separate sources; the manual
-// choice wins either way, and FullTests is the effective scope.
-
-// migrateTestScope fills the split fields from state written by an older sup
-// (FullTests + FullTestsManual only).
 func migrateTestScope(it *state.Item) {
 	if it.FullTestsManual && it.TestsManual == "" && it.FullTests != "" {
 		it.TestsManual = it.FullTests
@@ -451,8 +360,6 @@ func effectiveTestScope(it *state.Item) string {
 	return it.TestsManual
 }
 
-// updateFromIssue applies what an issue says to its item: title, URL and the
-// full-test label. Every path that reads an issue for a known item uses it.
 func (e *Engine) updateFromIssue(ctx context.Context, it *state.Item, is tracker.Issue) {
 	if is.Title != "" {
 		it.Title = is.Title
@@ -473,55 +380,33 @@ func (e *Engine) updateFromIssue(ctx context.Context, it *state.Item, is tracker
 	e.fixLabelDirection(it, is.Labels)
 }
 
-// baseSyncEvery: how often the local base branch is checked against origin
-// when nothing was merged (other people's merges move origin too).
-const baseSyncEvery = 5 * time.Minute
-
-// syncBase keeps the local base branch (main) fast-forwarded to origin's, so
-// the main checkout does not fall behind as PRs merge (policy.sync_base). It
-// runs off the lock: git may fetch. A skip is logged when its reason changes;
-// a diverged branch is also brought to the coordinator once a day.
 func (e *Engine) syncBase(ctx context.Context) {
 	e.mu.Lock()
 	others := e.otherBases()
 	due := (e.Cfg.Policy.SyncBase || len(others) > 0) && !e.baseSyncing && !e.draining && (e.baseSyncDue || e.lastBaseSync.IsZero() || e.Now().Sub(e.lastBaseSync) >= baseSyncEvery)
 	if due {
 		e.baseSyncDue, e.lastBaseSync, e.baseSyncing = false, e.Now(), true
-		// registered under the lock that checked draining: Quiesce sets it
-		// under the same lock, so it either sees this sync or none starts
 		e.wg.Add(1)
 	}
 	e.mu.Unlock()
 	if !due {
 		return
 	}
-	// in the background: a slow fetch must not hold up the loop that polls
-	// workers, checks claims and delivers to the coordinator
 	go func() {
 		defer e.wg.Done()
-		e.fetchBases(ctx, others)
+		for _, b := range others {
+			if err := e.WT.FetchBranch(ctx, b); err != nil {
+				e.mu.Lock()
+				e.logf("branch %s: fetching it from origin failed: %v", b, err)
+				e.mu.Unlock()
+			}
+		}
 		e.runSyncBase(ctx)
 	}()
 }
 
-// fetchBases keeps origin's copy of the other branches items work on
-// current: what their reviews and takeovers compare with. Off the lock.
-func (e *Engine) fetchBases(ctx context.Context, bases []string) {
-	for _, b := range bases {
-		if err := e.WT.FetchBranch(ctx, b); err != nil {
-			e.mu.Lock()
-			e.logf("branch %s: fetching it from origin failed: %v", b, err)
-			e.mu.Unlock()
-		}
-	}
-}
-
 func (e *Engine) runSyncBase(ctx context.Context) {
-	defer func() {
-		e.mu.Lock()
-		e.baseSyncing = false
-		e.mu.Unlock()
-	}()
+	defer func() { e.mu.Lock(); e.baseSyncing = false; e.mu.Unlock() }()
 	if !e.Cfg.Policy.SyncBase {
 		return
 	}
@@ -546,16 +431,6 @@ func (e *Engine) runSyncBase(ctx context.Context) {
 	e.baseSkip = skip
 }
 
-// Orphan sweep: our worktrees that no agent uses and no active item needs
-// (missed by older versions, or left by a crash) are removed after a grace
-// period, only if that loses nothing.
-var (
-	orphanSweepEvery = time.Hour
-	orphanGrace      = 24 * time.Hour
-)
-
-// purgeAttic deletes what the attic holds that may go now (see
-// gitwt.PurgeAttic) and says once what it keeps.
 func (e *Engine) purgeAttic(ctx context.Context) {
 	gone, kept, err := e.WT.PurgeAttic(ctx)
 	for _, p := range gone {
@@ -570,8 +445,7 @@ func (e *Engine) purgeAttic(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for p, why := range kept {
-		e.notice("attic-"+p, 0, state.MsgFYI, "", fmt.Sprintf("The attic keeps %s: %s. For the human (not for agents): look at it, then `git worktree remove --force %s` when it is not needed.",
-			p, why, p), false)
+		e.notice("attic-"+p, 0, state.MsgFYI, "", fmt.Sprintf("The attic keeps %s: %s. For the human (not for agents): look at it, then `git worktree remove --force %s` when it is not needed.", p, why, p), false)
 	}
 }
 
@@ -580,7 +454,7 @@ func (e *Engine) sweepOrphans(ctx context.Context) {
 	due := !e.sweeping && !e.draining && (e.lastSweep.IsZero() || e.Now().Sub(e.lastSweep) >= orphanSweepEvery)
 	if due {
 		e.sweeping, e.lastSweep = true, e.Now()
-		e.wg.Add(1) // under the lock that checked draining (see syncBase)
+		e.wg.Add(1)
 	}
 	e.mu.Unlock()
 	if !due {
@@ -603,26 +477,20 @@ func (e *Engine) sweepOrphans(ctx context.Context) {
 	}()
 }
 
-// dropScratch deletes an agent's scratch dir ($SUP_SCRATCH). Caller holds e.mu.
 func (e *Engine) dropScratch(name string) {
-	if name == "" {
-		return
-	}
-	if err := os.RemoveAll(e.Cfg.ScratchDir(name)); err != nil {
-		e.logf("scratch %s: %v", name, err)
+	if name != "" {
+		if err := os.RemoveAll(e.Cfg.ScratchDir(name)); err != nil {
+			e.logf("scratch %s: %v", name, err)
+		}
 	}
 }
 
-// sweepScratch deletes scratch dirs of agents that are gone (a failed or
-// cancelled spawn, a crash), once nothing has changed in them for
-// orphanGrace: an agent whose pane could not be closed may still write
-// there. Caller holds e.mu.
 func (e *Engine) sweepScratch() {
 	ents, err := os.ReadDir(filepath.Join(e.Cfg.RunDir(), "scratch"))
 	if err != nil || e.spawning > 0 {
 		return
 	}
-	mayRun := map[string]bool{} // agents an unidentified pane may still run (older marks)
+	mayRun := map[string]bool{}
 	for _, o := range e.St.Orphans {
 		if _, a := orphanPane(o); a != "" {
 			mayRun[a] = true
@@ -632,16 +500,12 @@ func (e *Engine) sweepScratch() {
 		if _, live := e.St.Agents[d.Name()]; live || e.paneLeft(d.Name()) || mayRun[d.Name()] {
 			continue
 		}
-		// the newest change anywhere in it: rewriting a file does not touch
-		// the directory's own time
-		if t, err := newestChange(filepath.Join(e.Cfg.RunDir(), "scratch", d.Name())); err != nil || time.Since(t) < orphanGrace {
-			continue
+		if t, err := newestChange(filepath.Join(e.Cfg.RunDir(), "scratch", d.Name())); err == nil && time.Since(t) >= orphanGrace {
+			e.dropScratch(d.Name())
 		}
-		e.dropScratch(d.Name())
 	}
 }
 
-// newestChange is the latest modification time of dir or anything in it.
 func newestChange(dir string) (time.Time, error) {
 	var newest time.Time
 	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
@@ -656,19 +520,14 @@ func newestChange(dir string) (time.Time, error) {
 	return newest, err
 }
 
-// markOrphans notes which listed worktrees are orphans and removes those past
-// the grace period. Caller holds e.mu.
 func (e *Engine) markOrphans(list map[string]string) {
 	paths, branches := map[string]bool{}, map[string]bool{}
 	for _, a := range e.St.Agents {
-		paths[a.Worktree] = true
-		branches[a.Branch] = true
+		paths[a.Worktree], branches[a.Branch] = true, true
 	}
 	for _, it := range e.St.Items {
 		if it.Active() {
-			paths[it.KeptWorktree] = true
-			branches[it.KeptBranch] = true
-			branches[itemBranch(it)] = true
+			paths[it.KeptWorktree], branches[it.KeptBranch], branches[itemBranch(it)] = true, true, true
 		}
 	}
 	if e.St.Orphans == nil {
@@ -676,13 +535,13 @@ func (e *Engine) markOrphans(list map[string]string) {
 	}
 	for p := range e.St.Orphans {
 		if _, ok := list[p]; !ok {
-			delete(e.St.Orphans, p) // gone
+			delete(e.St.Orphans, p)
 		}
 	}
 	now := e.Now()
 	for path, branch := range list {
 		if paths[path] || (branch != "" && branches[branch]) || e.removalPending(path) {
-			if e.St.Orphans[path].Left == "" { // a Left mark stays: the human decides
+			if e.St.Orphans[path].Left == "" {
 				delete(e.St.Orphans, path)
 			}
 			continue
@@ -690,7 +549,6 @@ func (e *Engine) markOrphans(list map[string]string) {
 		o, seen := e.St.Orphans[path]
 		switch {
 		case o.Left != "":
-			// left alone before (uncommitted work): the human decides
 		case !seen:
 			e.St.Orphans[path] = state.Orphan{Seen: now}
 		case now.Sub(o.Seen) >= orphanGrace:
@@ -701,8 +559,6 @@ func (e *Engine) markOrphans(list map[string]string) {
 	}
 }
 
-// deleteMergedBranch removes a merged PR's remote sup/* branch, in the
-// background, only while it still points at the merged commit. Caller holds e.mu.
 func (e *Engine) deleteMergedBranch(p tracker.PR) {
 	if !e.Cfg.Policy.DeleteMergedBranches || !strings.HasPrefix(p.HeadRef, "sup/") || p.CrossRepo || p.HeadSHA == "" {
 		return

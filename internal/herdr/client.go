@@ -14,27 +14,22 @@ import (
 	"time"
 )
 
-// Error is a herdr API error response.
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
 func (e *Error) Error() string { return "herdr " + e.Code + ": " + e.Message }
-
-// IsCode reports whether err is a herdr API error with the given code.
 func IsCode(err error, code string) bool {
 	var he *Error
 	return errors.As(err, &he) && he.Code == code
 }
 
-// Client talks to one herdr server.
 type Client struct {
 	Socket string
 	seq    atomic.Uint64
 }
 
-// DefaultSocket resolves the socket from HERDR_SOCKET_PATH or the default session.
 func DefaultSocket() string {
 	if s := os.Getenv("HERDR_SOCKET_PATH"); s != "" {
 		return s
@@ -50,20 +45,7 @@ func New(socket string) *Client {
 	return &Client{Socket: socket}
 }
 
-type request struct {
-	ID     string `json:"id"`
-	Method string `json:"method"`
-	Params any    `json:"params"`
-}
-
-type response struct {
-	ID     string          `json:"id"`
-	Result json.RawMessage `json:"result"`
-	Error  *Error          `json:"error"`
-}
-
-// Call performs one request on a fresh connection and decodes the result into out.
-func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
+func (c *Client) Call(ctx context.Context, method string, params, out any) error {
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -73,22 +55,27 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		return fmt.Errorf("herdr dial %s: %w", c.Socket, err)
 	}
 	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
+	dl, ok := ctx.Deadline()
+	if !ok {
+		dl = time.Now().Add(5 * time.Minute)
 	}
-	id := fmt.Sprintf("sup-%d", c.seq.Add(1))
-	b, _ := json.Marshal(request{ID: id, Method: method, Params: params})
+	_ = conn.SetDeadline(dl)
+	b, _ := json.Marshal(struct {
+		ID     string `json:"id"`
+		Method string `json:"method"`
+		Params any    `json:"params"`
+	}{fmt.Sprintf("sup-%d", c.seq.Add(1)), method, params})
 	if _, err := conn.Write(append(b, '\n')); err != nil {
 		return err
 	}
-	r := bufio.NewReaderSize(conn, 1<<20)
-	line, err := r.ReadBytes('\n')
+	line, err := bufio.NewReaderSize(conn, 8192).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return fmt.Errorf("herdr %s: %w", method, err)
 	}
-	var resp response
+	var resp struct {
+		Result json.RawMessage `json:"result"`
+		Error  *Error          `json:"error"`
+	}
 	if err := json.Unmarshal(line, &resp); err != nil {
 		return fmt.Errorf("herdr %s: decode: %w", method, err)
 	}
@@ -101,7 +88,38 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	return nil
 }
 
-// ---- types ----
+func call[T any](c *Client, ctx context.Context, method string, p map[string]any) (T, error) {
+	var out T
+	return out, c.Call(ctx, method, p, &out)
+}
+
+func opt(p map[string]any, kv ...any) map[string]any {
+	for i := 0; i+1 < len(kv); i += 2 {
+		switch v := kv[i+1].(type) {
+		case string:
+			if v != "" {
+				p[kv[i].(string)] = v
+			}
+		case map[string]string:
+			if len(v) > 0 {
+				p[kv[i].(string)] = v
+			}
+		case int:
+			if v > 0 {
+				p[kv[i].(string)] = v
+			}
+		case int64:
+			if v > 0 {
+				p[kv[i].(string)] = v
+			}
+		case float64:
+			if v > 0 {
+				p[kv[i].(string)] = v
+			}
+		}
+	}
+	return p
+}
 
 type Agent struct {
 	Name           string `json:"name"`
@@ -110,15 +128,13 @@ type Agent struct {
 	WorkspaceID    string `json:"workspace_id"`
 	TabID          string `json:"tab_id"`
 	PaneID         string `json:"pane_id"`
-	TerminalID     string `json:"terminal_id"` // the terminal in the pane: pane ids are reused, this is not
+	TerminalID     string `json:"terminal_id"`
 	Title          string `json:"terminal_title_stripped"`
 	StateChangeSeq uint64 `json:"state_change_seq"`
 	Cwd            string `json:"cwd"`
 	AgentSession   *struct {
 		Value string `json:"value"`
 	} `json:"agent_session"`
-	// LaunchPending: agent.start was accepted but the agent is not up yet
-	// (e.g. the pane's shell was still starting). It cannot take prompts.
 	LaunchPending bool `json:"launch_pending"`
 }
 
@@ -139,217 +155,108 @@ type Tab struct {
 	PaneCount   int    `json:"pane_count"`
 }
 
-type Rect struct {
-	X, Y, Width, Height int
-}
-
+type Rect struct{ X, Y, Width, Height int }
 type LayoutPane struct {
 	PaneID string `json:"pane_id"`
 	Rect   Rect   `json:"rect"`
 }
-
 type Layout struct {
 	TabID string       `json:"tab_id"`
 	Panes []LayoutPane `json:"panes"`
 }
 
-// ---- methods ----
-
-func (c *Client) AgentList(ctx context.Context) ([]Agent, error) {
-	var out struct {
-		Agents []Agent `json:"agents"`
-	}
-	err := c.Call(ctx, "agent.list", nil, &out)
-	return out.Agents, err
-}
-
-func (c *Client) AgentGet(ctx context.Context, target string) (Agent, error) {
-	var out struct {
-		Agent Agent `json:"agent"`
-	}
-	err := c.Call(ctx, "agent.get", map[string]any{"target": target}, &out)
-	return out.Agent, err
-}
-
-func (c *Client) AgentStart(ctx context.Context, name, kind, paneID string, args []string, timeout time.Duration) error {
-	p := map[string]any{"name": name, "kind": kind, "pane_id": paneID, "args": args}
-	if timeout > 0 {
-		p["timeout_ms"] = timeout.Milliseconds()
-	}
-	return c.Call(ctx, "agent.start", p, nil)
-}
-
-// AgentPrompt submits text to an agent without waiting for the turn.
-func (c *Client) AgentPrompt(ctx context.Context, target, text string) error {
-	return c.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
-}
-
-func (c *Client) AgentSendKeys(ctx context.Context, target string, keys []string) error {
-	return c.Call(ctx, "agent.send_keys", map[string]any{"target": target, "keys": keys}, nil)
-}
-
-func (c *Client) AgentRename(ctx context.Context, target, name string) error {
-	return c.Call(ctx, "agent.rename", map[string]any{"target": target, "name": name}, nil)
-}
-
-type readResult struct {
+type readRes struct {
 	Read struct {
-		Text     string `json:"text"`
-		Revision uint64 `json:"revision"`
+		Text string `json:"text"`
 	} `json:"read"`
 }
 
-// PaneRead returns recent unwrapped text of a pane.
+func (c *Client) AgentList(ctx context.Context) ([]Agent, error) {
+	r, err := call[struct{ Agents []Agent }](c, ctx, "agent.list", nil)
+	return r.Agents, err
+}
+func (c *Client) AgentGet(ctx context.Context, target string) (Agent, error) {
+	r, err := call[struct{ Agent Agent }](c, ctx, "agent.get", map[string]any{"target": target})
+	return r.Agent, err
+}
+func (c *Client) AgentStart(ctx context.Context, name, kind, paneID string, args []string, timeout time.Duration) error {
+	return c.Call(ctx, "agent.start", opt(map[string]any{"name": name, "kind": kind, "pane_id": paneID, "args": args}, "timeout_ms", timeout.Milliseconds()), nil)
+}
+func (c *Client) AgentPrompt(ctx context.Context, target, text string) error {
+	return c.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
+}
+func (c *Client) AgentSendKeys(ctx context.Context, target string, keys []string) error {
+	return c.Call(ctx, "agent.send_keys", map[string]any{"target": target, "keys": keys}, nil)
+}
+func (c *Client) AgentRename(ctx context.Context, target, name string) error {
+	return c.Call(ctx, "agent.rename", map[string]any{"target": target, "name": name}, nil)
+}
 func (c *Client) PaneRead(ctx context.Context, paneID string, lines int) (string, error) {
-	var out readResult
-	p := map[string]any{"pane_id": paneID, "source": "recent_unwrapped"}
-	if lines > 0 {
-		p["lines"] = lines
-	}
-	err := c.Call(ctx, "pane.read", p, &out)
-	return out.Read.Text, err
+	r, err := call[readRes](c, ctx, "pane.read", opt(map[string]any{"pane_id": paneID, "source": "recent_unwrapped"}, "lines", lines))
+	return r.Read.Text, err
 }
-
-// PaneVisible returns the currently rendered viewport of a pane.
 func (c *Client) PaneVisible(ctx context.Context, paneID string) (string, error) {
-	var out readResult
-	err := c.Call(ctx, "pane.read", map[string]any{"pane_id": paneID, "source": "visible"}, &out)
-	return out.Read.Text, err
+	r, err := call[readRes](c, ctx, "pane.read", map[string]any{"pane_id": paneID, "source": "visible"})
+	return r.Read.Text, err
 }
-
-// PaneVisibleANSI returns the viewport with SGR styling (to tell dim ghost text from input).
 func (c *Client) PaneVisibleANSI(ctx context.Context, paneID string) (string, error) {
-	var out readResult
-	err := c.Call(ctx, "pane.read", map[string]any{"pane_id": paneID, "source": "visible", "format": "ansi", "strip_ansi": false}, &out)
-	return out.Read.Text, err
+	r, err := call[readRes](c, ctx, "pane.read", map[string]any{"pane_id": paneID, "source": "visible", "format": "ansi", "strip_ansi": false})
+	return r.Read.Text, err
 }
-
-// PaneShellPID returns the pid of the pane's shell (root of its process tree).
 func (c *Client) PaneShellPID(ctx context.Context, paneID string) (int, error) {
-	var out struct {
+	r, err := call[struct {
 		ProcessInfo struct {
 			ShellPID int `json:"shell_pid"`
 		} `json:"process_info"`
-	}
-	err := c.Call(ctx, "pane.process_info", map[string]any{"pane_id": paneID}, &out)
-	return out.ProcessInfo.ShellPID, err
+	}](c, ctx, "pane.process_info", map[string]any{"pane_id": paneID})
+	return r.ProcessInfo.ShellPID, err
 }
-
 func (c *Client) PaneGet(ctx context.Context, paneID string) (Pane, error) {
-	var out struct {
-		Pane Pane `json:"pane"`
-	}
-	err := c.Call(ctx, "pane.get", map[string]any{"pane_id": paneID}, &out)
-	return out.Pane, err
+	r, err := call[struct{ Pane Pane }](c, ctx, "pane.get", map[string]any{"pane_id": paneID})
+	return r.Pane, err
 }
-
-func (c *Client) PaneList(ctx context.Context, workspaceID string) ([]Pane, error) {
-	var out struct {
-		Panes []Pane `json:"panes"`
-	}
-	p := map[string]any{}
-	if workspaceID != "" {
-		p["workspace_id"] = workspaceID
-	}
-	err := c.Call(ctx, "pane.list", p, &out)
-	return out.Panes, err
+func (c *Client) PaneList(ctx context.Context, ws string) ([]Pane, error) {
+	r, err := call[struct{ Panes []Pane }](c, ctx, "pane.list", opt(map[string]any{}, "workspace_id", ws))
+	return r.Panes, err
 }
-
-func (c *Client) PaneSplit(ctx context.Context, target, direction, cwd string, env map[string]string, ratio float64) (Pane, error) {
-	p := map[string]any{"target_pane_id": target, "direction": direction, "focus": false}
-	if cwd != "" {
-		p["cwd"] = cwd
-	}
-	if len(env) > 0 {
-		p["env"] = env
-	}
-	if ratio > 0 {
-		p["ratio"] = ratio
-	}
-	var out struct {
-		Pane Pane `json:"pane"`
-	}
-	err := c.Call(ctx, "pane.split", p, &out)
-	return out.Pane, err
+func (c *Client) PaneSplit(ctx context.Context, target, dir, cwd string, env map[string]string, ratio float64) (Pane, error) {
+	r, err := call[struct{ Pane Pane }](c, ctx, "pane.split", opt(map[string]any{"target_pane_id": target, "direction": dir, "focus": false}, "cwd", cwd, "env", env, "ratio", ratio))
+	return r.Pane, err
 }
-
 func (c *Client) PaneLayout(ctx context.Context, paneID string) (Layout, error) {
-	var out struct {
-		Layout Layout `json:"layout"`
-	}
-	err := c.Call(ctx, "pane.layout", map[string]any{"pane_id": paneID}, &out)
-	return out.Layout, err
+	r, err := call[struct{ Layout Layout }](c, ctx, "pane.layout", map[string]any{"pane_id": paneID})
+	return r.Layout, err
 }
-
 func (c *Client) PaneClose(ctx context.Context, paneID string) error {
 	return c.Call(ctx, "pane.close", map[string]any{"pane_id": paneID}, nil)
 }
-
-// PaneRun types a command line followed by Enter into a shell pane.
 func (c *Client) PaneRun(ctx context.Context, paneID, command string) error {
 	return c.Call(ctx, "pane.send_input", map[string]any{"pane_id": paneID, "text": command, "keys": []string{"enter"}}, nil)
 }
-
 func (c *Client) PaneSendKeys(ctx context.Context, paneID string, keys []string) error {
 	return c.Call(ctx, "pane.send_keys", map[string]any{"pane_id": paneID, "keys": keys}, nil)
 }
-
 func (c *Client) PaneRename(ctx context.Context, paneID, label string) error {
 	return c.Call(ctx, "pane.rename", map[string]any{"pane_id": paneID, "label": label}, nil)
 }
-
-func (c *Client) TabCreate(ctx context.Context, workspaceID, label, cwd string, env map[string]string) (Tab, Pane, error) {
-	p := map[string]any{"focus": false}
-	if workspaceID != "" {
-		p["workspace_id"] = workspaceID
-	}
-	if label != "" {
-		p["label"] = label
-	}
-	if cwd != "" {
-		p["cwd"] = cwd
-	}
-	if len(env) > 0 {
-		p["env"] = env
-	}
-	var out struct {
+func (c *Client) TabCreate(ctx context.Context, ws, label, cwd string, env map[string]string) (Tab, Pane, error) {
+	r, err := call[struct {
 		Tab      Tab  `json:"tab"`
 		RootPane Pane `json:"root_pane"`
-	}
-	err := c.Call(ctx, "tab.create", p, &out)
-	return out.Tab, out.RootPane, err
+	}](c, ctx, "tab.create", opt(map[string]any{"focus": false}, "workspace_id", ws, "label", label, "cwd", cwd, "env", env))
+	return r.Tab, r.RootPane, err
 }
-
-func (c *Client) TabList(ctx context.Context, workspaceID string) ([]Tab, error) {
-	var out struct {
-		Tabs []Tab `json:"tabs"`
-	}
-	p := map[string]any{}
-	if workspaceID != "" {
-		p["workspace_id"] = workspaceID
-	}
-	err := c.Call(ctx, "tab.list", p, &out)
-	return out.Tabs, err
+func (c *Client) TabList(ctx context.Context, ws string) ([]Tab, error) {
+	r, err := call[struct{ Tabs []Tab }](c, ctx, "tab.list", opt(map[string]any{}, "workspace_id", ws))
+	return r.Tabs, err
 }
-
-// Notify shows a herdr toast notification. sound: none|done|request.
 func (c *Client) Notify(ctx context.Context, title, body, sound string) error {
-	p := map[string]any{"title": title}
-	if body != "" {
-		p["body"] = body
-	}
-	if sound != "" {
-		p["sound"] = sound
-	}
-	var out struct {
+	r, err := call[struct {
 		Shown  *bool  `json:"shown"`
 		Reason string `json:"reason"`
+	}](c, ctx, "notification.show", opt(map[string]any{"title": title}, "body", body, "sound", sound))
+	if err == nil && r.Shown != nil && !*r.Shown {
+		return fmt.Errorf("herdr notification not shown: %s", r.Reason)
 	}
-	if err := c.Call(ctx, "notification.show", p, &out); err != nil {
-		return err
-	}
-	if out.Shown != nil && !*out.Shown {
-		return fmt.Errorf("herdr notification not shown: %s", out.Reason)
-	}
-	return nil
+	return err
 }

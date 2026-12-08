@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,39 +18,25 @@ import (
 	"github.com/shaun/supervisor/internal/state"
 )
 
-// Learning from past work. sup notes the facts of what went wrong (a fact
-// per kind of trouble per item; items that went smoothly leave none). Now
-// and then a retro agent reads them, with the lessons kept so far, and
-// proposes changes; the coordinator shows them to the human, and only what
-// the human keeps reaches the agents, in the task prompts of their role.
-// Nothing of it is written into the repository.
-
 const (
-	retroRole = "retro"
-	// lessonsAsk starts the coordinator message that asks the human which
-	// proposals to keep; only `sup lessons` settles it.
-	lessonsAsk = "LESSONS TO KEEP? "
-
-	retroItems     = 3                  // items in trouble since the last retro that start one
-	retroWeek      = 7 * 24 * time.Hour // or: any, this long after the last one
-	retroGap       = 24 * time.Hour     // never sooner than this after the last one
-	lessonsRemind  = 24 * time.Hour     // how often the human is reminded of proposals
+	retroRole      = "retro"
+	lessonsAsk     = "LESSONS TO KEEP? "
+	retroItems     = 3
+	retroWeek      = 7 * 24 * time.Hour
+	retroGap       = 24 * time.Hour
+	lessonsRemind  = 24 * time.Hour
 	maxProposals   = 6
 	maxLessonRunes = 400
 	maxWhyRunes    = 600
 )
 
-// errLater marks a refused report that says nothing about the agent: the
-// supervisor could not check it now (offline, tracker unreachable).
 type errLater struct{ error }
 
 func (e errLater) Unwrap() error { return e.error }
-
-func later(err error) error { return errLater{err} }
+func later(err error) error      { return errLater{err} }
 
 var errRetroOwn = errors.New("the supervisor starts a retro itself, when enough went wrong to learn from")
 
-// workerRole: the role of an item's worker (whose work a fact is about).
 func workerRole(it *state.Item) string {
 	if it.Kind == state.KindPR || it.Role == "" {
 		return "coder"
@@ -57,24 +44,18 @@ func workerRole(it *state.Item) string {
 	return it.Role
 }
 
-// noteFact records trouble on an item. Caller holds e.mu.
 func (e *Engine) noteFact(it *state.Item, role, kind, text string) {
-	if it == nil || it.Retro {
-		return
+	if it != nil && !it.Retro {
+		e.Book.Note(state.Fact{At: e.Now(), Item: it.ID, Title: it.Title, Role: role, Kind: kind, Text: clip(text, 1000)})
 	}
-	e.Book.Note(state.Fact{At: e.Now(), Item: it.ID, Title: it.Title, Role: role, Kind: kind, Text: clip(text, 1000)})
 }
 
-// noteRefused records a refused report, unless the refusal was the
-// supervisor's own inability to check it.
 func (e *Engine) noteRefused(a *state.Agent, event string, err error) {
-	if errors.As(err, new(errLater)) {
-		return
+	if !errors.As(err, new(errLater)) {
+		e.noteFact(e.itemOf(a), a.Role, state.FactRefused, fmt.Sprintf("`sup report %s` refused: %v", event, err))
 	}
-	e.noteFact(e.itemOf(a), a.Role, state.FactRefused, fmt.Sprintf("`sup report %s` refused: %v", event, err))
 }
 
-// learnsFrom: the roles whose agents get lessons (the ones with task prompts).
 func (e *Engine) learnsFrom(role string) bool {
 	_, ok := e.Roles[role]
 	return ok && role != "coordinator" && role != retroRole
@@ -91,7 +72,6 @@ func (e *Engine) learningRoles() []string {
 	return out
 }
 
-// workingAgents: agents at the team's work (not a retro's).
 func (e *Engine) workingAgents() int {
 	n := 0
 	for _, a := range e.St.Agents {
@@ -111,41 +91,24 @@ func (e *Engine) retroItem() *state.Item {
 	return nil
 }
 
-// endRetro ends a retro that stopped without reporting: a retro waits for
-// no one (gave up, released, held, died again). What it was shown is left
-// for the next one (queueRetro), and nothing about it waits for a reply.
-// Caller holds e.mu.
 func (e *Engine) endRetro(ctx context.Context, it *state.Item, why string) {
 	e.logf("%s: the retro stopped (%s); it ends", it.ID, why)
 	e.release(ctx, e.St.Agents[it.Worker], "retro stopped")
 	it.Held, it.HeldWhy = false, ""
-	for _, m := range e.St.OpenMessages() {
-		if m.ItemID == it.ID && m.NeedsReply {
-			m.Closed, m.Resolution = e.Now(), "retro ended"
-		}
-	}
+	e.closeMsgs("retro ended", func(m *state.Message) bool { return m.ItemID == it.ID && m.NeedsReply })
 	e.finish(ctx, it)
 }
 
-// queueRetro starts a retro when enough went wrong since the last one: a
-// few items in trouble, or any after a week. Not while the human still has
-// proposals to answer, nor when nothing would dispatch it.
-// Caller holds e.mu.
 func (e *Engine) queueRetro(ctx context.Context) {
 	b := e.Book
 	if it := e.retroItem(); it != nil && it.Held {
 		e.endRetro(ctx, it, it.HeldWhy)
 	}
 	if b.Unreported && e.retroItem() == nil {
-		// the retro ended without reporting (failed, closed): what it was
-		// shown is fresh again for the next one
 		b.Seen, b.Unreported = b.RetroFrom, false
 	}
-	if !e.Cfg.Policy.AutoDispatch || e.St.Paused || e.Roles[retroRole] == nil || len(b.Proposals) > 0 || e.retroItem() != nil {
-		return
-	}
 	now := e.Now()
-	if !b.LastRetro.IsZero() && now.Sub(b.LastRetro) < retroGap {
+	if !e.Cfg.Policy.AutoDispatch || e.St.Paused || e.Roles[retroRole] == nil || len(b.Proposals) > 0 || e.retroItem() != nil || (!b.LastRetro.IsZero() && now.Sub(b.LastRetro) < retroGap) {
 		return
 	}
 	fresh := b.Fresh()
@@ -156,14 +119,12 @@ func (e *Engine) queueRetro(ctx context.Context) {
 	for _, f := range fresh {
 		items[f.Item] = true
 		if b.LastRetro.IsZero() && (since.IsZero() || f.At.Before(since)) {
-			since = f.At // the first retro: a week after the first trouble
+			since = f.At
 		}
 	}
 	if len(items) < retroItems && now.Sub(since) < retroWeek {
 		return
 	}
-	// what it is shown counts as seen once it reports: facts that come
-	// later wait for the next one
 	b.RetroFrom, b.Seen, b.LastRetro, b.Unreported = b.Seen, b.NextFact-1, now, true
 	key := strconv.Itoa(e.St.NextTask)
 	e.St.NextTask++
@@ -173,7 +134,6 @@ func (e *Engine) queueRetro(ctx context.Context) {
 	e.logf("%s: a retro reads what went wrong on %d item(s)", id, len(items))
 }
 
-// retroOut is the file a retro writes.
 type retroOut struct {
 	Proposals []struct {
 		Action   string   `json:"action"`
@@ -194,33 +154,31 @@ func (e *Engine) retroFiles(agent string) (facts, out string) {
 	return filepath.Join(e.Cfg.RunDir(), agent+"-facts.md"), filepath.Join(e.Cfg.RunDir(), agent+"-lessons.json")
 }
 
-// retroPrompt is a retro's assignment. The facts go into a file next to
-// it: too many for a prompt.
 func (e *Engine) retroPrompt(book *state.Book, it *state.Item, agent, wt string) string {
 	factsPath, outPath := e.retroFiles(agent)
 	var f strings.Builder
 	f.WriteString("# What went wrong\n\nOne entry per kind of trouble per item, oldest first. NEW: since the last retro.\n\n")
 	for _, x := range book.Facts {
-		mark := ""
+		mark, when := "", x.At.Format("2006-01-02")
 		if x.Seq > book.RetroFrom {
 			mark = "NEW "
 		}
-		when := x.At.Format("2006-01-02")
 		if x.Last.Format("2006-01-02") != when {
 			when += " to " + x.Last.Format("2006-01-02")
 		}
-		fmt.Fprintf(&f, "- %s%s %q: %s, role %s, %s, %d time(s). Latest:\n  %s\n", mark, x.Item, x.Title, x.Kind, orElse(x.Role, "?"), when, x.Count,
+		fmt.Fprintf(&f, "- %s%s %q: %s, role %s, %s, %d time(s). Latest:\n  %s\n", mark, x.Item, x.Title, x.Kind, cmp.Or(x.Role, "?"), when, x.Count,
 			strings.ReplaceAll(x.Text, "\n", "\n  "))
 	}
 	where := "Read " + factsPath + ": it lists what went wrong."
-	if err := os.MkdirAll(filepath.Dir(factsPath), 0o700); err != nil || os.WriteFile(factsPath, []byte(f.String()), 0o600) != nil {
+	if os.MkdirAll(filepath.Dir(factsPath), 0o700) != nil || os.WriteFile(factsPath, []byte(f.String()), 0o600) != nil {
 		where = "What went wrong:\n\n" + clip(f.String(), 20000) + "\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Your assignment (%s): learn from what went wrong in this repository's work, and propose lessons for its agents.\n", it.ID)
-	fmt.Fprintf(&b, "Your worktree %s is a detached checkout of %s. Read the code there; change nothing, commit nothing.\n", wt, e.WT.BaseRef())
-	fmt.Fprintf(&b, "%s Where an entry is not enough, read the item's issue or PR (`%s view <n>`, `%s view <n>`).\n\n", where, e.Tracker.IssueCmd(), e.Tracker.PRCmd())
-	b.WriteString("Lessons kept so far (a human approved each; every agent of the role gets its role's lessons in its task):\n")
+	fmt.Fprintf(&b, "Your assignment (%s): learn from what went wrong in this repository's work, and propose lessons for its agents.\n"+
+		"Your worktree %s is a detached checkout of %s. Read the code there; change nothing, commit nothing.\n"+
+		"%s Where an entry is not enough, read the item's issue or PR (`%s view <n>`, `%s view <n>`).\n\n"+
+		"Lessons kept so far (a human approved each; every agent of the role gets its role's lessons in its task):\n",
+		it.ID, wt, e.WT.BaseRef(), where, e.Tracker.IssueCmd(), e.Tracker.PRCmd())
 	if len(book.Lessons) == 0 {
 		b.WriteString("(none yet)\n")
 	}
@@ -241,21 +199,19 @@ func (e *Engine) retroPrompt(book *state.Book, it *state.Item, agent, wt string)
 		"Where the trouble a lesson should prevent happened again after it was kept (fact dates after the lesson's), it did not work: rewrite or drop it.\n"+
 		"5. No two lessons may contradict or repeat each other.\n"+
 		"6. A role keeps at most %d lessons. An added lesson for a role that has %d names the ones it merges or replaces in replaces.\n"+
-		"7. At most %d proposals. None is fine when nothing is worth learning.\n\n",
-		strings.Join(e.learningRoles(), ", "), maxLessonRunes, maxWhyRunes, state.FactUnreviewed, state.MaxLessons, state.MaxLessons, maxProposals)
-	fmt.Fprintf(&b, "Write %s as JSON:\n"+
+		"7. At most %d proposals. None is fine when nothing is worth learning.\n\n"+
+		"Write %s as JSON:\n"+
 		"{\"proposals\": [\n"+
 		"  {\"action\": \"add\", \"role\": \"coder\", \"lesson\": \"...\", \"items\": [\"issue-12\", \"issue-15\"], \"why\": \"what went wrong, and how this prevents it\", \"replaces\": []},\n"+
 		"  {\"action\": \"rewrite\", \"lesson_id\": \"L3\", \"lesson\": \"...\", \"items\": [], \"why\": \"...\"},\n"+
 		"  {\"action\": \"drop\", \"lesson_id\": \"L4\", \"why\": \"...\"}],\n"+
 		" \"sup_problems\": [{\"text\": \"...\", \"items\": [\"issue-7\"]}]}\n"+
 		"Then run `sup report done -m \"<one line>\"`. The supervisor checks the file and shows your proposals to the human, who decides. "+
-		"Don't file issues, post comments or change anything.", outPath)
+		"Don't file issues, post comments or change anything.",
+		strings.Join(e.learningRoles(), ", "), maxLessonRunes, maxWhyRunes, state.FactUnreviewed, state.MaxLessons, state.MaxLessons, maxProposals, outPath)
 	return b.String()
 }
 
-// retroDone takes a retro's proposals: checked, then put to the human.
-// Caller holds e.mu.
 func (e *Engine) retroDone(ctx context.Context, a *state.Agent, it *state.Item) error {
 	_, path := e.retroFiles(a.Name)
 	raw, err := os.ReadFile(path)
@@ -284,8 +240,7 @@ func (e *Engine) retroDone(ctx context.Context, a *state.Agent, it *state.Item) 
 		}
 	}
 	if len(probs) > 0 {
-		e.msgNow(a.Name, it.ID, "The retro found trouble caused by sup itself, not by how the agents worked. These are no lessons; tell the human, there is nothing to answer:\n"+
-			strings.Join(probs, "\n"))
+		e.msgNow(a.Name, it.ID, "The retro found trouble caused by sup itself, not by how the agents worked. These are no lessons; tell the human, there is nothing to answer:\n"+strings.Join(probs, "\n"))
 	}
 	if len(ps) == 0 {
 		e.msg(state.MsgFYI, a.Name, it.ID, "The retro read what went wrong and proposes no lessons.", false)
@@ -294,19 +249,17 @@ func (e *Engine) retroDone(ctx context.Context, a *state.Agent, it *state.Item) 
 	return nil
 }
 
-// checkProposals turns a retro's file into proposals, or says what is wrong.
 func (e *Engine) checkProposals(out retroOut) ([]state.Proposal, error) {
 	if len(out.Proposals) > maxProposals {
 		return nil, fmt.Errorf("%d proposals; at most %d", len(out.Proposals), maxProposals)
 	}
-	kinds := map[string]map[string]bool{} // item -> its fact kinds
+	kinds, touched := map[string]map[string]bool{}, map[string]int{}
 	for _, f := range e.Book.Facts {
 		if kinds[f.Item] == nil {
 			kinds[f.Item] = map[string]bool{}
 		}
 		kinds[f.Item][f.Kind] = true
 	}
-	touched := map[string]int{}
 	var ps []state.Proposal
 	for i, in := range out.Proposals {
 		n := i + 1
@@ -395,9 +348,8 @@ func (e *Engine) checkProposals(out retroOut) ([]state.Proposal, error) {
 	return ps, nil
 }
 
-// sameKindTwice: two of the items had the same kind of trouble.
 func sameKindTwice(items []string, kinds map[string]map[string]bool) bool {
-	seen := map[string]string{} // kind -> an item that had it
+	seen := map[string]string{}
 	for _, item := range items {
 		for k := range kinds[item] {
 			if o, ok := seen[k]; ok && o != item {
@@ -418,7 +370,6 @@ func severe(kinds map[string]bool) bool {
 	return false
 }
 
-// lessonsMsg is the open question about the proposals, or nil.
 func (e *Engine) lessonsMsg() *state.Message {
 	for _, m := range e.St.OpenMessages() {
 		if isLessonsAsk(m) {
@@ -428,7 +379,6 @@ func (e *Engine) lessonsMsg() *state.Message {
 	return nil
 }
 
-// humansOnly refuses to settle a message only the human may answer.
 func humansOnly(m *state.Message) error {
 	switch {
 	case !m.Closed.IsZero():
@@ -441,12 +391,6 @@ func humansOnly(m *state.Message) error {
 	return nil
 }
 
-// askLessons keeps one open question while proposals wait for the human,
-// and closes it when none do. Run on every reconcile, so the question is
-// there whatever happened to an earlier one. Proposals hold nothing up, so
-// the human is reminded once a day, not as often as of escalations (when
-// the toast fails, the coordinator gets the question again to tell them).
-// Caller holds e.mu.
 func (e *Engine) askLessons(ctx context.Context) {
 	open := e.lessonsMsg()
 	if len(e.Book.Proposals) == 0 {
@@ -461,7 +405,7 @@ func (e *Engine) askLessons(ctx context.Context) {
 		if e.notify(ctx, fmt.Sprintf("[%s] lessons to keep?", e.Cfg.Team), fmt.Sprintf("%d proposal(s) from what went wrong wait for your answer", len(e.Book.Proposals))) != nil {
 			e.St.Notices["lessons-unnotified"] = now
 			if open != nil {
-				open.Delivered = time.Time{} // the coordinator tells them instead
+				open.Delivered = time.Time{}
 			}
 		} else {
 			delete(e.St.Notices, "lessons-unnotified")
@@ -469,11 +413,8 @@ func (e *Engine) askLessons(ctx context.Context) {
 	}
 	if open == nil {
 		open = e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf("%s%d proposal(s)", lessonsAsk, len(e.Book.Proposals)), true)
-		// the human's to answer: the coordinator is not reminded every
-		// timing.remind, nor the human as of an escalation (see above)
 		open.Escalated = true
 	}
-	// what still waits (some may be answered since it was asked)
 	open.Text = lessonsAsk + "The retro read what went wrong in this repository's work and proposes these changes to the lessons the agents get:\n\n" +
 		e.proposalsText() + "\n" +
 		"Show them to the human and pass on only their answer: `sup lessons keep <n>...` for the ones they keep " +
@@ -485,7 +426,6 @@ func (e *Engine) askLessons(ctx context.Context) {
 	}
 }
 
-// isLessonsAsk: the proposals' question, which keeps its own reminders.
 func isLessonsAsk(m *state.Message) bool { return strings.HasPrefix(m.Text, lessonsAsk) }
 
 func (e *Engine) proposalsText() string {
@@ -513,7 +453,7 @@ func (e *Engine) proposalsText() string {
 		if p.Once {
 			b.WriteString(" [happened once]")
 		}
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -539,7 +479,6 @@ func (e *Engine) lessonsList() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// lessonsFor is what an agent of the role is told from the kept lessons.
 func lessonsFor(book *state.Book, role string) string {
 	if book == nil {
 		return ""
@@ -556,8 +495,6 @@ func lessonsFor(book *state.Book, role string) string {
 	return b.String()
 }
 
-// Lessons is `sup lessons`: list them; keep or reject proposals the human
-// answered; remove a kept lesson the human no longer wants.
 func (e *Engine) Lessons(op string, args []string, text string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -610,7 +547,6 @@ func (e *Engine) Lessons(op string, args []string, text string) (string, error) 
 		}
 		e.Book.Lessons = slices.DeleteFunc(e.Book.Lessons, func(l state.Lesson) bool { return slices.Contains(args, l.ID) })
 		out := fmt.Sprintf("removed %s; agents started from now on no longer get it.", strings.Join(args, ", "))
-		// proposals about a removed lesson have nothing left to change
 		var moot []string
 		e.Book.Proposals = slices.DeleteFunc(e.Book.Proposals, func(p state.Proposal) bool {
 			if slices.Contains(args, p.Lesson) {
@@ -620,8 +556,7 @@ func (e *Engine) Lessons(op string, args []string, text string) (string, error) 
 			return false
 		})
 		for i := range e.Book.Proposals {
-			p := &e.Book.Proposals[i]
-			p.Replaces = slices.DeleteFunc(p.Replaces, func(id string) bool { return slices.Contains(args, id) })
+			e.Book.Proposals[i].Replaces = slices.DeleteFunc(e.Book.Proposals[i].Replaces, func(id string) bool { return slices.Contains(args, id) })
 		}
 		if len(moot) > 0 {
 			out += fmt.Sprintf(" Proposal(s) %s were about it and are withdrawn.", strings.Join(moot, ", "))
@@ -632,12 +567,8 @@ func (e *Engine) Lessons(op string, args []string, text string) (string, error) 
 	return "", fmt.Errorf("unknown `sup lessons %s` (want: list, keep, reject, remove)", op)
 }
 
-// keepProposals applies proposals the human kept, all or none. wording, if
-// given, is the human's text for the one proposal.
 func (e *Engine) keepProposals(ps []state.Proposal, wording string) error {
-	ls := slices.Clone(e.Book.Lessons)
-	next := e.Book.NextLesson
-	now := e.Now()
+	ls, next, now := slices.Clone(e.Book.Lessons), e.Book.NextLesson, e.Now()
 	find := func(id string) int { return slices.IndexFunc(ls, func(l state.Lesson) bool { return l.ID == id }) }
 	for _, p := range ps {
 		text := p.Text

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -13,16 +14,33 @@ import (
 	"github.com/shaun/supervisor/internal/state"
 )
 
-// Poll observes herdr agent states, handles blocked/idle/stalled/dead workers,
-// and delivers queued messages to the coordinator.
+const (
+	sessionUnknown = "?"
+	maxAutoTries   = 2
+)
+
+var (
+	dimRe         = regexp.MustCompile(`\x1b\[2m[^\x1b]*`)
+	ansiRe        = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]|\r`)
+	volatileRe    = regexp.MustCompile(`\d+(\.\d+)?\s*(s|m|ms|tokens|t/s|%)|\d{1,2}:\d{2}(:\d{2})?|[◐◓◑◒✻✳✶✢·*⏺]`)
+	holdLogAfter  = 2 * time.Minute
+	coordStillFor = 4 * time.Second
+)
+
+func stripVolatile(s string) string { return volatileRe.ReplaceAllString(s, "") }
+
+func screenHash(s string) string {
+	h := sha1.Sum([]byte(stripVolatile(s)))
+	return hex.EncodeToString(h[:8])
+}
+
 func (e *Engine) Poll(ctx context.Context) {
 	list, err := e.Herdr.AgentList(ctx)
 	if err != nil {
 		e.logf("agent.list: %v", err)
 		return
 	}
-	byName := map[string]herdr.Agent{}
-	byPane := map[string]herdr.Agent{}
+	byName, byPane := map[string]herdr.Agent{}, map[string]herdr.Agent{}
 	for _, a := range list {
 		if a.Name != "" {
 			byName[a.Name] = a
@@ -34,7 +52,6 @@ func (e *Engine) Poll(ctx context.Context) {
 	defer e.mu.Unlock()
 	now := e.Now()
 
-	// coordinator
 	e.coordSeen = false
 	if c := e.St.Coord.Name; c != "" {
 		ha, ok := byName[c]
@@ -46,9 +63,7 @@ func (e *Engine) Poll(ctx context.Context) {
 			if ha.Status != e.coordStatus {
 				e.coordSince = now
 			}
-			e.coordSeen = true
-			e.coordStatus = ha.Status
-			e.coordPane, e.coordKind = ha.PaneID, ha.Agent
+			e.coordSeen, e.coordStatus, e.coordPane, e.coordKind = true, ha.Status, ha.PaneID, ha.Agent
 		} else {
 			e.coordStatus = "missing"
 		}
@@ -60,32 +75,24 @@ func (e *Engine) Poll(ctx context.Context) {
 		}
 		ha, ok := byName[a.Name]
 		if !ok {
-			// The list was sampled before the lock: an agent that became ready
-			// in between is missing from it. Confirm before declaring a death.
 			cur, err := e.Herdr.AgentGet(ctx, a.Name)
 			switch {
 			case err == nil:
-				ha, ok = cur, true
+				ha = cur
 			case herdr.IsCode(err, "agent_not_found"):
-				// name cleared: agent process exited (pane may still be a shell)
 				e.agentDied(ctx, a, byPane[a.PaneID])
 				continue
 			default:
-				continue // cannot tell now; the next poll decides
+				continue
 			}
 		}
 		if ha.PaneID != a.PaneID {
-			a.PaneID = ha.PaneID // pane moved by the user
+			a.PaneID = ha.PaneID
 		}
-		// the terminal it runs in, learned while it provably runs there
-		// (herdr lists it under its name): agents from before Terminal was
-		// recorded (a hot upgrade), or whose spawn could not read it, get it
-		// now, so their pane can be told apart once the CLI has exited
 		if ha.TerminalID != "" && ha.Name == a.Name {
-			switch {
-			case a.Terminal == "":
+			if a.Terminal == "" {
 				a.Terminal = ha.TerminalID
-			case a.Terminal != ha.TerminalID && !e.termWarned[a.Name]:
+			} else if a.Terminal != ha.TerminalID && !e.termWarned[a.Name] {
 				if e.termWarned == nil {
 					e.termWarned = map[string]bool{}
 				}
@@ -98,11 +105,10 @@ func (e *Engine) Poll(ctx context.Context) {
 			if ha.Status != a.Status {
 				a.StatusSince = now
 			}
-			a.Status = ha.Status
-			a.StatusSeq = ha.StateChangeSeq
+			a.Status, a.StatusSeq = ha.Status, ha.StateChangeSeq
 		}
 		if a.Status == "blocked" {
-			e.handleBlocked(ctx, a) // known dialogs are answered offline too
+			e.handleBlocked(ctx, a)
 			continue
 		}
 		if e.St.OwnerWait[a.ItemID] {
@@ -111,10 +117,10 @@ func (e *Engine) Poll(ctx context.Context) {
 			}
 		}
 		if e.holdPrompt(a) != "" {
-			continue // nobody is prodded offline, nor before its item's owner is confirmed
+			continue
 		}
 		if len(a.Outbox) > 0 {
-			e.flushOutbox(ctx, a) // handoffs that failed earlier
+			e.flushOutbox(ctx, a)
 		}
 		switch a.Status {
 		case "idle", "done":
@@ -131,15 +137,13 @@ func (e *Engine) Poll(ctx context.Context) {
 }
 
 func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent) {
-	it := e.itemOf(a)
-	screen := ""
+	it, screen := e.itemOf(a), ""
 	if t, err := e.Herdr.PaneRead(ctx, a.PaneID, 40); err == nil {
 		screen = screenTail(t, 15)
 	}
 	e.logf("agent %s gone (pane %s)", a.Name, a.PaneID)
 	label := e.itemLabel(it)
 	if it != nil && it.LeftoverSweep && it.Worker == a.Name {
-		// the sweep is tried once: what it did not remove is named when the item is done
 		e.msg(state.MsgFYI, a.Name, a.ItemID, fmt.Sprintf("%s, removing what agents left on %s, exited unexpectedly; %s is done without it.\nLast screen:\n%s",
 			a.Name, label, it.ID, screen), false)
 		workerLeft(it)
@@ -158,7 +162,6 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 	e.msg(state.MsgDied, a.Name, a.ItemID, fmt.Sprintf("Worker %s (%s, %s) exited unexpectedly. %s\nLast screen:\n%s",
 		a.Name, a.Role, label, what, screen), !auto)
 	e.noteFact(it, a.Role, state.FactDied, "exited unexpectedly. Last screen:\n"+screen)
-	// detach the agent from the item but keep the worktree so the replacement keeps the work
 	if it != nil {
 		if it.Worker == a.Name {
 			workerLeft(it)
@@ -172,23 +175,15 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 			it.Held, it.HeldWhy = true, "worker died; decide via sup unhold/spawn"
 		}
 	}
-	// close the leftover shell pane only if no (other) agent lives there
 	if pane.PaneID == "" {
 		e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
 	}
-	// detached checkouts hold no unique work; branch worktrees are kept for the replacement
 	e.forgetAgent(a, a.Branch == "")
 	e.Kick()
 }
 
-// noteSession records the CLI session herdr reports for a; a change (or, on
-// the first look, one other than it was started with) bumps Epoch: a fresh
-// context. Caller holds e.mu.
 func (e *Engine) noteSession(a *state.Agent, ha herdr.Agent) {
 	if ha.AgentSession == nil || ha.AgentSession.Value == "" {
-		// herdr reported a session for this agent before and now does not:
-		// which context runs there is unknown until it does again (an agent
-		// whose CLI never reports one, claude, keeps sup's own session)
 		if a.SeenSession != "" && a.SeenSession != sessionUnknown {
 			a.Epoch++
 			a.SeenSession = sessionUnknown
@@ -196,68 +191,44 @@ func (e *Engine) noteSession(a *state.Agent, ha herdr.Agent) {
 		}
 		return
 	}
-	was := a.SeenSession
-	if was == "" {
-		was = a.Session
-	}
-	if was != "" && was != ha.AgentSession.Value {
+	if was := cmp.Or(a.SeenSession, a.Session); was != "" && was != ha.AgentSession.Value {
 		a.Epoch++
 		e.logf("%s runs a new CLI session now (%s, was %s)", a.Name, ha.AgentSession.Value, was)
 	}
 	a.SeenSession = ha.AgentSession.Value
 }
 
-// sessionUnknown is SeenSession while herdr omits a session it reported
-// before: no finished review round counts for that context.
-const sessionUnknown = "?"
-
-// forgetAgent drops the agent record; removeWorktree also deletes its checkout.
 func (e *Engine) forgetAgent(a *state.Agent, removeWorktree bool) {
 	delete(e.St.Agents, a.Name)
 	delete(e.screenCheck, a.Name)
 	if !e.paneLeft(a.Name) {
 		e.dropScratch(a.Name)
-	} // else the agent may still run (its pane did not close): it goes with the pane
-	if !removeWorktree && a.Worktree != "" && a.Branch != "" {
-		// kept for a successor: remember it, so it goes when the item ends
-		// even if no successor comes
-		if it := e.St.Items[a.ItemID]; it != nil && it.Active() {
-			it.KeptWorktree, it.KeptBranch = a.Worktree, a.Branch
-		}
+	}
+	it := e.St.Items[a.ItemID]
+	if !removeWorktree && a.Worktree != "" && a.Branch != "" && it != nil && it.Active() {
+		it.KeptWorktree, it.KeptBranch = a.Worktree, a.Branch
 	}
 	if removeWorktree && a.Worktree != "" {
-		// drop the branch only once its work is merged or abandoned
-		del, merged := false, ""
-		it := e.St.Items[a.ItemID]
-		if a.Branch != "" && (it == nil || !it.Active() || it.Phase == state.PhaseCleanup) {
-			del = true // only if its commits are saved elsewhere (gitwt.RemoveSafely)
-		}
+		merged := ""
 		if it != nil {
 			merged = it.MergedSHA
 		}
+		del := a.Branch != "" && (it == nil || !it.Active() || it.Phase == state.PhaseCleanup)
 		e.removeWorktree(a.Name, a.Worktree, a.Branch, del, merged)
 	}
-	// close any open blocked/stalled messages from this agent, and a failure
-	// the coordinator has seen (what to do with the agent is moot now)
-	for _, m := range e.St.OpenMessages() {
-		if m.From == a.Name && (m.Kind == state.MsgBlocked || m.Kind == state.MsgStalled || m.Kind == state.MsgFailed && !m.Delivered.IsZero()) {
-			m.Closed = e.Now()
-			m.Resolution = "agent released"
-		}
-	}
+	e.closeMsgs("agent released", func(m *state.Message) bool {
+		return m.From == a.Name && (m.Kind == state.MsgBlocked || m.Kind == state.MsgStalled || m.Kind == state.MsgFailed && !m.Delivered.IsZero())
+	})
 }
 
 func (e *Engine) handleBlocked(ctx context.Context, a *state.Agent) {
 	if a.BlockedSeq == a.StatusSeq && a.BlockedSeq != 0 {
-		return // already handled this blocked episode
+		return
 	}
 	screen, err := e.Herdr.PaneVisible(ctx, a.PaneID)
 	if err != nil {
 		return
 	}
-	// a known dialog is answered, but only a few times per episode: keys
-	// that do not end it would otherwise go out every poll, and nobody
-	// would hear of the dialog
 	if a.AutoSeq != a.StatusSeq {
 		a.AutoSeq, a.AutoTries = a.StatusSeq, 0
 	}
@@ -270,46 +241,29 @@ func (e *Engine) handleBlocked(ctx context.Context, a *state.Agent) {
 	} else {
 		tried = fmt.Sprintf("\n(The configured auto-answer was sent %d times and did not end it.)", a.AutoTries)
 	}
-	a.BlockedSeq = a.StatusSeq
-	if a.BlockedSeq == 0 {
-		a.BlockedSeq = 1
-	}
-	it := e.itemOf(a)
+	a.BlockedSeq = max(a.StatusSeq, 1)
 	e.msg(state.MsgBlocked, a.Name, a.ItemID, fmt.Sprintf(
 		"%s (%s, %s) is waiting on an interactive dialog:\n```\n%s\n```\nAnswer with `sup keys %s <keys>` (e.g. `enter`, `down enter`, `esc`) or `sup tell %s \"...\"`.%s",
-		a.Name, a.Role, e.itemLabel(it), screenTail(screen, 25), a.Name, a.Name, tried), true)
+		a.Name, a.Role, e.itemLabel(e.itemOf(a)), screenTail(screen, 25), a.Name, a.Name, tried), true)
 }
 
-// maxAutoTries: auto-answers per blocked episode before it is forwarded.
-const maxAutoTries = 2
-
-// autoKeys answers known dialogs (folder trust etc.) configured per agent kind.
 func (e *Engine) autoKeys(ctx context.Context, target, kind, screen string) bool {
-	ak, ok := e.Cfg.Agents[kind]
-	if !ok {
-		return false
-	}
-	for _, rule := range ak.AutoKeys {
-		re, err := regexp.Compile(rule.Match)
-		if err != nil || !re.MatchString(screen) {
-			continue
+	for _, rule := range e.Cfg.Agents[kind].AutoKeys {
+		if re, err := regexp.Compile(rule.Match); err == nil && re.MatchString(screen) {
+			e.logf("auto-answer %s dialog /%s/ with %v", target, rule.Match, rule.Keys)
+			if err := e.Herdr.AgentSendKeys(ctx, target, rule.Keys); err != nil {
+				e.logf("send keys %s: %v", target, err)
+				return false
+			}
+			return true
 		}
-		e.logf("auto-answer %s dialog /%s/ with %v", target, rule.Match, rule.Keys)
-		if err := e.Herdr.AgentSendKeys(ctx, target, rule.Keys); err != nil {
-			e.logf("send keys %s: %v", target, err)
-			return false
-		}
-		return true
 	}
 	return false
 }
 
 func (e *Engine) handleIdle(ctx context.Context, a *state.Agent, now time.Time) {
-	if !a.Expecting {
-		return
-	}
 	grace := e.Cfg.Timing.IdleGrace.Duration
-	if now.Sub(a.StatusSince) < grace || now.Sub(a.LastPrompt) < grace {
+	if !a.Expecting || now.Sub(a.StatusSince) < grace || now.Sub(a.LastPrompt) < grace {
 		return
 	}
 	it := e.itemOf(a)
@@ -343,17 +297,12 @@ func (e *Engine) checkStall(ctx context.Context, a *state.Agent, now time.Time) 
 	if err != nil {
 		return
 	}
-	h := sha1.Sum([]byte(stripVolatile(screen)))
-	hs := hex.EncodeToString(h[:8])
-	if hs != a.ScreenHash {
+	if hs := screenHash(screen); hs != a.ScreenHash {
 		a.ScreenHash, a.ScreenAt, a.StallAlerted = hs, now, false
-		e.treeBusy(ctx, a) // baseline for the next stall decision
+		e.treeBusy(ctx, a)
 		return
 	}
 	if !a.StallAlerted && now.Sub(a.ScreenAt) >= stall {
-		// A frozen screen is not proof of a hang: long test suites or builds can
-		// run for hours without output. If the pane's process tree is still
-		// burning CPU, the agent is busy.
 		if busy, cpu := e.treeBusy(ctx, a); busy {
 			e.logf("%s: screen unchanged for %s but its processes are busy (cpu %s); not stalled",
 				a.Name, now.Sub(a.ScreenAt).Round(time.Minute), cpu.Round(time.Second))
@@ -367,8 +316,6 @@ func (e *Engine) checkStall(ctx context.Context, a *state.Agent, now time.Time) 
 	}
 }
 
-// treeBusy reports whether the agent's pane process tree used CPU since the
-// last probe (≥ 2s), recording the new total.
 func (e *Engine) treeBusy(ctx context.Context, a *state.Agent) (bool, time.Duration) {
 	if e.CPU == nil {
 		return false, 0
@@ -386,30 +333,10 @@ func (e *Engine) treeBusy(ctx context.Context, a *state.Agent) (bool, time.Durat
 	return prev > 0 && cpu-prev >= 2*time.Second, cpu
 }
 
-var (
-	dimRe  = regexp.MustCompile(`\x1b\[2m[^\x1b]*`)
-	ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]|\r`)
-)
-
-var volatileRe = regexp.MustCompile(`\d+(\.\d+)?\s*(s|m|ms|tokens|t/s|%)|\d{1,2}:\d{2}(:\d{2})?|[◐◓◑◒✻✳✶✢·*⏺]`)
-
-// stripVolatile removes spinners/timers so a frozen screen hashes stably.
-func stripVolatile(s string) string { return volatileRe.ReplaceAllString(s, "") }
-
-// ---- coordinator delivery ----
-
 func (e *Engine) deliver(ctx context.Context, now time.Time) {
-	why := e.deliverOnce(ctx, now)
-	e.noteHold(why, now)
+	e.noteHold(e.deliverOnce(ctx, now), now)
 }
 
-// holdLogAfter: a hold this old is logged (shorter ones are the normal
-// settling and batching pauses).
-var holdLogAfter = 2 * time.Minute
-
-// noteHold records why waiting messages did not go out this poll, and logs
-// a hold that lasts, once per reason: every early return of a delivery used
-// to be silent, so a coordinator that never got anything left no trace.
 func (e *Engine) noteHold(why string, now time.Time) {
 	if why == "" {
 		if e.holdLogged != "" {
@@ -430,8 +357,6 @@ func (e *Engine) noteHold(why string, now time.Time) {
 	}
 }
 
-// deliverOnce sends due messages to the coordinator. It returns why messages
-// that should go out now did not ("" when sent, or when nothing was due).
 func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 	coordinator := e.St.Coord.Name
 	if coordinator == "" {
@@ -440,32 +365,26 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 		}
 		return ""
 	}
-	remind := e.Cfg.Timing.Remind.Duration
+	remind, wake := e.Cfg.Timing.Remind.Duration, false
 	var fresh, due []*state.Message
-	wake := false // something the coordinator must see now
 	for _, m := range e.St.OpenMessages() {
 		switch {
 		case m.Delivered.IsZero():
 			fresh = append(fresh, m)
-			if !e.batched(m, now) {
-				wake = true
-			}
+			wake = wake || !e.batched(m, now)
 		case m.NeedsReply && !m.Escalated && remind > 0 && now.Sub(m.Delivered) >= remind && now.Sub(m.Reminded) >= remind:
 			due = append(due, m)
 			wake = true
 		}
 	}
-	// Held-back FYIs go out with the next message that wakes the
-	// coordinator, or when the oldest has waited timing.fyi_batch: every
-	// delivery costs the coordinator a full turn over its whole context.
 	if !wake {
 		return ""
 	}
 	if e.coordRestart != "" {
-		return "coordinator restart in progress (" + e.coordRestart + ")" // everything waits for it
+		return "coordinator restart in progress (" + e.coordRestart + ")"
 	}
 	if !e.coordSeen {
-		if t := e.St.Notices["coord-missing"]; now.Sub(t) > 30*time.Minute {
+		if now.Sub(e.St.Notices["coord-missing"]) > 30*time.Minute {
 			e.St.Notices["coord-missing"] = now
 			_ = e.notify(ctx, "["+e.Cfg.Team+"] coordinator not running",
 				fmt.Sprintf("%d supervisor message(s) waiting. Start the coordinator (sup start) or run `sup inbox`.", len(fresh)+len(due)))
@@ -475,11 +394,9 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 	if e.coordStatus != "idle" && e.coordStatus != "done" {
 		return fmt.Sprintf("coordinator status is %q, waiting for idle", e.coordStatus)
 	}
-	// let the coordinator settle and let bursts of events batch up
 	if now.Sub(e.coordSince) < 5*time.Second || now.Sub(e.St.LastDelivery) < 10*time.Second {
 		return "settling"
 	}
-	// don't type over the human: wait until the screen is still and the input box empty
 	if why := e.coordQuiet(ctx, now); why != "" {
 		return why
 	}
@@ -492,9 +409,7 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 		e.logf("deliver to coordinator: %v", err)
 		return "prompting the coordinator failed: " + err.Error()
 	}
-	e.St.LastDelivery = now
-	e.coordStatus = "working" // optimistic until next poll
-	e.coordSince = now
+	e.St.LastDelivery, e.coordStatus, e.coordSince = now, "working", now
 	for _, m := range fresh {
 		m.Delivered = now
 		if !m.NeedsReply {
@@ -507,22 +422,9 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 	return ""
 }
 
-// rebindCoordinator puts the coordinator's name back on the agent in its
-// pane after herdr refused a prompt to that name although it lists it idle
-// ("not an active named agent", seen with a pi coordinator: `agent get`
-// did not find the name, while the pane still ran it). Only in the recorded
-// pane, only while that pane still holds the recorded terminal (pane ids are
-// handed out again), never in a worker's pane, and at most once a minute.
-// Caller holds e.mu.
 func (e *Engine) rebindCoordinator(ctx context.Context, now time.Time) bool {
-	name, pane, want := e.St.Coord.Name, e.coordPane, e.St.Coord.Terminal
-	if pane == "" {
-		pane = e.St.Coord.Pane
-	}
-	if pane == "" || want == "" {
-		return false
-	}
-	if t := e.St.Notices["coord-rebind"]; now.Sub(t) < time.Minute {
+	name, pane, want := e.St.Coord.Name, cmp.Or(e.coordPane, e.St.Coord.Pane), e.St.Coord.Terminal
+	if pane == "" || want == "" || now.Sub(e.St.Notices["coord-rebind"]) < time.Minute {
 		return false
 	}
 	e.St.Notices["coord-rebind"] = now
@@ -531,8 +433,7 @@ func (e *Engine) rebindCoordinator(ctx context.Context, now time.Time) bool {
 			return false
 		}
 	}
-	pn, err := e.Herdr.PaneGet(ctx, pane)
-	if err != nil || pn.TerminalID != want {
+	if pn, err := e.Herdr.PaneGet(ctx, pane); err != nil || pn.TerminalID != want {
 		e.logf("coordinator %s: herdr refuses prompts to it, and pane %s cannot be confirmed as its own (terminal %q, recorded %q, %v); not re-binding",
 			name, pane, pn.TerminalID, want, err)
 		return false
@@ -545,19 +446,10 @@ func (e *Engine) rebindCoordinator(ctx context.Context, now time.Time) bool {
 	return true
 }
 
-// batched reports whether an undelivered message may wait for the next
-// batch: a plain FYI, younger than timing.fyi_batch.
 func (e *Engine) batched(m *state.Message, now time.Time) bool {
 	batch := e.Cfg.Timing.FYIBatch.Duration
 	return batch > 0 && m.Kind == state.MsgFYI && !m.NeedsReply && !m.Immediate && now.Sub(m.Created) < batch
 }
-
-// coordQuiet reports why the coordinator pane does not look untouched ("" =
-// it does): the screen has not changed for a few seconds and its input box
-// holds no typed text.
-// coordStillFor: how long the coordinator's screen must not change before
-// the supervisor types into it.
-var coordStillFor = 4 * time.Second
 
 func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 	if e.coordPane == "" {
@@ -567,9 +459,7 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 	if err != nil {
 		return "cannot read the coordinator pane: " + err.Error()
 	}
-	h := sha1.Sum([]byte(stripVolatile(screen)))
-	hs := hex.EncodeToString(h[:8])
-	if hs != e.coordHash {
+	if hs := screenHash(screen); hs != e.coordHash {
 		e.coordHash, e.coordStable = hs, now
 		return "coordinator screen still changing"
 	}
@@ -577,20 +467,16 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 		return "coordinator screen still changing"
 	}
 	kc := e.Cfg.Agents[e.coordKind]
-	if kc.InputLine == "" {
-		return ""
-	}
 	re, err := regexp.Compile(kc.InputLine)
-	if err != nil || re.NumSubexp() < 1 { // no group for the typed text: cannot tell
+	if kc.InputLine == "" || err != nil || re.NumSubexp() < 1 {
 		return ""
 	}
-	// Dim (SGR 2) text is the agent's ghost suggestion, not human input: drop it.
 	if raw, err := e.Herdr.PaneVisibleANSI(ctx, e.coordPane); err == nil && raw != "" {
 		screen = ansiRe.ReplaceAllString(dimRe.ReplaceAllString(raw, ""), "")
 	}
 	ms := re.FindAllStringSubmatch(screen, -1)
 	if len(ms) == 0 {
-		return "" // input box not recognizable: rely on the stillness check
+		return ""
 	}
 	typed := strings.TrimSpace(strings.ReplaceAll(ms[len(ms)-1][1], "\u00a0", " "))
 	if typed == "" {
@@ -601,7 +487,7 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 			return ""
 		}
 	}
-	if t := e.St.Notices["coord-typing"]; now.Sub(t) > 10*time.Minute && len(e.St.OpenMessages()) > 0 {
+	if now.Sub(e.St.Notices["coord-typing"]) > 10*time.Minute && len(e.St.OpenMessages()) > 0 {
 		e.logf("holding delivery: coordinator input box has unsent text")
 		e.St.Notices["coord-typing"] = now
 	}
@@ -614,16 +500,14 @@ func (e *Engine) composeDigest(fresh, due []*state.Message) string {
 	if len(due) > 0 {
 		fmt.Fprintf(&b, ", %d still unanswered", len(due))
 	}
-	b.WriteString("\n")
+	b.WriteByte('\n')
 	needs, act := 0, false
 	for _, m := range fresh {
 		b.WriteString(e.formatMsg(m))
 		if m.NeedsReply {
 			needs++
 		}
-		if m.Immediate {
-			act = true // an FYI to act on (start qa, release one, catch up after a restart)
-		}
+		act = act || m.Immediate
 	}
 	if len(due) > 0 {
 		b.WriteString("\nReminder, still waiting for your decision:\n")
@@ -648,7 +532,6 @@ func (e *Engine) composeDigest(fresh, due []*state.Message) string {
 			b.WriteString("\nDecide every item marked ⚠ with sup commands: answer/tell/keys/release/spawn/ack. Use escalate only if a human is truly required.")
 		}
 	} else {
-		// nothing to decide: don't invite a status check, it costs a turn
 		fmt.Fprintf(&b, "\n(team: %d agents running, %d open items.) All of these are FYI and already closed: no reply, `sup ack` or status check needed. Act only if one shows a problem the team missed.", running, open)
 	}
 	return b.String()
@@ -667,8 +550,6 @@ func (e *Engine) formatMsg(m *state.Message) string {
 		head += " [" + e.itemLabel(it) + "]"
 	}
 	if humansOnly(m) != nil {
-		// the human's question: shown whole, and it says itself how the
-		// answer goes back (`sup answer` is refused)
 		return head + ":\n" + indent(clip(m.Text, 9000)) + "\n"
 	}
 	s := head + ":\n" + indent(clip(m.Text, 1800)) + "\n"

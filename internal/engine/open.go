@@ -1,11 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,72 +17,47 @@ import (
 	"github.com/shaun/supervisor/internal/tracker"
 )
 
-// Every open issue either gets worked on, is closed, or is left alone on
-// purpose. classifyOpen puts each one in a class; the ones nothing will
-// start go to the coordinator as one question (see askUnhandled).
 const (
-	openWorking = "working"      // an item is under way: a worker, a PR, cleanup
-	openQueued  = "queued"       // waits for a free slot
-	openHeld    = "held"         // `sup hold`, or held by the workflow
-	openDeps    = "dependencies" // waits for issues the team is getting to
-	openParked  = "parked"       // a label says leave it (backlog, wontfix, sup:skip)
-	openWaiting = "waiting"      // a label says it waits for something (blocked, question), or a dependency in another repository
-	openNotOurs = "not ours"     // another author, assignee or supervisor
-	openPending = "undecided"    // nothing will start it: the coordinator decides
-)
+	openWorking = "working"
+	openQueued  = "queued"
+	openHeld    = "held"
+	openDeps    = "dependencies"
+	openParked  = "parked"
+	openWaiting = "waiting"
+	openNotOurs = "not ours"
+	openPending = "undecided"
 
-const (
-	depFresh      = 10 * time.Minute // a dependency read this recent lets the issue start
-	depRecheck    = time.Hour        // a blocked issue is read again this often anyway
-	depRecheckOut = 15 * time.Minute // ... when it waits for another repository
-	// CLI calls for dependencies per reconcile, each up to the CLI timeout
-	// under e.mu. A read is one call, plus one per dependency in another
-	// repository (Gitea asks for its state) and per dependency missing from
-	// the open list; the read that crosses the limit still finishes.
-	depLookups    = 5
-	depRecheckAsk = time.Minute      // ... when the coordinator was asked about it (a dependency may be gone)
-	depFailAsk    = 3                // failed reads in a row before the coordinator is asked
-	pendingGrace  = 10 * time.Minute // a just-filed issue may still get its labels
-	depsRetry     = time.Hour        // dependencies that could not be read at all are tried again after this
-	// Whether a failed read is the issue's problem or the tracker's is
-	// asked by reading an issue that was read before (depControl). With
-	// none to compare, this many different issues failing (or every issue
-	// there is to read, when fewer) is the tracker's. Either way it must
-	// last depsDownAfter (a short outage is not), with no read working in
-	// between; then the team goes on without the dependencies it cannot read.
+	depFresh       = 10 * time.Minute
+	depRecheck     = time.Hour
+	depRecheckOut  = 15 * time.Minute
+	depLookups     = 5
+	depRecheckAsk  = time.Minute
+	depFailAsk     = 3
+	pendingGrace   = 10 * time.Minute
+	depsRetry      = time.Hour
 	depsDownIssues = 3
 	depsDownAfter  = 2 * time.Minute
 )
 
-// OpenIssue is an open issue the team is not working on, and why.
 type OpenIssue struct {
-	Key   string `json:"key"`
-	Title string `json:"title"`
-	Class string `json:"class"`
-	Why   string `json:"why"`
-	// Detail adds what changes from one pass to the next (how long, the
-	// last error); the question is sent again only when Why changes.
+	Key    string    `json:"key"`
+	Title  string    `json:"title"`
+	Class  string    `json:"class"`
+	Why    string    `json:"why"`
 	Detail string    `json:"detail,omitempty"`
 	Since  time.Time `json:"since"`
-	Do     string    `json:"do,omitempty"` // undecided: what would get it moving
+	Do     string    `json:"do,omitempty"`
 }
 
-// depGated: the issue is dispatched only once its dependencies are read and
-// closed. A coordinator's explicit request (sup spawn) goes ahead anyway.
 func (e *Engine) depGated(it *state.Item) bool {
 	_, ok := e.Tracker.(tracker.DepReader)
 	return ok && it.Kind == state.KindIssue && !it.Priority
 }
 
-// depStage: the issue has no worker and no PR, so it may still wait for
-// its dependencies: queued, or under way with its worker gone (a
-// replacement waits too: a dependency marked later means "not yet").
 func depStage(it *state.Item) bool {
 	return it.Active() && it.Worker == "" && it.PR == 0 && (it.Phase == state.PhaseQueued || it.Phase == state.PhaseWorking)
 }
 
-// workerLeft: the dependencies are read again before the next worker, as
-// one marked while a worker was on it means "not yet".
 func workerLeft(it *state.Item) {
 	it.Worker = ""
 	if it.PR == 0 {
@@ -89,27 +65,19 @@ func workerLeft(it *state.Item) {
 	}
 }
 
-// depWait: dispatch waits for the issue's dependencies (or their read).
 func (e *Engine) depWait(it *state.Item) bool {
 	return depStage(it) && e.depGated(it) && !e.depsClear(it)
 }
 
-// depsOn: dependencies can be read (see depsOff).
-func (e *Engine) depsOn() bool {
-	return e.depsOff.IsZero() || e.Now().Sub(e.depsOff) >= depsRetry
-}
+func (e *Engine) depsOn() bool { return e.depsOff.IsZero() || e.Now().Sub(e.depsOff) >= depsRetry }
 
 func (e *Engine) depsClear(it *state.Item) bool {
 	if !e.depsOn() || !e.trackerOK {
-		// what was read still holds; nothing new can be (only replacements
-		// are dispatched while the tracker cannot be listed)
 		return len(it.BlockedBy) == 0
 	}
 	return it.DepFails == 0 && len(it.BlockedBy) == 0 && !it.DepsAt.IsZero() && e.Now().Sub(it.DepsAt) < depFresh
 }
 
-// depsDown turns dependency reading off for depsRetry and tells the
-// coordinator once a day.
 func (e *Engine) depsDown(err error) {
 	e.depsOff, e.depFailed = e.Now(), nil
 	e.logf("dependencies cannot be read: %v (dispatching without the unread ones for %s)", err, depsRetry)
@@ -118,8 +86,6 @@ func (e *Engine) depsDown(err error) {
 			"issues already known to wait keep waiting. Tried again every hour. Check the CLI version, its login, and whether the repository has issue dependencies enabled.", e.Tracker.Name(), err), false)
 }
 
-// depReadFailed tells a failed read of one issue from a tracker that
-// cannot read dependencies at all, and returns the CLI calls that took.
 func (e *Engine) depReadFailed(ctx context.Context, dr tracker.DepReader, it *state.Item, err error) int {
 	if e.depFailed == nil {
 		e.depFailed, e.depFailedFrom = map[string]bool{}, e.Now()
@@ -130,24 +96,20 @@ func (e *Engine) depReadFailed(ctx context.Context, dr tracker.DepReader, it *st
 		calls++
 		controls++
 		if _, cerr := dr.BlockedBy(ctx, c.Key); cerr == nil {
-			e.depFailed = nil // the tracker reads #c: the problem is this issue's
+			e.depFailed = nil
 			return calls
 		}
 		if e.depBadControl == nil {
 			e.depBadControl = map[string]bool{}
 		}
-		e.depBadControl[c.Key] = true // #c itself may be what is broken: try another
+		e.depBadControl[c.Key] = true
 	}
-	down := controls > 0 || len(e.depFailed) >= min(depsDownIssues, max(e.depReadable, 1))
-	// after an hour off, the first failure is enough: the tracker was down already
-	if down && (e.Now().Sub(e.depFailedFrom) >= depsDownAfter || !e.depsOff.IsZero()) {
+	if (controls > 0 || len(e.depFailed) >= min(depsDownIssues, max(e.depReadable, 1))) && (e.Now().Sub(e.depFailedFrom) >= depsDownAfter || !e.depsOff.IsZero()) {
 		e.depsDown(err)
 	}
 	return calls
 }
 
-// depControl is the issue whose dependencies were read last without an
-// error (open or done; the fields are kept in the state), other than it.
 func (e *Engine) depControl(it *state.Item) *state.Item {
 	var best *state.Item
 	for _, c := range e.St.Items {
@@ -158,12 +120,6 @@ func (e *Engine) depControl(it *state.Item) *state.Item {
 	return best
 }
 
-// checkDeps reads the dependencies of the issues dispatch is about to
-// start, in its order and on the same slot budget: an issue whose
-// dependencies are not read yet is read only when the budget would start
-// it, and once clear it takes its slots like the needs before it. Blocked
-// ones are read again once a blocker left the open list (or after a
-// while). anyOpen holds every open issue, in scope or not. Caller holds e.mu.
 func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample capacity.Sample) {
 	dr, ok := e.Tracker.(tracker.DepReader)
 	if !ok {
@@ -173,8 +129,7 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 		e.dropClosedDeps(anyOpen)
 		return
 	}
-	now := e.Now()
-	asked := map[string]bool{}
+	now, asked := e.Now(), map[string]bool{}
 	for _, o := range e.lastOpen {
 		asked[o.Key] = o.Class == openPending
 	}
@@ -185,8 +140,7 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 			e.depReadable++
 		}
 	}
-	b := e.budget(sample)
-	lookups := 0
+	b, lookups := e.budget(sample), 0
 	for _, nd := range ns {
 		switch nd.deps {
 		case depsReady:
@@ -198,7 +152,7 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 			}
 		case depsUnread:
 			if b.room(nd) != startNow {
-				continue // it could not start now anyway: read when it could
+				continue
 			}
 		}
 		if lookups >= depLookups {
@@ -214,9 +168,6 @@ func (e *Engine) checkDeps(ctx context.Context, anyOpen map[string]bool, sample 
 	}
 }
 
-// dropClosedDeps: while dependencies cannot be read, what an issue waits
-// for is let go once it left the open list (the only source left; the list
-// limit may hide an open one). Dependencies in another repository stay.
 func (e *Engine) dropClosedDeps(anyOpen map[string]bool) {
 	for _, it := range e.St.Items {
 		if !depStage(it) || len(it.BlockedBy) == 0 {
@@ -227,7 +178,8 @@ func (e *Engine) dropClosedDeps(anyOpen map[string]bool) {
 			return here && !anyOpen[key]
 		})
 		if len(left) < len(it.BlockedBy) {
-			e.logf("%s: %s no longer open (dependencies are not read now)", it.ID, strings.Join(slices.DeleteFunc(slices.Clone(it.BlockedBy), func(r string) bool { return slices.Contains(left, r) }), ", "))
+			dropped := slices.DeleteFunc(slices.Clone(it.BlockedBy), func(r string) bool { return slices.Contains(left, r) })
+			e.logf("%s: %s no longer open (dependencies are not read now)", it.ID, strings.Join(dropped, ", "))
 			it.BlockedBy = left
 		}
 	}
@@ -239,24 +191,20 @@ func (e *Engine) depRecheckDue(it *state.Item, anyOpen map[string]bool, asked bo
 		every = depRecheckAsk
 	}
 	for _, ref := range it.BlockedBy {
-		key, here := strings.CutPrefix(ref, "#")
-		if here && !anyOpen[key] {
-			return true // that one closed (or the list lags: the read confirms)
-		}
-		if !here && every > depRecheckOut {
-			every = depRecheckOut
+		if key, here := strings.CutPrefix(ref, "#"); here && !anyOpen[key] {
+			return true
+		} else if !here {
+			every = min(every, depRecheckOut)
 		}
 	}
 	return now.Sub(it.DepsAt) >= every
 }
 
-// readDeps reads an issue's dependencies and returns how many CLI calls
-// that took.
 func (e *Engine) readDeps(ctx context.Context, dr tracker.DepReader, it *state.Item, anyOpen map[string]bool) int {
 	deps, err := dr.BlockedBy(ctx, it.Key)
 	calls := 1
 	if errors.Is(err, tracker.ErrDepsUnsupported) {
-		e.depsDown(err) // no need to wait for more issues to fail
+		e.depsDown(err)
 		return calls
 	}
 	var open []string
@@ -264,14 +212,11 @@ func (e *Engine) readDeps(ctx context.Context, dr tracker.DepReader, it *state.I
 		if err != nil {
 			break
 		}
-		if !strings.HasPrefix(d.Ref, "#") {
-			calls++ // its state was looked up
-		} else if !anyOpen[d.Key] && d.State == "" {
-			calls++ // GetIssue below
+		if !strings.HasPrefix(d.Ref, "#") || (!anyOpen[d.Key] && d.State == "") {
+			calls++
 		}
 		var isOpen bool
-		isOpen, err = e.depOpen(ctx, d, anyOpen)
-		if isOpen {
+		if isOpen, err = e.depOpen(ctx, d, anyOpen); isOpen {
 			open = append(open, d.Ref)
 		}
 	}
@@ -302,8 +247,6 @@ func (e *Engine) readDeps(ctx context.Context, dr tracker.DepReader, it *state.I
 	return calls
 }
 
-// depOpen: whether a dependency is still open. The open list says so for
-// this repository; missing from it is not proof of closure (list limits).
 func (e *Engine) depOpen(ctx context.Context, d tracker.Dep, anyOpen map[string]bool) (bool, error) {
 	if d.Key != "" && anyOpen[d.Key] {
 		return true, nil
@@ -332,30 +275,24 @@ func (e *Engine) excludedBy(labels []string) string {
 	return ""
 }
 
-// classifyOpen puts every open issue in a class (caller holds e.mu; issues
-// is the open list the tracker just returned).
 func (e *Engine) classifyOpen(issues []tracker.Issue) []OpenIssue {
-	now := e.Now()
-	asked := map[string]bool{} // items with a question waiting for the coordinator
+	now, asked := e.Now(), map[string]bool{}
 	for _, m := range e.St.OpenMessages() {
 		if m.NeedsReply && m.ItemID != "" && m.ID != e.St.UnhandledMsg {
 			asked[m.ItemID] = true
 		}
 	}
-	raw := map[string]OpenIssue{}
-	var keys []string
+	raw, keys := map[string]OpenIssue{}, make([]string, 0, len(issues))
 	for _, is := range issues {
-		o := OpenIssue{Key: is.Key, Title: is.Title}
-		o.Class, o.Why, o.Detail = e.rawClass(is)
-		raw[is.Key] = o
+		c, w, d := e.rawClass(is)
+		raw[is.Key] = OpenIssue{Key: is.Key, Title: is.Title, Class: c, Why: w, Detail: d}
 		keys = append(keys, is.Key)
 	}
 	slices.SortFunc(keys, keyOrder)
 	seen := map[string]state.Seen{}
 	var out []OpenIssue
 	for _, k := range keys {
-		o := raw[k]
-		since := now
+		o, since := raw[k], now
 		if s, ok := e.St.Unhandled[k]; ok && s.Class == o.Class {
 			since = s.Since
 		}
@@ -367,18 +304,15 @@ func (e *Engine) classifyOpen(issues []tracker.Issue) []OpenIssue {
 		case openDeps:
 			o = e.depChain(o, raw)
 			if o.Class == openWaiting && now.Sub(since) >= e.waitLimit() {
-				o.Class, o.Detail = openPending, " for "+age(now.Sub(since))
-				o.Do = "make sure that issue gets done, or remove the dependency"
+				o.Class, o.Detail, o.Do = openPending, " for "+age(now.Sub(since)), "make sure that issue gets done, or remove the dependency"
 			}
 		case openHeld:
 			if it := e.St.Items["issue-"+k]; it != nil && !asked[it.ID] && now.Sub(since) >= e.Cfg.Timing.StaleClaim.Duration {
-				o.Class, o.Detail = openPending, " for "+age(now.Sub(since))
-				o.Do = fmt.Sprintf("`sup unhold %s`, or `sup release` its workers and close the issue", it.ID)
+				o.Class, o.Detail, o.Do = openPending, " for "+age(now.Sub(since)), fmt.Sprintf("`sup unhold %s`, or `sup release` its workers and close the issue", it.ID)
 			}
 		case openWaiting:
 			if now.Sub(since) >= e.waitLimit() {
-				o.Class, o.Detail = openPending, " for "+age(now.Sub(since))
-				o.Do = "take the label off once it no longer waits"
+				o.Class, o.Detail, o.Do = openPending, " for "+age(now.Sub(since)), "take the label off once it no longer waits"
 			}
 		case openPending:
 			if inc := e.Cfg.Tracker.IncludeLabels; len(inc) > 0 && strings.HasPrefix(o.Why, "no label") {
@@ -397,13 +331,9 @@ func (e *Engine) classifyOpen(issues []tracker.Issue) []OpenIssue {
 }
 
 func (e *Engine) waitLimit() time.Duration {
-	if d := e.Cfg.Timing.WaitLabel.Duration; d > 0 {
-		return d
-	}
-	return 7 * 24 * time.Hour
+	return cmp.Or(e.Cfg.Timing.WaitLabel.Duration, 7*24*time.Hour)
 }
 
-// rawClass is an issue's class from its own state alone.
 func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 	if it := e.St.Items["issue-"+is.Key]; it != nil {
 		switch {
@@ -414,7 +344,7 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 		case it.BaseWhy != "":
 			return openPending, it.BaseWhy, ""
 		case it.Held:
-			return openHeld, "held: " + orElse(it.HeldWhy, "no reason given"), ""
+			return openHeld, "held: " + cmp.Or(it.HeldWhy, "no reason given"), ""
 		case it.Phase == state.PhaseChoosing:
 			return openWorking, "waits for a human to pick its design direction", ""
 		case !depStage(it):
@@ -425,11 +355,11 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 			return openQueued, "its dependencies could not be read, tried again", fmt.Sprintf(" (%d): %s", it.DepFails, it.DepErr)
 		case e.depGated(it) && len(it.BlockedBy) > 0:
 			return openDeps, "waits for " + strings.Join(it.BlockedBy, ", "), ""
-		}
-		if it.Phase != state.PhaseQueued {
+		case it.Phase != state.PhaseQueued:
 			return openQueued, "its worker is gone; a new one takes over", ""
+		default:
+			return openQueued, "waits for a free slot", ""
 		}
-		return openQueued, "waits for a free slot", ""
 	}
 	if x := e.excludedBy(is.Labels); x != "" {
 		if config.WaitLabel(x) {
@@ -438,54 +368,33 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 		return openParked, fmt.Sprintf("label `%s`", x), ""
 	}
 	tc := e.Cfg.Tracker
-	if len(tc.Authors) > 0 && !anyFold([]string{is.Author}, tc.Authors) {
-		return openNotOurs, "opened by " + orElse(is.Author, "an unknown author"), ""
-	}
-	if busy, who := e.assignedElsewhere(is); busy {
+	switch {
+	case len(tc.Authors) > 0 && !anyFold([]string{is.Author}, tc.Authors):
+		return openNotOurs, "opened by " + cmp.Or(is.Author, "an unknown author"), ""
+	case func() bool { b, _ := e.assignedElsewhere(is); return b }():
+		_, who := e.assignedElsewhere(is)
 		return openNotOurs, "assigned to " + who, ""
-	}
-	if len(tc.IncludeLabels) > 0 && !anyFold(is.Labels, tc.IncludeLabels) {
+	case len(tc.IncludeLabels) > 0 && !anyFold(is.Labels, tc.IncludeLabels):
 		return openPending, "no label " + backticked(tc.IncludeLabels) + ", so it is not dispatched", ""
 	}
 	return openQueued, "not picked up yet", ""
 }
 
-// keyOrder sorts issue keys by number ("9" before "10", "P-9" before "P-10").
 func keyOrder(a, b string) int {
-	na, nb := keyNum(a), keyNum(b)
-	if c := strings.Compare(na.prefix, nb.prefix); c != 0 {
-		return c
-	}
-	if na.n != nb.n {
-		return na.n - nb.n
-	}
-	return strings.Compare(a, b)
+	pa, na := keyNum(a)
+	pb, nb := keyNum(b)
+	return cmp.Or(strings.Compare(pa, pb), cmp.Compare(na, nb), strings.Compare(a, b))
 }
 
-type splitKey struct {
-	prefix string
-	n      int
-}
-
-func keyNum(k string) splitKey {
+func keyNum(k string) (string, int) {
 	i := len(k)
 	for i > 0 && k[i-1] >= '0' && k[i-1] <= '9' {
 		i--
 	}
 	n, _ := strconv.Atoi(k[i:])
-	return splitKey{k[:i], n}
+	return k[:i], n
 }
 
-func orElse(s, alt string) string {
-	if s == "" {
-		return alt
-	}
-	return s
-}
-
-// depChain follows what an issue waits for: fine while every dependency is
-// worked on, queued or waits in turn for such; undecided when one is left
-// alone or the chain runs in a circle.
 func (e *Engine) depChain(o OpenIssue, raw map[string]OpenIssue) OpenIssue {
 	path := []string{"#" + o.Key}
 	var walk func(key string) (OpenIssue, string)
@@ -503,14 +412,13 @@ func (e *Engine) depChain(o OpenIssue, raw map[string]OpenIssue) OpenIssue {
 			}
 			b, open := raw[k]
 			if !open {
-				continue // closed since it was read: the next read lets it go
+				continue
 			}
 			if slices.Contains(path, ref) {
 				return OpenIssue{Class: openPending, Why: "dependency cycle: " + strings.Join(append(path, ref), " → ")}, ""
 			}
 			switch b.Class {
 			case openWorking, openQueued, openHeld:
-				continue
 			case openDeps:
 				path = append(path, ref)
 				if bad, ext := walk(k); bad.Class != "" {
@@ -528,8 +436,7 @@ func (e *Engine) depChain(o OpenIssue, raw map[string]OpenIssue) OpenIssue {
 	bad, external := walk(o.Key)
 	switch {
 	case bad.Class != "":
-		o.Class, o.Why = bad.Class, bad.Why
-		o.Do = "decide about the issue it waits for, or remove the dependency"
+		o.Class, o.Why, o.Do = bad.Class, bad.Why, "decide about the issue it waits for, or remove the dependency"
 	case external != "":
 		o.Class, o.Why = openWaiting, "waits for "+external+" in another repository"
 	}
@@ -543,19 +450,14 @@ func age(d time.Duration) string {
 	return d.Round(time.Minute).String()
 }
 
-// askUnhandled keeps one open question listing the issues nothing will
-// start, sent again only when that list changes. Caller holds e.mu.
 func (e *Engine) askUnhandled(open []OpenIssue) {
-	now := e.Now()
+	now, sig := e.Now(), ""
 	var list []OpenIssue
 	for _, o := range open {
 		if o.Class == openPending && now.Sub(o.Since) >= pendingGrace {
 			list = append(list, o)
+			sig += o.Key + " " + o.Why + "\n"
 		}
-	}
-	sig := ""
-	for _, o := range list {
-		sig += o.Key + " " + o.Why + "\n"
 	}
 	if sig == e.St.UnhandledSig {
 		return
@@ -577,13 +479,13 @@ func (e *Engine) askUnhandled(open []OpenIssue) {
 		if o.Do != "" {
 			fmt.Fprintf(&b, " To go on: %s.", o.Do)
 		}
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
 	b.WriteString("Decide each one: get it going as above, or close it with a comment that says why")
 	if p := e.Cfg.Tracker.ParkLabel(); p != "" {
 		fmt.Fprintf(&b, ", or label it `%s` to leave it for later", p)
 	}
-	b.WriteString(".")
+	b.WriteByte('.')
 	if _, ok := e.Tracker.(tracker.DepReader); ok {
 		how := "in the tracker"
 		if d := tracker.Deps(e.Tracker.Name()); d != "" {
@@ -595,23 +497,18 @@ func (e *Engine) askUnhandled(open []OpenIssue) {
 	e.St.UnhandledMsg = e.msg(state.MsgQuestion, "supervisor", "", b.String(), true).ID
 }
 
-// idleNotice tells the coordinator once that no work is left, and what is
-// still open on purpose; again when that changes. done: nothing is worked
-// on, queued, waiting for the team or undecided. Caller holds e.mu.
 func (e *Engine) idleNotice(open []OpenIssue, done bool) {
 	if !done {
 		e.St.IdleSig, e.St.AllDoneNotice = "", false
 		return
 	}
-	groups := map[string][]string{}
-	sig := "closed"
+	groups, sig, notOurs := map[string][]string{}, "closed", 0
 	if len(open) > 0 {
 		sig = ""
 	}
-	notOurs := 0
 	for _, o := range open {
 		if o.Class == openNotOurs {
-			notOurs++ // other people's issues: how many, not which (sup status lists them)
+			notOurs++
 			continue
 		}
 		groups[o.Class] = append(groups[o.Class], fmt.Sprintf("#%s (%s%s)", o.Key, o.Why, o.Detail))
@@ -622,7 +519,7 @@ func (e *Engine) idleNotice(open []OpenIssue, done bool) {
 		sig += fmt.Sprintf("not ours %d\n", notOurs)
 	}
 	if e.St.IdleSig == "" && e.St.AllDoneNotice && sig == "closed" {
-		e.St.IdleSig = sig // sent by the version before IdleSig
+		e.St.IdleSig = sig
 	}
 	if sig == e.St.IdleSig {
 		return
@@ -634,12 +531,7 @@ func (e *Engine) idleNotice(open []OpenIssue, done bool) {
 	}
 	var b strings.Builder
 	b.WriteString("No work left for the team. These issues are open but left alone on purpose:")
-	classes := make([]string, 0, len(groups))
-	for c := range groups {
-		classes = append(classes, c)
-	}
-	sort.Strings(classes)
-	for _, c := range classes {
+	for _, c := range slices.Sorted(maps.Keys(groups)) {
 		fmt.Fprintf(&b, "\n- %s: %s", c, strings.Join(groups[c], ", "))
 	}
 	if e.Roles["qa"] != nil && (e.Cfg.Policy.QAFull || e.Cfg.Policy.QAMilestones) {
@@ -649,14 +541,8 @@ func (e *Engine) idleNotice(open []OpenIssue, done bool) {
 	e.msgNow("supervisor", "", b.String())
 }
 
-// teamDone: no open issue is worked on, queued, waiting for the team or
-// undecided.
 func teamDone(open []OpenIssue) bool {
-	for _, o := range open {
-		switch o.Class {
-		case openWorking, openQueued, openHeld, openDeps, openPending:
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(open, func(o OpenIssue) bool {
+		return o.Class == openWorking || o.Class == openQueued || o.Class == openHeld || o.Class == openDeps || o.Class == openPending
+	})
 }
