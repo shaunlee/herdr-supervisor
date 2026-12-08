@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/BurntSushi/toml"
@@ -40,6 +41,11 @@ type Role struct {
 	Worktree    string   `toml:"worktree"` // branch|pr|repo
 	Body        string   `toml:"-"`
 	Source      string   `toml:"-"`
+
+	mu         sync.Mutex
+	cachedBody string
+	cachedName string
+	tmpl       *template.Template
 }
 
 // Vars are available to role templates.
@@ -144,15 +150,30 @@ func Names(m map[string]*Role) []string {
 // Render expands the role body template. Worker roles get the shared
 // supervisor protocol appended.
 func (r *Role) Render(v Vars) (string, error) {
-	body := r.Body
-	if r.Name != "coordinator" {
-		body += protocol
+	r.mu.Lock()
+	t := r.tmpl
+	if t == nil || r.cachedBody != r.Body || r.cachedName != r.Name {
+		body := r.Body
+		if r.Name != "coordinator" {
+			body += protocol
+		}
+		var err error
+		t, err = template.New(r.Name).Option("missingkey=error").Parse(body)
+		if err != nil {
+			r.mu.Unlock()
+			return "", fmt.Errorf("role %s: %w", r.Name, err)
+		}
+		r.tmpl = t
+		r.cachedBody = r.Body
+		r.cachedName = r.Name
 	}
-	t, err := template.New(r.Name).Option("missingkey=error").Parse(body)
-	if err != nil {
-		return "", fmt.Errorf("role %s: %w", r.Name, err)
-	}
+	r.mu.Unlock()
 	var buf bytes.Buffer
+	grow := len(r.Body) + 256
+	if r.Name != "coordinator" {
+		grow += len(protocol)
+	}
+	buf.Grow(grow)
 	if err := t.Execute(&buf, v); err != nil {
 		return "", fmt.Errorf("role %s: %w", r.Name, err)
 	}

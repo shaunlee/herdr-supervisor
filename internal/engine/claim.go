@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/registry"
@@ -49,15 +50,30 @@ func (e *Engine) claimWith(w who, st, note, supersedes string) tracker.Claim {
 // (see tracker.TrustClaims). Trusted authors: our login, tracker.claim_authors,
 // and the issue's current assignees. Network calls; run without e.mu.
 func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
-	cs, err := cl.Comments(ctx, "issue", key)
-	if err != nil {
-		return nil, tracker.Issue{}, err
+	var (
+		cs   []tracker.Comment
+		cerr error
+		is   tracker.Issue
+		ierr error
+		wg   sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cs, cerr = cl.Comments(ctx, "issue", key)
+	}()
+	go func() {
+		defer wg.Done()
+		is, ierr = e.Tracker.GetIssue(ctx, key)
+	}()
+	wg.Wait()
+	if cerr != nil {
+		return nil, tracker.Issue{}, cerr
 	}
-	is, err := e.Tracker.GetIssue(ctx, key)
-	if err != nil {
+	if ierr != nil {
 		// without the assignees a teammate's claim would look untrusted (and
 		// "released"): no verdict this round
-		return nil, tracker.Issue{}, err
+		return nil, tracker.Issue{}, ierr
 	}
 	e.mu.Lock()
 	login, self := e.login, e.St.Instance
@@ -488,19 +504,19 @@ func (e *Engine) settleClaims(ctx context.Context) {
 	if cl == nil || len(e.St.ClaimSettle) == 0 {
 		return
 	}
+	oursKeys := make(map[string]bool, len(e.St.Items))
+	for _, it := range e.St.Items {
+		if it.Kind == state.KindIssue && it.Active() && it.Foreign == nil {
+			oursKeys[it.Key] = true // in progress here: its own steps (heartbeat, finish) speak for it
+		}
+	}
 	keys := make([]string, 0, len(e.St.ClaimSettle))
 	for k := range e.St.ClaimSettle {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		ours := false
-		for _, it := range e.St.Items {
-			if it.Kind == state.KindIssue && it.Key == key && it.Active() && it.Foreign == nil {
-				ours = true // in progress here: its own steps (heartbeat, finish) speak for it
-			}
-		}
-		if ours {
+		if oursKeys[key] {
 			continue
 		}
 		cs, err := cl.Comments(ctx, "issue", key)

@@ -564,15 +564,26 @@ func (e *Engine) scopeCheck(ctx context.Context, it *state.Item, cs []tracker.Re
 	if it.ScopeBase == "" || it.ReviewSHA == "" || it.RoundMoved || it.ReviewMark < 0 {
 		return nil
 	}
+	type pathLine struct {
+		path string
+		line int
+	}
+	var olderAt map[pathLine]bool
 	newThread := func(c tracker.ReviewComment) bool {
 		if c.ID <= it.ReviewMark || (c.Thread != 0 && c.Thread != c.ID) {
 			return false
 		}
 		if c.Thread == 0 { // no reply links: an older comment on that line is the thread
-			for _, x := range cs {
-				if x.ID <= it.ReviewMark && x.Path == c.Path && x.Line == c.Line {
-					return false
+			if olderAt == nil {
+				olderAt = make(map[pathLine]bool, len(cs))
+				for _, x := range cs {
+					if x.ID <= it.ReviewMark {
+						olderAt[pathLine{x.Path, x.Line}] = true
+					}
 				}
+			}
+			if olderAt[pathLine{c.Path, c.Line}] {
+				return false
 			}
 		}
 		return true

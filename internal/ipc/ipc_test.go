@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,5 +76,26 @@ func TestF26LockHandoff(t *testing.T) {
 	t.Setenv(LockEnv, "1")
 	if _, err := Lock(sock); !errors.Is(err, ErrLocked) {
 		t.Fatalf("bogus inherited fd: %v", err)
+	}
+}
+
+// What cannot be encoded is not sent (an empty line would leave the peer
+// waiting for the request until the deadline).
+func TestWriteJSONLineFailsOnWhatItCannotEncode(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	got := make(chan int, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := b.Read(buf)
+		got <- n
+	}()
+	if err := writeJSONLine(a, map[string]any{"bad": make(chan int)}); err == nil {
+		t.Fatal("no error for a value that cannot be encoded")
+	}
+	a.Close()
+	if n := <-got; n != 0 {
+		t.Fatalf("%d byte(s) sent for a value that cannot be encoded", n)
 	}
 }

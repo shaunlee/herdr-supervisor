@@ -96,6 +96,19 @@ func (e *Engine) qaTriggers(ctx context.Context, issues []tracker.Issue) {
 		return // armed targets wait
 	}
 	if e.Cfg.Policy.QAMilestones {
+		activeQA := map[string]bool{}
+		busyMS := map[string]bool{}
+		for _, it := range e.St.Items {
+			if !it.Active() {
+				continue
+			}
+			if it.QATarget != "" {
+				activeQA[it.QATarget] = true
+			}
+			if it.Milestone != "" {
+				busyMS[it.Milestone] = true
+			}
+		}
 		var targets []string
 		for t := range e.St.QA {
 			targets = append(targets, t)
@@ -103,7 +116,7 @@ func (e *Engine) qaTriggers(ctx context.Context, issues []tracker.Issue) {
 		sort.Strings(targets)
 		for _, t := range targets {
 			ms, ok := qaMilestone(t)
-			if !ok || !e.St.QA[t].Armed || open[ms] > 0 || e.qaActive(t) != nil || e.milestoneBusy(ms) {
+			if !ok || !e.St.QA[t].Armed || open[ms] > 0 || activeQA[t] || busyMS[ms] {
 				continue
 			}
 			// the open list may be cut by its limit: ask about this milestone

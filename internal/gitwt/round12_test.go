@@ -2,6 +2,7 @@ package gitwt
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -75,5 +76,57 @@ func TestPRHeadExistingNotFresh(t *testing.T) {
 	p5, err := m.PRHead(ctx, "rev-2", 7, "feat", sha)
 	if err == nil && strings.TrimSpace(run(t, p5, "branch", "--show-current")) != "" {
 		t.Fatal("a branch checkout handed to the reviewer as the PR head")
+	}
+}
+
+// A failed batch ref check does not take an existing branch for a missing
+// one: the work goes on from the branch that is there.
+func TestBranchWhenTheRefListFails(t *testing.T) {
+	m := newRepo(t)
+	run(t, m.Root, "branch", "sup/kept")
+	head := run(t, m.Root, "rev-parse", "sup/kept")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *for-each-ref*) echo 'fatal: broken' >&2; exit 128;; esac\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p, err := m.Branch(ctx, "tm-dev-1", "sup/kept", "")
+	if err != nil {
+		t.Fatalf("existing branch not checked out: %v", err)
+	}
+	if cur := run(t, p, "branch", "--show-current"); cur != "sup/kept" {
+		t.Fatalf("checkout on %q, not sup/kept", cur)
+	}
+	if got := run(t, p, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("checkout at %s, not the branch's %s", got, head)
+	}
+}
+
+// When git cannot list what is tracked, the update is skipped with that
+// reason, not with a path that is not in the way.
+func TestUntrackedInTheWayWhenTheTrackedListFails(t *testing.T) {
+	m := newRepo(t)
+	c1 := run(t, m.Root, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(m.Root, "first.txt"), []byte("1\n"), 0o644)
+	run(t, m.Root, "add", "first.txt")
+	run(t, m.Root, "commit", "-qm", "first")
+	c2 := run(t, m.Root, "rev-parse", "HEAD")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *ls-files*) echo 'fatal: broken' >&2; exit 128;; esac\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got := m.untrackedInTheWay(ctx, c1, c2); !strings.HasPrefix(got, "(tracked files unknown") {
+		t.Fatalf("in the way: %q, want the reason git could not tell", got)
 	}
 }

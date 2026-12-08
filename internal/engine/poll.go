@@ -7,11 +7,29 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shaun/supervisor/internal/herdr"
 	"github.com/shaun/supervisor/internal/state"
 )
+
+type cachedRegexp struct {
+	re  *regexp.Regexp
+	err error
+}
+
+var reCache sync.Map // pattern string -> cachedRegexp
+
+func compiledRe(pattern string) (*regexp.Regexp, error) {
+	if v, ok := reCache.Load(pattern); ok {
+		c := v.(cachedRegexp)
+		return c.re, c.err
+	}
+	re, err := regexp.Compile(pattern)
+	reCache.Store(pattern, cachedRegexp{re: re, err: err})
+	return re, err
+}
 
 // Poll observes herdr agent states, handles blocked/idle/stalled/dead workers,
 // and delivers queued messages to the coordinator.
@@ -21,8 +39,8 @@ func (e *Engine) Poll(ctx context.Context) {
 		e.logf("agent.list: %v", err)
 		return
 	}
-	byName := map[string]herdr.Agent{}
-	byPane := map[string]herdr.Agent{}
+	byName := make(map[string]herdr.Agent, len(list))
+	byPane := make(map[string]herdr.Agent, len(list))
 	for _, a := range list {
 		if a.Name != "" {
 			byName[a.Name] = a
@@ -290,7 +308,7 @@ func (e *Engine) autoKeys(ctx context.Context, target, kind, screen string) bool
 		return false
 	}
 	for _, rule := range ak.AutoKeys {
-		re, err := regexp.Compile(rule.Match)
+		re, err := compiledRe(rule.Match)
 		if err != nil || !re.MatchString(screen) {
 			continue
 		}
@@ -580,7 +598,7 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 	if kc.InputLine == "" {
 		return ""
 	}
-	re, err := regexp.Compile(kc.InputLine)
+	re, err := compiledRe(kc.InputLine)
 	if err != nil || re.NumSubexp() < 1 { // no group for the typed text: cannot tell
 		return ""
 	}
@@ -597,7 +615,7 @@ func (e *Engine) coordQuiet(ctx context.Context, now time.Time) string {
 		return ""
 	}
 	if kc.InputPlaceholder != "" {
-		if pre, err := regexp.Compile(kc.InputPlaceholder); err == nil && pre.MatchString(typed) {
+		if pre, err := compiledRe(kc.InputPlaceholder); err == nil && pre.MatchString(typed) {
 			return ""
 		}
 	}

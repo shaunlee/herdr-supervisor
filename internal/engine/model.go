@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/shaun/supervisor/internal/config"
 )
@@ -121,28 +124,59 @@ func claudeDir() string {
 	return filepath.Join(home, ".claude")
 }
 
+type sessionModelEntry struct {
+	path  string
+	size  int64
+	mtime time.Time
+	model string
+}
+
+var (
+	sessionModelMu    sync.Mutex
+	sessionModelCache = map[string]sessionModelEntry{}
+	scanBufPool       = sync.Pool{New: func() any { b := make([]byte, 64<<10); return &b }}
+	assistantNeedle   = []byte(`"assistant"`)
+)
+
 // sessionModel returns the model that answered most often in a claude
 // session's transcript ("" if there is no transcript yet).
 func sessionModel(session string) string {
 	if session == "" || strings.ContainsAny(session, `/\*?[`) {
 		return ""
 	}
-	files, _ := filepath.Glob(filepath.Join(claudeDir(), "projects", "*", session+".jsonl"))
+	cdir := claudeDir()
+	ckey := cdir + "\x00" + session
+
+	sessionModelMu.Lock()
+	ent, cached := sessionModelCache[ckey]
+	sessionModelMu.Unlock()
+
+	// found anew each time: the transcript can move to another project
+	// directory; the cache only spares rereading an unchanged file
+	files, _ := filepath.Glob(filepath.Join(cdir, "projects", "*", session+".jsonl"))
 	if len(files) == 0 {
 		return ""
 	}
-	f, err := os.Open(files[0])
+	path := files[0]
+	if cached && ent.path == path {
+		if fi, err := os.Stat(path); err == nil && fi.Size() == ent.size && fi.ModTime().Equal(ent.mtime) {
+			return ent.model
+		}
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
+	fi, statErr := f.Stat()
 	count := map[string]int{}
 	best := ""
+	bp := scanBufPool.Get().(*[]byte)
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	sc.Buffer(*bp, 64<<20)
 	for sc.Scan() {
 		line := sc.Bytes()
-		if !strings.Contains(string(line), `"assistant"`) {
+		if !bytes.Contains(line, assistantNeedle) {
 			continue
 		}
 		var ev struct {
@@ -162,6 +196,15 @@ func sessionModel(session string) string {
 		if count[m] > count[best] {
 			best = m
 		}
+	}
+	scanBufPool.Put(bp)
+	if statErr == nil {
+		sessionModelMu.Lock()
+		if len(sessionModelCache) > 256 {
+			clear(sessionModelCache)
+		}
+		sessionModelCache[ckey] = sessionModelEntry{path: path, size: fi.Size(), mtime: fi.ModTime(), model: best}
+		sessionModelMu.Unlock()
 	}
 	return best
 }
