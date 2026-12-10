@@ -575,8 +575,12 @@ func (e *Engine) noWorkspace(ctx context.Context, waiting int) {
 func (e *Engine) watchdog(now time.Time) {
 	active, held, queued := 0, 0, 0
 	var heldList []string
+	parked := map[string]bool{}
+	for _, o := range e.lastOpen {
+		parked["issue-"+o.Key] = o.Class == openParked
+	}
 	for _, it := range e.St.SortedItems() {
-		if !it.Active() || it.Retro {
+		if !it.Active() || it.Retro || parked[it.ID] {
 			continue
 		}
 		active++
@@ -592,31 +596,57 @@ func (e *Engine) watchdog(now time.Time) {
 		done := active == 0 && e.workingAgents() == 0 && e.spawning == len(e.retroSpawns) && len(e.lastPRs) == 0 && teamDone(e.lastOpen)
 		e.idleNotice(e.lastOpen, done)
 		if done {
+			e.teamStuck(0, nil, "")
 			return
 		}
 	}
 	if active == 0 || len(e.St.Agents) > 0 || e.spawning > 0 {
-		delete(e.St.Notices, "team-idle")
+		e.teamStuck(active, nil, "")
 		return
 	}
-	var why []string
+	var why, sig []string
 	if e.St.Paused {
 		why = append(why, "team is paused (`sup resume`)")
+		sig = append(sig, "paused")
 	}
 	if !e.Cfg.Policy.AutoDispatch && queued > 0 {
 		why = append(why, fmt.Sprintf("%d queued item(s) and auto_dispatch is off: use `sup spawn <role> --issue N`", queued))
+		sig = append(sig, fmt.Sprintf("queued %d", queued))
 	}
 	if held > 0 {
 		why = append(why, "held: "+strings.Join(heldList, "; "))
+		sig = append(sig, heldList...)
 	}
 	if e.lastCap.Slots == 0 {
 		why = append(why, "no capacity: "+e.lastCap.Reason)
+		if len(sig) == 0 { // capacity comes and goes: it changes the reasons only when it is the only one
+			sig = append(sig, "no capacity")
+		}
 	}
-	if len(why) > 0 {
-		e.notice("team-idle", e.Cfg.Timing.Remind.Duration, state.MsgIdle, "", fmt.Sprintf(
-			"%d open item(s) but no worker is running. Reasons:\n- %s\nUnblock the team (unhold/resume/spawn/answer) or escalate what truly needs a human.",
-			active, strings.Join(why, "\n- ")), true)
+	e.teamStuck(active, why, strings.Join(sig, "\n"))
+}
+
+// teamStuck tells the coordinator once per set of reasons, like the QUESTION
+// about undecided issues: an unanswered IDLE is reminded through the inbox.
+// Reasons that come and go (capacity) wait out the remind interval. An empty
+// sig means nothing is stuck, and the open IDLE is closed.
+func (e *Engine) teamStuck(active int, why []string, sig string) {
+	if sig == e.St.StuckSig || sig != "" && e.Now().Sub(e.St.Notices["team-idle"]) < e.Cfg.Timing.Remind.Duration {
+		return
 	}
+	e.St.StuckSig = sig
+	resolution := "superseded"
+	if sig == "" {
+		resolution = "the team is no longer stuck"
+	}
+	e.closeMsgs(resolution, func(m *state.Message) bool { return m.Kind == state.MsgIdle })
+	if len(why) == 0 {
+		return
+	}
+	e.St.Notices["team-idle"] = e.Now()
+	e.msg(state.MsgIdle, "supervisor", "", fmt.Sprintf(
+		"%d open item(s) but no worker is running. Reasons:\n- %s\nUnblock the team (unhold/resume/spawn/answer), end a task nobody should redo (`sup close <task> \"why\"`), or escalate what truly needs a human.",
+		active, strings.Join(why, "\n- ")), true)
 }
 
 func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.PR) {

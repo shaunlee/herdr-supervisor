@@ -67,6 +67,7 @@ Coordinator:
   sup lessons keep <n>... [-m "the human's wording"] | reject <n>... | remove <L-id>...
                                 pass on the human's answer about proposals / a lesson they no longer want; never decide yourself
   sup release <agent>           sup pause | sup resume       sup kick
+  sup close <task> ["why"]      end a task as it is, once no agent works on it (issues and PRs: close them on the tracker)
   sup offline | sup online [--force]  the machine leaves / rejoins the network (all teams; --repo DIR for one):
                                 stops tracker, claims, sync, dispatch and nudges; online re-checks ownership, then lets agents continue
   sup takeover <item> ["reason"]  claim an item held by another sup instance/person (supersedes their claim)
@@ -330,6 +331,9 @@ func main() {
 			op, rest = a.pos[0], a.pos[1:]
 		}
 		printText(a, ipc.Request{Cmd: "lessons", Key: op, Keys: rest, Text: a.flags["m"]})
+	case "close":
+		need(a, 1, "sup close <task> [\"why\"]")
+		printText(a, ipc.Request{Cmd: "close", Key: a.pos[0], Text: joinRest(a.pos, 1)})
 	case "release":
 		need(a, 1, "sup release <agent>")
 		printText(a, ipc.Request{Cmd: "release", Agent: a.pos[0]})

@@ -271,6 +271,7 @@ type State struct {
 	Notices        map[string]time.Time `json:"notices,omitempty"`
 	AllDoneNotice  bool                 `json:"all_done_notice,omitempty"`
 	IdleSig        string               `json:"idle_sig,omitempty"`
+	StuckSig       string               `json:"stuck_sig,omitempty"`
 	Unhandled      map[string]Seen      `json:"unhandled,omitempty"`
 	UnhandledMsg   int                  `json:"unhandled_msg,omitempty"`
 	UnhandledSig   string               `json:"unhandled_sig,omitempty"`

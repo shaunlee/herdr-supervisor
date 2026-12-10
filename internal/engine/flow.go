@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -458,6 +459,10 @@ func (e *Engine) finish(ctx context.Context, it *state.Item) {
 	if e.sweepLeftovers(ctx, it) {
 		return
 	}
+	e.finishAsIs(ctx, it)
+}
+
+func (e *Engine) finishAsIs(ctx context.Context, it *state.Item) {
 	note := "Work finished."
 	if it.PR > 0 {
 		note = fmt.Sprintf("Work finished: PR #%d.", it.PR)
@@ -866,7 +871,46 @@ func (e *Engine) Release(ctx context.Context, agent string) (string, error) {
 		}
 	}
 	it.Held, it.HeldWhy = true, "worker released by coordinator"
+	if it.Kind == state.KindTask {
+		return fmt.Sprintf("%s released; %s is now held. Run `sup unhold %s` to get a fresh worker, or `sup close %s \"why\"` to end it as it is.", agent, it.ID, it.ID, it.ID), nil
+	}
 	return fmt.Sprintf("%s released; %s is now held. Run `sup unhold %s` to get a fresh worker.", agent, it.ID, it.ID), nil
+}
+
+// Close ends a task the coordinator no longer wants worked on, as it is: a
+// worker released before `sup report done` leaves no other way to end it.
+// What its agents recorded stays where it is (a demo left running on purpose);
+// the coordinator is told about it, nobody is sent to remove it.
+func (e *Engine) Close(ctx context.Context, key, why string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	defer e.save()
+	it := e.findItem(key)
+	switch {
+	case it == nil:
+		return "", fmt.Errorf("no item %q", key)
+	case !it.Active():
+		return "", fmt.Errorf("%s is already done", it.ID)
+	case it.Kind != state.KindTask:
+		return "", fmt.Errorf("%s is on the %s tracker: close it there, with a comment that says why, and the supervisor retires it", it.ID, e.Tracker.Name())
+	case it.Retro:
+		return "", fmt.Errorf("%s is a retro: `sup release` its agent to end it", it.ID)
+	}
+	var busy []string
+	for _, a := range e.St.Agents {
+		if a.ItemID == it.ID {
+			busy = append(busy, a.Name)
+		}
+	}
+	if len(busy) > 0 {
+		slices.Sort(busy)
+		return "", fmt.Errorf("%s still has %s: `sup release %s` first", it.ID, strings.Join(busy, ", "), busy[0])
+	}
+	it.Held, it.HeldWhy = false, ""
+	e.closeMsgs("item closed", func(m *state.Message) bool { return m.ItemID == it.ID && m.NeedsReply })
+	e.logf("%s closed by the coordinator: %s", it.ID, cmp.Or(why, "no reason given"))
+	e.finishAsIs(ctx, it)
+	return it.ID + " closed.", nil
 }
 
 func (e *Engine) waitsNow(ctx context.Context, it *state.Item) []string {

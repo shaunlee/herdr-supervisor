@@ -345,6 +345,8 @@ func dispatch(ctx context.Context, e *engine.Engine, shutdown func(), reexec cha
 		return wrap(e.Lessons(r.Key, r.Keys, r.Text))
 	case "release":
 		return wrap(e.Release(ctx, r.Agent))
+	case "close":
+		return wrap(e.Close(ctx, r.Key, r.Text))
 	case "tests":
 		return wrap(e.Tests(ctx, r.Key, r.Role, r.Text))
 	case "takeover":

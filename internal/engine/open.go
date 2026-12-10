@@ -264,6 +264,18 @@ func (e *Engine) depOpen(ctx context.Context, d tracker.Dep, anyOpen map[string]
 	return is.State == "open", nil
 }
 
+// parkLabel is the label that leaves a held issue alone on purpose. Only one
+// nobody works on, with no PR: labelling it does not stop work under way.
+func (e *Engine) parkLabel(it *state.Item, labels []string) string {
+	if !it.Held || it.Worker != "" || it.Reviewer != "" || it.PR != 0 {
+		return ""
+	}
+	if x := e.excludedBy(labels); x != "" && !config.WaitLabel(x) {
+		return x
+	}
+	return ""
+}
+
 func (e *Engine) excludedBy(labels []string) string {
 	for _, l := range labels {
 		for _, x := range e.Cfg.Tracker.ExcludeLabels {
@@ -341,6 +353,8 @@ func (e *Engine) rawClass(is tracker.Issue) (class, why, detail string) {
 			return openWorking, "finishing", ""
 		case it.Foreign != nil:
 			return openNotOurs, fmt.Sprintf("claimed by another supervisor (%s on %s)", it.Foreign.Agent, it.Foreign.Host), ""
+		case e.parkLabel(it, is.Labels) != "":
+			return openParked, fmt.Sprintf("label `%s`", e.parkLabel(it, is.Labels)), ", held"
 		case it.BaseWhy != "":
 			return openPending, it.BaseWhy, ""
 		case it.Held:

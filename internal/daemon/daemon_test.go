@@ -71,14 +71,19 @@ func TestF03CallerIdentity(t *testing.T) {
 	if r := call(ipc.Request{Cmd: "report", Agent: "t-dev-0", Event: "progress", Caller: "t-dev-0"}); r.Error != "" {
 		t.Fatalf("pre-upgrade agent refused: %s", r.Error)
 	}
-	for _, cmd := range []string{"spawn", "tell", "answer", "release", "hold", "takeover", "shutdown", "pick"} {
+	for _, cmd := range []string{"spawn", "tell", "answer", "release", "close", "hold", "takeover", "shutdown", "pick"} {
 		if r := call(ipc.Request{Cmd: cmd, Caller: "t-dev-1", Token: "secret", Role: "coder", Text: "x"}); r.Error == "" || !strings.Contains(r.Error, "coordinator command") {
 			t.Errorf("worker ran %s: %+v", cmd, r)
 		}
 	}
 	// the coordinator (no worker identity) still can
-	if r := call(ipc.Request{Cmd: "spawn", Role: "researcher", Text: "look into x"}); r.Error != "" {
+	r := call(ipc.Request{Cmd: "spawn", Role: "researcher", Text: "look into x"})
+	if r.Error != "" {
 		t.Fatalf("coordinator spawn refused: %s", r.Error)
+	}
+	task, _, _ := strings.Cut(r.Text, " ")
+	if r := call(ipc.Request{Cmd: "close", Key: task, Text: "not needed"}); r.Error != "" || !strings.Contains(r.Text, task+" closed") {
+		t.Fatalf("coordinator close of %s: %+v", task, r)
 	}
 }
 

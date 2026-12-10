@@ -82,7 +82,7 @@ coder、writer 和 designer 走 PR 流程，不能用 `sup report done` 直接�
 |---|---|---|
 | 排隊 | 等名額 | 有名額就派 |
 | 等依賴 | 標了「blocked by」，被依賴的還開著 | 被依賴的都關了就派 |
-| 停放 | 有 `backlog`、`wontfix`、`sup:skip` 這類 label | 不派、不提醒，只在「沒有工作了」的通知裡列出 |
+| 停放 | 有 `backlog`、`wontfix`、`sup:skip` 這類 label；做過的 issue 要先 hold，而且沒有 agent 在做、還沒開 PR | 不派、不提醒，只在「沒有工作了」的通知裡列出；做過的工作留著 |
 | 等待 | 有 `blocked`、`question` label，或等的是別的 repo 的 issue | 不派；超過 `timing.wait_label`（預設 7 天）就交給協調者 |
 | 不是我們的 | `tracker.authors` 以外的人開的、assign 給別人、或被別的 sup 認領 | 不派、不提醒 |
 | 待決定 | 被 `include_labels` 擋掉、hold 超過 `timing.stale_claim`（預設 6 小時）、依賴讀不到、等的 issue 沒人會做、依賴繞成一圈 | 交給協調者 |
@@ -224,7 +224,9 @@ supervisor 能自己處理的就不往上報：
 - 不是 supervisor 管的外部 PR
 - 開著卻沒有任何東西會讓它開始的 issue（見[開著的 issue 都要有著落](#開著的-issue-都要有著落)）
 
-協調者用 `sup answer`、`tell`、`keys`、`release`、`spawn` 處理。如果有工作沒做完、卻沒有任何 agent 在跑，或某個項目超過幾分鐘沒有進展，supervisor 也會提醒協調者。
+協調者用 `sup answer`、`tell`、`keys`、`release`、`spawn` 處理。如果有工作沒做完、卻沒有任何 agent 在跑，或某個項目超過幾分鐘沒有進展，supervisor 也會提醒協調者。沒有 agent 在跑的提醒（IDLE）和待決定的 QUESTION 一樣，原因有變才重發，而且至少隔一個 `timing.remind`（預設 15 分鐘）；已經有別的原因時，機器容量時有時無不算變。協調者沒處理的，照一般訊息的方式再提醒；團隊又有 agent 在跑，或工作都做完了，那則 IDLE 就自動關掉。
+
+用 `-m` 派的臨時任務，worker 被 `sup release` 之後會停在 hold。不要再做的，協調者用 `sup close <task> "原因"` 照現狀結束它：不派新的 worker，也不派人去清 worker 記錄的資源（例如刻意留著在跑的 demo），只告訴協調者還有哪些留著。還有 agent 在做的任務要先 release；issue 和 PR 不用這個指令，到 tracker 上關掉就好。
 
 開了 PR、合併了、review 退回幾項這類 FYI 不需要協調者做什麼，所以不會單獨叫醒它：每叫醒一次，協調者就要帶著它整段越來越長的對話跑一輪。
 
@@ -270,7 +272,7 @@ supervisor 只在協調者閒置、畫面幾秒內沒有變化、輸入框也是
 | `sup version` / `sup upgrade` / `sup reload` | 見[升級 sup](#升級-sup熱升級) |
 | `sup roles [export]` | 列出角色解析後的設定 / 把內建角色檔複製出來改 |
 
-**協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`pick <item> "人的選擇" [--again]`、`lessons [keep <n>… [-m "人的說法"] | reject <n>… | remove <L-id>…]`、`release <agent>`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
+**協調者**：`sup status [--json]`、`inbox [--json]`、`answer <id> "…"`、`tell <agent> "…"`、`keys <agent> down enter`、`read <agent> [--lines N]`、`spawn <role> --issue N | --pr N | -m "task" [--keep]`、`assign <N> <role>`、`hold <item> ["原因"]`、`unhold <item>`、`pick <item> "人的選擇" [--again]`、`lessons [keep <n>… [-m "人的說法"] | reject <n>… | remove <L-id>…]`、`release <agent>`、`close <task> ["原因"]`、`ack <id>`、`escalate <id|item> "…"`、`pause`/`resume`、`kick`、`takeover <item> "原因"`、`tests <item> full|incremental|auto`。`sup pause` 只停止派新項目，進行中的工作照常。
 
 **worker**：`sup report pr --pr N [-m "…" | -F file]`（`pr` 一定要帶 PR 編號）、`sup report <pushed|findings|merged|cleaned|done|options|progress|failed> [--pr N] [-m "…" | -F file]`、`sup ask "…"`。要人決定，或有東西做好了要人看、要人確認（例如截圖頁）而工作要等回覆時，用 `sup ask`：`progress` 只記在 `daemon.log`，不會告訴任何人。例外是 sup 當時沒在等這個 worker 回報（例如它的 PR 正在等 review）：這時它送來的 `progress` 會當成問題轉給協調者，協調者的回覆會傳回給它。文字有多行，或含反引號、`$`、引號時，用 `-F file`（`-F -` 從 stdin 讀），免得被 shell 展開。
 

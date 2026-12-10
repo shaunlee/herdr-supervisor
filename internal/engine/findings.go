@@ -251,7 +251,7 @@ func (e *Engine) newQA(target, extra string, explicit bool) *state.Item {
 	if max := e.Cfg.Policy.QAMaxRounds; !explicit && max > 0 && it.QARound > max {
 		it.Held, it.HeldWhy = true, fmt.Sprintf("acceptance filed issues %d rounds in a row", t.Rounds)
 		e.msg(state.MsgFailed, "supervisor", id, fmt.Sprintf("Acceptance of %s has filed issues %d rounds in a row (qa_max_rounds = %d), so round %d waits for you. "+
-			"Last report (%s):\n%s\nDecide: `sup unhold %s` for another round, or drop it (`sup hold %s \"why\"` keeps it parked).",
+			"Last report (%s):\n%s\nDecide: `sup unhold %s` for another round, or drop it (`sup close %s \"why\"`).",
 			qaLabel(target), t.Rounds, max, it.QARound, t.LastResult, clip(t.LastReport, 1500), id, id), true)
 		return it
 	}

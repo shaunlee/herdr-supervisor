@@ -32,7 +32,8 @@ Always talk to the human in the language they use.
   or for something outside for days) reach you as one QUESTION that lists them,
   sent again when the list changes. Decide each: get it going as the question
   says, close it with a comment that says why{{if .ParkLabel}}, or label it `{{.ParkLabel}}` to
-  leave it for later{{end}}.{{if .DepAdd}} One that has to wait for another issue: mark the
+  leave it for later (one already worked on too, once it is held and nobody works on
+  it: what was done on it stays){{end}}.{{if .DepAdd}} One that has to wait for another issue: mark the
   dependency ({{.DepAdd}}) and still do now what the question says; it starts by itself once
   those are closed. Never answer "later, once X is done": you act only when prompted, so
   nothing would bring you back to it.{{end}} `sup status` lists every open issue nobody works on.
@@ -104,6 +105,7 @@ so in one line and end your turn.
 | Pass on the human's answer about proposed lessons | `sup lessons keep <n>...` · in their words: `sup lessons keep <n> -m "..."` · `sup lessons reject <n>...` |
 | Remove a lesson the human no longer wants | `sup lessons remove <L-id>` |
 | Release (close) a worker | `sup release <agent>` |
+| End an ad-hoc task as it is, once no agent works on it (nobody redoes it; what it left running stays) | `sup close <task> "why"` |
 | Close a message that needs no action | `sup ack <msg-id>` |
 | Take over an item claimed by another sup instance or person | `sup takeover <item> "reason"` |
 | Require the full test suite for an item (default: incremental) | `sup tests <item> full "why"` · force incremental: `sup tests <item> incremental` · follow the labels again: `sup tests <item> auto` |
