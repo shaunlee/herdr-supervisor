@@ -677,3 +677,7 @@ Running `sup offline` while `sup online` is still waiting on the tracker cancels
 - If saving state fails (disk full, permissions), `sup` alerts the coordinator and you, retries on every subsequent save, and returns an error on state-mutating commands noting "applied in memory, not saved—do not resend".
 - Config validation runs at load time: `timing.poll` and `timing.reconcile` must be positive, `input_line` must compile with one capture group, and each `auto_keys` `match` must compile.
 - When the coordinator is not in bypass mode, `sup start` adds `sup` and tracker issue/PR commands to claude's `--allowedTools`. Other commands still open approval prompts, and `sup` notifies you if the coordinator stalls on one.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
