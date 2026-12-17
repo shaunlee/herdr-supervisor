@@ -1,0 +1,39 @@
+# herdr-supervisor
+
+> herdr-supervisor (`sup`) runs a team of coding agents against an issue tracker. For each open issue it starts an agent in a herdr pane, has a second agent review the pull request, lets the reviewer merge it once nothing is left to fix, and cleans up afterwards. A coordinator agent answers the workers' questions and asks the human only what it can't decide.
+
+It is written in Go and MIT licensed. The daemon does the bookkeeping in code: it claims issues before anyone starts on them, gives every agent its own git worktree, checks each report against the tracker, and starts only as many agents as the machine's CPU and memory allow.
+
+Status: in use on real projects on macOS and Linux with Gitea as the tracker. On GitHub, reading issues and pull requests is verified, but closing issues and merging have not been used yet. GitLab and Jira are implemented and have not been used. There is no Windows build.
+
+Workers run with permission prompts off, so on a repository where other people can open issues, set `[tracker] authors` to the accounts sup may work for. Everything runs as the user's OS account; it is not a sandbox.
+
+Quick start, in a shell pane inside herdr, in the repository:
+
+```bash
+sup init      # writes .supervisor/config.toml and detects the tracker from the git remote
+sup doctor    # checks the tracker CLI, herdr, machine capacity and PATH
+sup start     # opens a coordinator tab and a tab running the daemon
+```
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/README.md): requirements, install, quick start, how an issue gets done, roles, configuration, commands
+- [How work flows](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/workflow.md): an issue from start to finish, open issues nobody works on, dependencies
+- [Review and merge rules](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/review.md): what sup checks in PRs, review reports and merges
+- [The coordinator](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/coordinator.md): starting it, and when sup contacts it or the human
+- [Roles](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/roles.md): QA, design, and lessons
+- [Configuration](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/configuration.md): agents and models per role, limits, several repositories on one machine
+- [Known limitations and safety notes](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/limitations.md)
+
+## Project
+
+- [GitHub repository](https://github.com/shaunlee/herdr-supervisor)
+- [herdr](https://github.com/herdrdev/herdr), the terminal workspace sup runs agents in
+
+## Optional
+
+- [Claims, multiple machines, and going offline](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/claims.md)
+- [Cleanup](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/cleanup.md): panes, agents' resources, and how worktrees are removed
+- [Upgrading sup](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/upgrading.md)
+- [Commands](https://raw.githubusercontent.com/shaunlee/herdr-supervisor/main/docs/commands.md)

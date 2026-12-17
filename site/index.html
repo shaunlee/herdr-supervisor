@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>herdr-supervisor: a supervisor for teams of coding agents</title>
+<meta name="description" content="sup runs a team of coding agents against your issue tracker. It starts an agent for each issue in a herdr pane, has a second agent review the pull request, and merges it once nothing is left to fix.">
+<link rel="canonical" href="https://shaunlee.github.io/herdr-supervisor/">
+<link rel="sitemap" type="application/xml" href="sitemap.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="herdr-supervisor">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="herdr-supervisor: you open the issues, agents ship reviewed PRs">
+<meta property="og:description" content="sup starts a coding agent for each issue in a herdr pane, has a second agent review the pull request, and merges it once nothing is left to fix.">
+<meta property="og:url" content="https://shaunlee.github.io/herdr-supervisor/">
+<meta property="og:image" content="https://shaunlee.github.io/herdr-supervisor/images/social-preview.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="herdr-supervisor: you open the issues, agents ship reviewed PRs. A coordinator, coders and reviewers in herdr panes.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="herdr-supervisor: you open the issues, agents ship reviewed PRs">
+<meta name="twitter:description" content="sup starts a coding agent for each issue in a herdr pane, has a second agent review the pull request, and merges it once nothing is left to fix.">
+<meta name="twitter:image" content="https://shaunlee.github.io/herdr-supervisor/images/social-preview.png">
+<meta name="twitter:image:alt" content="herdr-supervisor: you open the issues, agents ship reviewed PRs. A coordinator, coders and reviewers in herdr panes.">
+<meta name="theme-color" content="#0e1422">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/jetbrains-mono-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://shaunlee.github.io/herdr-supervisor/#website",
+      "name": "herdr-supervisor",
+      "url": "https://shaunlee.github.io/herdr-supervisor/",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://shaunlee.github.io/herdr-supervisor/#software",
+      "name": "herdr-supervisor",
+      "alternateName": "sup",
+      "description": "A supervisor for teams of coding agents. It runs an agent for each issue in a herdr pane, has a second agent review the pull request, merges it once nothing is left to fix, and cleans up afterwards.",
+      "url": "https://shaunlee.github.io/herdr-supervisor/",
+      "image": "https://shaunlee.github.io/herdr-supervisor/images/social-preview.png",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "Shaun", "url": "https://github.com/shaunlee" },
+      "sameAs": ["https://github.com/shaunlee/herdr-supervisor"]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://github.com/shaunlee/herdr-supervisor",
+      "name": "herdr-supervisor",
+      "codeRepository": "https://github.com/shaunlee/herdr-supervisor",
+      "programmingLanguage": "Go",
+      "runtimePlatform": "Go 1.27.4 or later",
+      "license": "https://opensource.org/licenses/MIT",
+      "targetProduct": { "@id": "https://shaunlee.github.io/herdr-supervisor/#software" }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="copy" viewBox="0 0 20 20">
+    <rect x="7" y="7" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    <path d="M13 4.5V4a1.5 1.5 0 0 0-1.5-1.5h-7A1.5 1.5 0 0 0 3 4v7a1.5 1.5 0 0 0 1.5 1.5H5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  </symbol>
+</svg>
+
+<header class="nav">
+  <div class="container nav-inner">
+    <a class="brand" href="./">herdr-supervisor</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#safety">Safety</a>
+      <a href="https://github.com/shaunlee/herdr-supervisor/tree/main/docs">Docs</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/shaunlee/herdr-supervisor">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<section class="hero">
+  <div class="grid-bg hero-grid" aria-hidden="true"></div>
+  <div class="container hero-inner">
+    <div class="hero-copy">
+      <p class="hero-eyebrow">A supervisor for teams of coding agents</p>
+      <h1>You open the issues.<br>Agents ship reviewed PRs.</h1>
+      <p class="hero-lede">sup starts an agent for each issue in a herdr pane, has a second agent review the pull request, and merges it once nothing is left to fix. A coordinator agent answers their questions and asks you only what it can’t decide.</p>
+      <div class="chip">
+        <code><span class="prompt">$</span> <span id="cmd-start">sup start</span></code>
+        <button class="copy" type="button" data-copy="cmd-start" aria-label="Copy the command"><svg><use href="#copy"/></svg></button>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="#get-started">Get started</a>
+        <a class="btn btn-secondary" href="https://github.com/shaunlee/herdr-supervisor">View on GitHub</a>
+      </div>
+    </div>
+
+    <div class="term" role="img" aria-label="A herdr window with coordinator, coder and reviewer tabs. The coordinator pane shows PR 57 merged and a question from dev-2 answered; dev-2 runs the tests and reports PR 58; rev-1 reports two findings on PR 58.">
+      <div class="term-tabs" aria-hidden="true"><span>coordinator</span><span class="on">coder</span><span>reviewer</span></div>
+      <div class="term-body" aria-hidden="true">
+        <div class="pane pane-tall">
+          <p class="pane-title">coordinator</p>
+<pre><span class="g">[supervisor]</span> PR #57 merged,
+issue #42 closed.</pre>
+<pre><span class="g">[supervisor]</span> QUESTION from
+dev-2:
+keep the v1 endpoint?</pre>
+<pre><span class="g">&gt;</span> keep it until 2.0</pre>
+        </div>
+        <div class="pane">
+          <p class="pane-title">dev-2 · issue #43</p>
+<pre><span class="g">$</span> go test ./internal/api/...
+ok   internal/api   0.41s</pre>
+<pre><span class="g">$</span> sup report pr --pr 58</pre>
+        </div>
+        <div class="pane">
+          <p class="pane-title">rev-1 · PR #58</p>
+<pre><span class="a">[P1]</span> api.go:88 missing auth
+check</pre>
+<pre><span class="m">[P3]</span> handler.go:12 comment
+restates code</pre>
+<pre><span class="g">$</span> sup report findings</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="container">
+    <dl class="stats">
+      <div><dt class="accent">9</dt><dd>roles, from coder to retro</dd></div>
+      <div><dt>1</dt><dd>git worktree per agent</dd></div>
+      <div><dt>2</dt><dd>agents per PR: one writes, one reviews</dd></div>
+      <div><dt>P0–P3</dt><dd>findings checked against the PR</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <div class="grid-bg" aria-hidden="true"></div>
+  <div class="container">
+    <header class="section-head">
+      <p class="eyebrow">Features</p>
+      <h2>The daemon keeps the books. <br>Agents do the work.</h2>
+      <p class="sub">Claims, worktrees, checks and cleanup happen in code, not in a prompt an agent might forget.</p>
+    </header>
+    <ul class="cards cards-features">
+      <li class="card">
+        <svg class="icon" viewBox="1.5 1.5 29 29" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5a2 2 0 0 1 2-2h21a2 2 0 0 1 2 2v3a3.5 3.5 0 0 0 0 7v3a2 2 0 0 1-2 2h-21a2 2 0 0 1-2-2v-3a3.5 3.5 0 0 0 0-7z"/><path d="m11.5 16 3 3 6-6"/></g></svg>
+        <h3>Claims first</h3>
+        <p>sup assigns the issue and posts a claim comment before any agent starts. If two machines claim at once, the earlier claim wins.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="1.5 1.5 29 29" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.5" r="3"/><path d="M8 8.5v16a2 2 0 0 0 2 2h7M8 15.5h9"/><path d="M17 13.5a1 1 0 0 1 1-1h2.4l1.4 1.5H25.5a1 1 0 0 1 1 1V18.5a1 1 0 0 1-1 1H18a1 1 0 0 1-1-1z"/><path d="M17 24.5a1 1 0 0 1 1-1h2.4l1.4 1.5H25.5a1 1 0 0 1 1 1V29.5a1 1 0 0 1-1 1H18a1 1 0 0 1-1-1z"/></g></svg>
+        <h3>A worktree each</h3>
+        <p>Every agent works in its own git worktree on a&nbsp;<code>sup/issue-N</code> branch, so coders don’t get in&nbsp;each other’s way.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="1.5 1.5 29 29" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 3.5H9a2.5 2.5 0 0 0-2.5 2.5v20A2.5 2.5 0 0 0 9 28.5h14a2.5 2.5 0 0 0 2.5-2.5V10z"/><path d="M19 3.5V10h6.5"/><path d="m10.5 15 1.5 1.5 2.5-2.5M10.5 21.5l1.5 1.5 2.5-2.5M17 15.5h4.5M17 22h4.5"/></g></svg>
+        <h3>Reports are checked</h3>
+        <p>A PR that isn’t there, a finding with no matching comment, a merge of a commit nobody reviewed: sup checks the tracker for each.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="1.5 1.5 29 29" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="24" height="23" rx="2.5"/><path d="M11.5 4.5v23M16 13l3.5 3-3.5 3M21 19.5h3"/></g></svg>
+        <h3>Fresh-session review</h3>
+        <p>The reviewer never shares a session with the coder. It reviews the exact head commit and merges pinned to it.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="1.5 1.5 29 29" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="3.5"/><circle cx="6" cy="6" r="2.5"/><circle cx="26" cy="6" r="2.5"/><circle cx="6" cy="26" r="2.5"/><circle cx="26" cy="26" r="2.5"/><path d="M7.8 7.8l5.7 5.7M24.2 7.8l-5.7 5.7M7.8 24.2l5.7-5.7M24.2 24.2l-5.7-5.7"/></g></svg>
+        <h3>A coordinator in front</h3>
+        <p>Workers ask it with <code>sup ask</code>. It comes to you only for credentials, spending, production changes and product direction.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="1.5 1.5 29 29" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="17" height="17" rx="2"/><rect x="12" y="12" width="8" height="8" rx="1"/><path d="M12 7.5V3.5M16 7.5V3.5M20 7.5V3.5M12 28.5v-4M16 28.5v-4M20 28.5v-4M7.5 12h-4M7.5 16h-4M7.5 20h-4M28.5 12h-4M28.5 16h-4M28.5 20h-4"/></g></svg>
+        <h3>Sized to the machine</h3>
+        <p>sup starts only as many agents as the CPU and&nbsp;memory allow, with a cap per repository and one per machine.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<section class="section" id="how-it-works">
+  <div class="grid-bg" aria-hidden="true"></div>
+  <div class="container">
+    <header class="section-head">
+      <p class="eyebrow">How it works</p>
+      <h2>From an open issue to a merged PR.</h2>
+      <p class="sub">You can follow each step in herdr panes and on the tracker.</p>
+    </header>
+    <div class="how">
+      <ol class="steps">
+        <li><h3>Claim</h3><p>sup assigns the issue, posts a claim comment and creates a worktree on <code>sup/issue-N</code>. The label picks the role.</p></li>
+        <li><h3>Open a PR</h3><p>The worker opens a pull request and runs <code>sup report pr</code>. sup checks that the PR exists on the tracker.</p></li>
+        <li><h3>Review</h3><p>A reviewer in a fresh session leaves findings tagged [P0] to [P3] as inline comments.</p></li>
+        <li><h3>Fix</h3><p>The coder fixes them and pushes. The same reviewer looks only at what changed.</p></li>
+        <li><h3>Merge</h3><p>With nothing left, the reviewer merges, pinned to the commit it reviewed, and closes the issue.</p></li>
+        <li><h3>Clean up</h3><p>sup closes the panes and removes the worktree. Anything that would lose work goes to <code>.supervisor/attic/</code>.</p></li>
+      </ol>
+      <div class="roles">
+        <h3>Nine roles</h3>
+        <dl>
+          <div><dt>coordinator</dt><dd>talks to you, directs the team</dd></div>
+          <div><dt>coder</dt><dd>implements an issue, opens a PR</dd></div>
+          <div><dt>reviewer</dt><dd>reviews one PR, merges it when clean</dd></div>
+          <div><dt>writer</dt><dd>docs and prose</dd></div>
+          <div><dt>designer</dt><dd>UI and UX changes from mockups</dd></div>
+          <div><dt>researcher</dt><dd>a written report, no code</dd></div>
+          <div><dt>qa</dt><dd>files each problem as an issue</dd></div>
+          <div><dt>ux-audit</dt><dd>scores the UI, files issues</dd></div>
+          <div><dt>retro</dt><dd>proposes lessons you approve</dd></div>
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="safety">
+  <div class="grid-bg" aria-hidden="true"></div>
+  <div class="container">
+    <header class="section-head">
+      <p class="eyebrow">Safety</p>
+      <h2>It refuses to delete anything that holds work.</h2>
+      <p class="sub">Agents run unattended, so the daemon is careful on their behalf.</p>
+    </header>
+    <ul class="cards cards-safety">
+      <li class="card">
+        <svg class="icon" viewBox="0 0 60 55" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M29 43.2H12.5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2h11l4.5 4H46a2 2 0 0 1 2 2v4"/><path d="M12.5 43.2 17 23a2 2 0 0 1 2-1.6h32.6a1.6 1.6 0 0 1 1.5 2L51.6 30"/><path d="M34.5 41.4H54M47.6 35.2l6.4 6.2-6.4 6.2"/></g></svg>
+        <h3>Move, don’t delete</h3>
+        <p>A retired worktree is moved to <code>.supervisor/attic/</code>. It is deleted only when git shows nothing that would be lost; anything else stays until you remove it.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="0 0 60 55" aria-hidden="true"><g transform="translate(1.1 0)"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M30.6 44H10.9a3 3 0 0 1-3-3V10.5a3 3 0 0 1 3-3h38a3 3 0 0 1 3 3V27"/><path d="M7.9 17.5h44M20.6 17.5V44"/><circle cx="43.5" cy="39.8" r="10.6"/><path d="m38.8 40 3.7 3.1 6.3-6.9"/></g><g fill="currentColor"><circle cx="13.5" cy="13.1" r="1.25"/><circle cx="18.5" cy="13.1" r="1.25"/><circle cx="23.5" cy="13.1" r="1.25"/></g></g></svg>
+        <h3>Panes checked before closing</h3>
+        <p>herdr reuses pane IDs, so sup closes a pane only after confirming it still holds the agent’s terminal.</p>
+      </li>
+      <li class="card">
+        <svg class="icon" viewBox="0 0 60 55" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 25a15 15 0 0 1 28.5-6.5"/><path d="M39 11.5v7.5h-7.5"/><path d="M27 39.9A15 15 0 0 1 11.5 32"/><path d="M10.8 39.5V32h7.5"/><circle cx="46.1" cy="40" r="10.4"/><path d="m41.7 40.6 3.2 3.1 5.1-6.2"/></g></svg>
+        <h3>Claims settle themselves</h3>
+        <p>Each reconcile reads claims back and releases any that are still active on issues it has left.</p>
+      </li>
+    </ul>
+    <div class="public">
+      <div class="public-copy">
+        <h3>Before you point it at a public repository</h3>
+        <p>Workers run with permission prompts off. Whoever can open an issue can get commands run on your machine, so list the accounts sup may work for.</p>
+      </div>
+      <div class="public-code">
+<pre class="snippet">[tracker]
+authors = ["your-login"]</pre>
+        <p><code>authors</code> filters who opened an issue, not who comments on it. Everything runs as your OS user. Per-agent tokens keep agents from stepping on each other; they are not a sandbox. <a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/limitations.md">Known limitations <span aria-hidden="true">→</span></a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="get-started">
+  <div class="grid-bg" aria-hidden="true"></div>
+  <div class="container">
+    <header class="section-head">
+      <p class="eyebrow">Get started</p>
+      <h2>Three commands in a herdr pane.</h2>
+    </header>
+    <div class="pair">
+      <div class="code-block">
+        <p class="code-label" id="install-label">Install</p>
+        <div class="code-panel">
+<pre id="cmd-install"><span class="prompt">$</span> git clone https://github.com/shaunlee/herdr-supervisor.git
+<span class="prompt">$</span> cd herdr-supervisor &amp;&amp; scripts/build.sh
+<span class="prompt">$</span> ln -sf "$PWD/bin/sup" ~/.local/bin/sup</pre>
+          <button class="copy" type="button" data-copy-cmds="cmd-install" aria-label="Copy the install commands"><svg><use href="#copy"/></svg></button>
+        </div>
+      </div>
+      <div class="code-block">
+        <p class="code-label">Quick start</p>
+        <div class="code-panel">
+<pre id="cmd-quick"><span class="prompt">$</span> sup init
+<span class="prompt">$</span> sup doctor
+<span class="prompt">$</span> sup start</pre>
+          <button class="copy" type="button" data-copy-cmds="cmd-quick" aria-label="Copy the quick start commands"><svg><use href="#copy"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <p class="panel-note">Needs herdr 0.9.5 or later, Go 1.27.4 or later, and the CLI for your tracker. macOS and Linux.</p>
+
+    <div class="pair pair-cards">
+      <div class="card card-flat">
+        <h3>Pick an agent per role</h3>
+<pre class="toml">[roles.coder]
+agent = "codex"
+[roles.reviewer]
+model = "opus"</pre>
+        <a class="link" href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/configuration.md">Configuration <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="card card-flat">
+        <h3>Where it has run</h3>
+        <dl class="ran">
+          <div><dt>Gitea</dt><dd>in use on real projects</dd></div>
+          <div><dt>GitHub</dt><dd>reads verified, closing and merging untried</dd></div>
+          <div><dt>GitLab, Jira</dt><dd>implemented, not yet used</dd></div>
+        </dl>
+      </div>
+    </div>
+  </div>
+
+  <div class="cta">
+    <h2>Open an issue. Get a reviewed PR.</h2>
+    <div class="actions">
+      <a class="btn btn-primary" href="#get-started">Get started</a>
+      <a class="btn btn-secondary" href="https://github.com/shaunlee/herdr-supervisor">View on GitHub</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="container"><div class="footer-inner">
+    <div class="footer-brand">
+      <a class="brand" href="./">herdr-supervisor</a>
+      <p>MIT licensed</p>
+    </div>
+    <nav class="footer-cols" aria-label="Footer">
+      <div><p>Project</p><a href="https://github.com/shaunlee/herdr-supervisor">GitHub</a><a href="https://github.com/herdrdev/herdr">herdr</a><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/LICENSE">License</a></div>
+      <div><p>Guides</p><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/workflow.md">How work flows</a><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/review.md">Review and merge</a><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/roles.md">Roles</a></div>
+      <div><p>Reference</p><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/configuration.md">Configuration</a><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/commands.md">Commands</a><a href="https://github.com/shaunlee/herdr-supervisor/blob/main/docs/limitations.md">Limitations</a></div>
+    </nav>
+  </div></div>
+</footer>
+
+<script>
+(() => {
+  const copy = async (btn, text) => {
+    try { await navigator.clipboard.writeText(text); } catch { return; }
+    btn.classList.add('done');
+    setTimeout(() => btn.classList.remove('done'), 1200);
+  };
+  // The leading "$ " is presentation only; copy the commands themselves.
+  const commands = el => el.textContent.split('\n').map(l => l.replace(/^\$ /, '')).join('\n').trim();
+  document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () =>
+    copy(btn, document.getElementById(btn.dataset.copy).textContent)));
+  document.querySelectorAll('[data-copy-cmds]').forEach(btn => btn.addEventListener('click', () =>
+    copy(btn, commands(document.getElementById(btn.dataset.copyCmds)))));
+})();
+</script>
+</body>
+</html>
