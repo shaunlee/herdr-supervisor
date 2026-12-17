@@ -1,5 +1,7 @@
 # herdr-supervisor
 
+[Website](https://shaunlee.github.io/herdr-supervisor/) · [Docs](docs/)
+
 `sup` runs a team of coding agents against your issue tracker. You open issues. sup starts an agent for each one in a [herdr](https://github.com/herdrdev/herdr) pane, has a second agent review the pull request, lets the reviewer merge it once nothing is left to fix, and cleans up afterwards. One more agent, the coordinator, sits between you and the team: it answers the workers' questions and comes to you only for what it can't decide.
 
 ```
