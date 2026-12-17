@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // Agents open in the workspace the coordinator runs in now, asked from herdr

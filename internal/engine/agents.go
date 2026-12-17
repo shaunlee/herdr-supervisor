@@ -18,11 +18,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/coord"
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/coord"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 func (e *Engine) pick(role string) config.Pick {

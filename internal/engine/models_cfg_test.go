@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 func argAfter(args []string, flag string) (string, int) {

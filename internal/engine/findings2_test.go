@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // Second review (FINDINGS.md, 12 items): G<n> is item n.

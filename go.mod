@@ -1,4 +1,4 @@
-module github.com/shaun/supervisor
+module github.com/shaunlee/herdr-supervisor
 
 go 1.27.4
 

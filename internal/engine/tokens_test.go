@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // settle polls long enough for an idle coordinator to pass the settle and

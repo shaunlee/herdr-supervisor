@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // inlineTracker adds tracker.ReviewCommenter to fakeTracker.

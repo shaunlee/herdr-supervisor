@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 func TestTestScope(t *testing.T) {

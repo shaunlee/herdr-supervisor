@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // 1: a message number is a message, never also an issue number.

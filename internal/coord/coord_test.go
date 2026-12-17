@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
 )
 
 // The fresh-start command line is what `sup start` built before the launch

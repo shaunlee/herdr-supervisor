@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 v="$(date +%y%m%d).$(git rev-list --count HEAD)"
-ldflags="-X github.com/shaun/supervisor/internal/upgrade.Stamp=$v"
+ldflags="-X github.com/shaunlee/herdr-supervisor/internal/upgrade.Stamp=$v"
 go build -ldflags "$ldflags" -o bin/sup.new ./cmd/sup
 for arch in amd64 arm64; do
 	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -ldflags "$ldflags" -o "bin/sup-linux-$arch.new" ./cmd/sup

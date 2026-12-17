@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shaun/supervisor/internal/capacity"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/capacity"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 var mergeReportWait = 10 * time.Minute

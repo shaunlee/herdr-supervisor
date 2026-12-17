@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/engine"
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/engine"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
 
 func TestRoleUseLine(t *testing.T) {

@@ -15,15 +15,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/shaun/supervisor/internal/capacity"
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/gitwt"
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/proc"
-	"github.com/shaun/supervisor/internal/registry"
-	"github.com/shaun/supervisor/internal/roles"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/capacity"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/gitwt"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/proc"
+	"github.com/shaunlee/herdr-supervisor/internal/registry"
+	"github.com/shaunlee/herdr-supervisor/internal/roles"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 type Herdr interface {

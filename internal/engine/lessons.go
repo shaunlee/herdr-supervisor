@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/shaun/supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
 
 const (

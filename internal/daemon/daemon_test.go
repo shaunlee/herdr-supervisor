@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/engine"
-	"github.com/shaun/supervisor/internal/gitwt"
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/ipc"
-	"github.com/shaun/supervisor/internal/roles"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/engine"
+	"github.com/shaunlee/herdr-supervisor/internal/gitwt"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/ipc"
+	"github.com/shaunlee/herdr-supervisor/internal/roles"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // F36: existing state, log and run files are tightened to owner-only.

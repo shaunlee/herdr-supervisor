@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // A fork PR (or someone else's PR) named sup/<item-id> must not be adopted

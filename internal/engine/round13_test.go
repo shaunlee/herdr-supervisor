@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // Round 13 #4: the issue is closed while the claim comment is on its way,

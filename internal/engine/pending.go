@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 const baseSyncEvery = 5 * time.Minute

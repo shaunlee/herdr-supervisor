@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 // Agents get a private scratch dir ($SUP_SCRATCH) outside their worktree for

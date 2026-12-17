@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/registry"
+	"github.com/shaunlee/herdr-supervisor/internal/registry"
 )
 
 func TestDecide(t *testing.T) {

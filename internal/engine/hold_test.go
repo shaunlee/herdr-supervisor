@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/herdr"
-	"github.com/shaun/supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
 
 // A message the coordinator should get but that cannot go out leaves a

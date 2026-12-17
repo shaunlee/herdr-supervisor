@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 func countMsgs(e *Engine, kind string) int {

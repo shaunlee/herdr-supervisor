@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shaun/supervisor/internal/capacity"
-	"github.com/shaun/supervisor/internal/config"
-	"github.com/shaun/supervisor/internal/state"
-	"github.com/shaun/supervisor/internal/tracker"
+	"github.com/shaunlee/herdr-supervisor/internal/capacity"
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
 func (e *Engine) closeMsgs(why string, match func(*state.Message) bool) {

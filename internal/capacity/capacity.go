@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shaun/supervisor/internal/registry"
+	"github.com/shaunlee/herdr-supervisor/internal/registry"
 )
 
 type Sample struct {
