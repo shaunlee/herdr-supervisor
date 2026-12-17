@@ -1,46 +1,98 @@
-# Cleanup: Panes, Resources, and Worktrees
+# Cleanup: panes, resources, and worktrees
 
-## Closing Panes and Cleanup
+## Closing panes and cleanup
 
-- Because herdr reuses pane IDs, `sup` verifies a pane still holds the agent's recorded terminal before closing it; if unconfirmed, it leaves the pane open and notifies once. This applies across daemon restarts, unexpected exits, and releases.
-- During pane-close retries, if the pane now belongs to a different terminal, `sup` treats it as closed without touching it. For legacy records without a terminal ID, `sup` closes the pane only if herdr still shows the same agent name there, otherwise asking the coordinator to check.
-- If a retry still cannot determine who occupies the pane, the pane stays open and the cleanup record remains for quiet retries on subsequent cycles (notified once). Until resolved, the worktree and scratch directory are kept and the branch will not reuse that checkout (reminded hourly). Once the pane disappears or holds a different terminal, cleanup completes normally. Legacy markers from older versions are recognized the same way.
-- Failed pane closes and worktree removals are persisted in state and retried, alerting the coordinator after 3 consecutive failures.
-- Worktree removal runs in the background only after the removal record is durably saved to state (skipped if saving fails), and the record is cleared only on success—so a daemon restart mid-removal retries cleanly.
-- Worktrees queued for removal, currently being removed, or awaiting retry are never assigned to new agents; dispatch waits until removal finishes. Worktrees in use by another agent are never removed. When a pane cannot be closed, its worktree waits until the pane closes so an active agent is not disrupted.
-- Worktree deletion touches only direct children of `.supervisor/worktrees/` recognized by git.
-- **Scratch directories**: each agent gets `$SUP_SCRATCH` (`.supervisor/run/scratch/<agent>/`, outside its worktree) for report files, PR/issue bodies, and other temp files instead of `/tmp`. `sup` deletes `$SUP_SCRATCH` on release so agents (such as a reviewer released right after `merged`) do not need to clean it themselves. Agents are told never to delete `$SUP_SCRATCH` or its contents (make a new subdirectory when you need an empty dir)—running `rm -rf $SUP_SCRATCH/*` triggers approval prompts every time. Every `rm`—including inside scripts written by agents—must name full paths directly (never `cd` followed by `rm -rf ./*`, which deletes the worktree if `cd` fails), and variable paths must use `"${DIR:?}"` so an empty variable fails instead of deleting from `/`. When a script's `rm` is blocked for approval, the agent must fix the script before re-running (in place for its own script; in the PR or a follow-up issue for repo scripts). Where the agent picks the path, create a fresh subdirectory or `mktemp -d` under `$SUP_SCRATCH` instead of emptying an old one; only fixed tool paths (build output, `test-results/`) are deleted by full path. Coordinators reject non-compliant `rm` prompts, reject any `rm` that empties a directory for reuse or deletes screenshots, and tell workers to fix their own scripts without filing an issue or asking a human. If a pane cannot be closed, its scratch dir stays until the pane closes. Scratch dirs start empty on launch; leftovers from failed launches or daemon crashes are swept hourly only after all files inside have been untouched for 24 hours (including in-place edits) and no unclosed or unverified pane could still use them.
-- **Resource cleanup**: tear down everything created during dev/testing without ever hitting another agent's resources.
-  - **Recording**: because multiple agents share one machine, agents include their agent name in containers, compose projects, databases, and test accounts, and immediately log one line per resource in `.supervisor/run/<agent>-resources.md` (what it is and how to remove it—container/project name, path, port only for identification; for processes, the output of `ps -p <pid> -o pid=,lstart=,command=`). Mark lines `[removed]` once gone, or `[left: <reason>]` if they cannot be removed (forwarded to you).
-  - **Removal**: stop and remove only recorded PIDs or names—never by pattern or port (`pkill -f node`, `kill $(lsof -ti :3000)`, `docker rm -f $(docker ps -aq)`), which kill other agents' services. Because PIDs are reused, re-run the same `ps` check before killing and verify start time and command match; if not, the process is already gone—mark `[removed]` and stop nothing. Coordinators reject any pattern/port-based stop/delete or shared-cache deletion, requiring script fixes when they come from scripts.
-  - **Ports and shared caches**: start services on free ports and record them; if a port is occupied, pick another instead of killing the holder. When a project hardcodes a port (e2e config, compose file), override it for the run via env var or flag without committing; if it cannot be overridden, retry briefly and then `sup ask`. Shared caches and tools (Playwright browsers, npm/pip caches, pulled docker images) are not agent resources—never record or delete them. Files inside `$SUP_SCRATCH` (venvs, logs) do not need recording since `sup` deletes `$SUP_SCRATCH` on release.
-  - **Pre-report check**: when an agent reports completion (`cleaned`, `done`, `merged`, `options`), `sup` checks its resource record and the records of any earlier exited agents it succeeded, rejecting the report while any line remains unmarked.
-  - **Agents that exit before cleaning up**: items track every agent that worked on them (worker and reviewer separately). Subsequent agents in the same role (implementing designer after options, replacement worker/reviewer) and workers entering cleanup receive the resource record paths of exited predecessors to clean up together. If unmarked lines remain when an item ends (because an agent died), `sup` spawns one cleanup sweep agent on a detached base checkout (without claiming the closed issue) before finishing the item; it tries once and completes the item even if the sweep agent fails. Items that are held, claimed by another `sup`, or awaiting ownership verification skip the sweep and send an FYI instead. Cleanup-phase agents never claim issues. Unrecorded items are not deleted (noted in the report); with no record at all, the agent removes only resources clearly tied to its agent name, branch, or worktree and reports the rest.
-  - **Deleted by `sup` itself**: when an item closes, `sup` deletes resource records where every line is `[removed]`; records with unmarked or `[left: …]` lines are kept and sent to the coordinator as an FYI to relay to you. Local screenshots are deleted only when confirmed hosted on the tracker: on item close, `sup` lists attachments on the item's issue, PR, and any issues referenced in the report, deleting local screenshots only when both filename and byte size match (symlinks are never deleted) and pruning now-empty subdirectories. Anything unconfirmed or unreachable stays. Attachment verification currently works on Gitea (`gt issue/pr attachment list`); screenshots on other trackers are kept.
-  - **Never deleted by agents**: agents never delete anything under `.supervisor/run/` (scratch, screenshots, reports, resource records)—not even during cleanup; resource records are only annotated. Coordinators reject any `rm` targeting `.supervisor/run/`. Reports (`researcher`, `qa`, `ux-audit`) are permanent deliverables. Designers build option prototypes in new subdirectories under `$SUP_SCRATCH` (deleted by `sup` on release) and stop any servers/browsers they started before reporting `options`, since there is no post-options cleanup phase.
-- **Orphan worktrees**: scanned hourly under `.supervisor/worktrees/`. Any worktree unused by any agent or active item is noted; if still unused 24 hours later, it is retired via the attic rules below (catching leftovers from older versions or crashes). Worktrees left in place due to local changes are not touched again and left for you.
-- **Parked worktrees**: removed via the attic rules when their item finishes (normal completion, external merge/close, or retirement).
+### Closing panes
 
-## Removing Worktrees (attic)
+- herdr gives pane IDs to other terminals once they are free, so before closing a pane sup checks that it still holds the terminal the agent started in. If it can't confirm that, it leaves the pane open and sends a single notice. This holds across daemon restarts, unexpected exits and releases.
+- When sup retries closing a pane and the pane now holds a different terminal, it counts the pane as closed and leaves it alone. Old records with no terminal ID are closed only if herdr still shows the same agent name in the pane; otherwise sup asks the coordinator to check.
+- If a retry still can't tell who is in the pane, the pane stays open and the cleanup record stays too, to be checked again quietly every cycle, with a single notice. Until then the worktree and the scratch directory are kept, and the branch won't be handed out with that checkout (reminded hourly). Once the pane is gone or holds a different terminal, cleanup goes on as usual. Markers left by older versions are recognized the same way.
 
-Every worktree removal follows this rule set—normal `cleaned`, parked worktrees, orphan worktrees, and stale checkouts at `qa`/`reviewer` paths. These directories are created by `sup`; ignored files (build output, `node_modules`, `target`, caches, `.env`) are rebuildable artifacts generated by agents and tests.
+### Retries and removing worktrees
 
-1. **Move first, never delete directly.** `git worktree move` relocates the checkout into `.supervisor/attic/<name>-<timestamp>`. Git continues to track it with its index, in-progress rebase/merge, unreferenced commits, untracked files, and ignored files intact. HEAD is then detached so the branch is freed for incoming agents.
-2. **Leave in place if git refuses to move it:** locked worktrees (`git worktree lock`; the lock reason is included in the notice, and it moves once unlocked) and worktrees with initialized submodules (git cannot move them; handle manually).
-3. **Evaluate immediately after moving.** If nothing remains beyond ignored files, `sup` deletes it on the spot along with those ignored files using `git worktree remove` (without `--force`, so git double-checks). Any unusual condition keeps the worktree:
-   - modified, deleted, or untracked files (checked with explicit flags unaffected by `status.showUntrackedFiles`);
-   - index entries marked `assume-unchanged` or `skip-worktree` (regardless of content or mode changes);
+- Failed pane closes and worktree removals are saved in the state and retried. The coordinator hears about it after 3 failures in a row.
+- A worktree is removed in the background, and only after the removal record is safely saved in the state (if saving fails, the removal waits). The record is cleared only when the removal succeeds, so a daemon that restarts halfway through removes it again.
+- A worktree that is queued for removal, being removed or waiting for a retry is never given to a new agent; dispatch waits until the removal is done. A worktree another agent uses is never removed. When a pane can't be closed, its worktree waits until the pane does close, since the agent may still be working in it.
+- Removing worktrees only ever touches direct children of `.supervisor/worktrees/` that git knows as worktrees.
+
+### Scratch directories
+
+Each agent gets `$SUP_SCRATCH` (`.supervisor/run/scratch/<agent>/`, outside its worktree) for report files, PR and issue bodies, and other temporary files, instead of `/tmp`. sup deletes `$SUP_SCRATCH` when it releases the agent, so an agent doesn't have to clean it, even one released right after it reports `merged`, like a reviewer.
+
+Agents are told not to delete `$SUP_SCRATCH` or anything in it; when they need an empty directory, they make a new subdirectory. A cleanup command such as `rm -rf $SUP_SCRATCH/*` would stop for approval every single time. Nothing in `$SUP_SCRATCH` is deleted by an agent, and screenshots are kept at cleanup too.
+
+If a pane can't be closed (the agent may still be running), its scratch directory stays until the pane does close. A scratch directory is always empty when its agent starts. Ones left behind by a failed launch or a daemon crash are deleted by an hourly sweep, but only once every file in them has gone 24 hours without a change (editing a file in place counts as a change), and no pane that couldn't be closed or identified might still be using them.
+
+### Deleting files with `rm`
+
+These rules apply to every `rm`, including the ones agents put in scripts (clearing old screenshots before taking new ones, say).
+
+- An `rm` names the path it deletes. `cd` followed by `rm -rf ./*` is not allowed: if the `cd` fails, it deletes the agent's worktree.
+- A path that comes from a variable is written `"${DIR:?}"` (`rm -rf "${DIR:?}"`), so an empty variable makes the command fail instead of deleting from `/`.
+- When an `rm` in a script stops for approval once, the agent fixes the script before running it again; otherwise it stops on every run. Its own script it fixes in place. A script that belongs to the project it fixes in its PR if that is in scope, or else it files a follow-up issue and runs the corrected line itself meanwhile.
+- When the agent chooses the path and needs a clean directory, it makes a new one (a new subdirectory, or `mktemp -d` under `$SUP_SCRATCH`) instead of emptying the old one, which waits until cleanup. Only a path a tool fixes (build output, `test-results/`) is deleted, by its full path.
+
+The coordinator turns down `rm` prompts that break these rules and asks for the command to be rewritten. An `rm` that empties a directory to reuse it, or deletes screenshots, is turned down however it is written, and the worker is told to make a new subdirectory. When the `rm` comes from a script the worker wrote, it is told to fix the script, without filing an issue or asking a human.
+
+### Resources agents create
+
+The aim is to remove everything created for development and testing as soon as it is no longer needed, without ever hitting another agent's resources.
+
+#### Recording
+
+Several agents share the machine, so agents put their agent name into the names of containers, compose projects, databases and test accounts. The moment they create one, they add a line for it to `.supervisor/run/<agent>-resources.md`: what it is and how to remove it (container or project name, path; the port only to identify it; for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints). Once it is gone, the line starts with `[removed]`; if it can't be removed, with `[left: <reason>]`, and the reason is passed on to you.
+
+#### Removing
+
+Agents stop and remove only by the PID or name recorded, never by a pattern or a port (`pkill -f node`, `kill $(lsof -ti :3000)`, `docker rm -f $(docker ps -aq)`), since that kills other agents' services. PIDs are reused once a process ends, so before stopping one, the agent runs the same `ps` again and compares the start time and command. If they differ, the process is already gone: the line gets `[removed]` and nothing is stopped. The coordinator turns down any stop or delete that finds its target by pattern or port, and any deletion of a shared cache; when such a command comes from a script, the script gets fixed first, as with `rm`.
+
+#### Ports and shared caches
+
+Services start on a free port (let the tool pick one, or check first), and the port is recorded. When a port is taken, the agent picks another rather than stopping whatever holds it. Where the project hardcodes a port (an e2e config, a compose file), the agent overrides it for the run with an environment variable or a flag and doesn't commit that; if it can't be overridden, it waits and tries again, and after a few tries uses `sup ask`. Shared caches and tools aren't the agent's resources, even when it downloaded them: Playwright's browsers, npm and pip caches, docker images it pulled. They are never recorded or deleted. Neither is what sits in `$SUP_SCRATCH` (a venv, logs), since sup deletes `$SUP_SCRATCH` on release.
+
+#### Before reporting
+
+When an agent reports the end of its work (`cleaned`, `done`, `merged`, `options`), sup checks its resource record, and the records of earlier agents it took over from that have exited. The report is rejected while any line is unmarked.
+
+#### Agents that exit before cleaning up
+
+An item keeps track of every agent that worked on it, workers and reviewers separately. The next agent in the same role (the implementing designer after the options, a replacement worker or reviewer), and a worker sent to clean up, get the record paths of the agents before them that have exited, and clean up their unmarked lines too.
+
+If unmarked lines are left when the item ends (because an agent died), sup doesn't end it right away. It starts one agent on a detached checkout of the base branch to sweep them up, without claiming the issue, which is closed by then, and ends the item afterwards. It tries this once: if the sweep agent fails to start or dies, the item ends anyway. Items that are held, claimed by another sup, or waiting for an ownership check skip the sweep and get an FYI instead. Agents in the cleanup phase never claim issues. What isn't recorded isn't deleted, and goes in the report. With no record at all, the agent removes only what clearly belongs to this work (named after its agent or branch, or inside its worktree) and reports the rest.
+
+#### What sup deletes itself
+
+When an item ends, sup deletes resource records in which every line is `[removed]`. Records with unmarked or `[left: …]` lines are kept, and an FYI asks the coordinator to pass them on to you. Local screenshots are deleted only when the tracker is confirmed to have the same file. When the item ends, sup lists the attachments on its issue, its PR and any issues the report mentions, and deletes a local screenshot only when both its file name and its size match (symlinks are never deleted), then removes the subdirectories this leaves empty. Anything it can't confirm, or can't reach the tracker for, stays. Only Gitea supports this check at the moment (`gt issue/pr attachment list`); screenshots on other trackers are kept. designer, qa and ux-audit all put their screenshots on issues or PRs as images, so the local copies can usually be deleted.
+
+#### What agents never delete
+
+Agents never delete anything under `.supervisor/run/` (scratch, screenshots, reports, resource records), not even during cleanup; resource records only get marked. The coordinator turns down any `rm` aimed at `.supervisor/run/`. Reports (`researcher`, `qa`, `ux-audit`) are deliverables and are kept for good. A designer builds its option prototypes in new subdirectories under `$SUP_SCRATCH`, which sup deletes on release, and stops the servers and browsers it started before reporting `options`, because there is no cleanup phase after options.
+
+### Orphan and parked worktrees
+
+- `.supervisor/worktrees/` is scanned every hour. A worktree no agent and no active item uses is noted; if it is still unused 24 hours later, it is removed following the attic rules below. This catches leftovers from older versions and crashes. Worktrees left in place because they had local changes are not touched again; they are yours to decide on.
+- Worktrees left by parked agents are removed following the attic rules when their item ends, whether it finished normally, was merged or closed outside the workflow, or was retired.
+
+## Removing worktrees (attic)
+
+Every worktree removal follows these rules: a normal `cleaned`, worktrees of parked agents, orphan worktrees, and stale checkouts at `qa`/`reviewer` paths. sup creates these directories for its agents. Ignored files in them (build output, `node_modules`, `target`, caches, `.env`) are produced by agents and tests and can be rebuilt.
+
+1. **Move first, never delete directly.** `git worktree move` moves the checkout into `.supervisor/attic/<name>-<timestamp>`. Git still knows it, and its index, a rebase or merge in progress, commits that exist only there, and untracked and ignored files all stay as they were. Then HEAD is detached, which frees the branch for the agent that takes over.
+2. **Leave in place what git refuses to move:** locked worktrees (`git worktree lock`; the notice includes the reason for the lock, and the worktree moves once it is unlocked) and worktrees with initialized submodules (git can't move them; handle these yourself).
+3. **Check right after moving.** If nothing is left but ignored files, sup deletes the worktree there and then, ignored files included, with `git worktree remove` (without `--force`, so git checks too). Anything unusual keeps it:
+   - modified, deleted or untracked files (checked with explicit flags, so `status.showUntrackedFiles` has no effect);
+   - index entries marked `assume-unchanged` or `skip-worktree` (whether or not their content or mode changed);
    - initialized submodules;
-   - in-progress git operations;
-   - worktree-local refs;
-   - HEAD commit not reachable from any ref (local branches/tags, current `origin` branches, any ref listed on `origin` including PR refs, or the merged PR head recorded when moving to attic).
+   - a git operation in progress;
+   - refs of the worktree's own;
+   - a HEAD commit no ref reaches: local branches and tags, branches currently on `origin`, any ref `origin` lists (PR refs included), or the merged PR head recorded when the worktree was moved to the attic.
 
-   If `sup` cannot check (e.g. `origin` unreachable), it keeps the worktree until the next sweep. Kept worktrees trigger a notice to the coordinator naming the attic path and marking it as human-owned: the coordinator relays it and never deletes it or tells a worker to delete it (same for kept branches, in-place worktrees, and unclosed panes).
-4. **No retention timer in attic.** Everything left in attic contains real work and stays until you inspect and delete it. Hourly sweeps re-evaluate each attic entry fresh without reusing prior verdicts, deleting only entries that now pass and notifying the coordinator at most once per kept entry.
-   - If git cannot list worktrees (daemon shutting down, git timeout), the sweep deletes nothing.
-   - Directories with a `.git` entry not listed by git—or listed by git with an unreadable `.git`—are kept with the reason noted.
-   - Legacy attic entries from older versions (plain directories with no `.git`, not listed by git, containing only ignored files) are cleaned on the next sweep. In-flight legacy `.supervisor/attic/.removing-*` directories are never swept; the next removal retry moves them back and processes them under these rules.
-5. **Local branches** are deleted only when no checkout uses them and their tip commit is preserved elsewhere: equal to (or an ancestor of) the merged PR head, on another local branch or tag, or on a current `origin` branch.
-   - Current `origin` branches are tracked via `sup`'s own mirror refs (`refs/sup/origin/*`, refreshed with `fetch --prune` before checking, unaffected by `remote.origin.fetch`) rather than `origin/*` tracking refs, which can go stale under narrow refspecs. Other remotes do not count.
-   - Branch deletion confirms the branch still points to the checked commit; if new commits arrived since checking, the branch is kept and the coordinator is notified.
-   - If `origin` is unreachable and no local ref preserves the commit, `sup` skips judgment and retries next sweep.
+   If sup can't check (`origin` unreachable, for example), it keeps the worktree until the next sweep. For a kept worktree the coordinator gets a notice with its attic path, saying it is for a human to deal with. The coordinator passes it on and never deletes it or tells a worker to. The same goes for kept branches, worktrees left in place, and panes that couldn't be closed.
+4. **No waiting period in the attic.** Everything left there holds real work and stays until you look at it and delete it. The hourly sweep checks each attic entry again from scratch, without reusing earlier verdicts, deletes only those that now pass, and tells the coordinator at most once about each one it keeps.
+   - If git can't list the worktrees (the daemon is shutting down, git timed out), the sweep deletes nothing.
+   - Directories with a `.git` entry that git doesn't list, or that git lists but whose `.git` can't be read, are kept, with the reason noted.
+   - Attic entries left by older versions (plain directories with no `.git`, not listed by git, holding only ignored files) are removed on the next sweep. Half-finished `.supervisor/attic/.removing-*` directories from older versions are never swept; the next retry of that removal moves them back and handles them under these rules.
+5. **Local branches** are deleted only when no checkout uses them and their tip commit is kept somewhere else: it is (or comes before) the merged PR head, or it is on another local branch or tag, or on a branch currently on `origin`.
+   - Which branches `origin` has right now comes from sup's own mirror refs (`refs/sup/origin/*`, refreshed with `fetch --prune` before each check, and unaffected by `remote.origin.fetch`), not from the `origin/*` tracking refs, which can go stale and stay around when the refspec covers only some branches. Other remotes don't count.
+   - When deleting a branch, sup checks that it still points at the commit it just checked. If new commits arrived since, the branch is kept and the coordinator is told.
+   - If `origin` can't be reached and no local ref keeps the commit, sup doesn't decide and tries again on the next sweep.

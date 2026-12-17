@@ -1,99 +1,127 @@
-# Roles: QA, Design, and Lessons
+# Roles: QA, design, and lessons
 
-## Acceptance Testing (qa)
+## Acceptance testing (qa)
 
-The `qa` role runs acceptance checks on the merged codebase rather than a single PR. Working in a detached checkout of `origin/<base>`, it checks every issue's requirements, runs the full unit and e2e test suites, exercises every flow as a user, and checks docs against actual behavior. `qa` never edits code—each problem becomes a new issue titled `QA: ...` for the team to fix normally.
+The `qa` role checks the merged result rather than a single PR. In a detached checkout of `origin/<base>`, it checks each issue's requirements, runs the full unit and e2e test suites, goes through every flow the way a user would, and checks the docs against what the product actually does. `qa` never fixes anything. Each problem becomes a new issue whose title starts with `QA: `, and the team handles it like any other.
 
-Instead of tackling the whole scope in one pass, `qa` plans first and executes step by step:
+`qa` doesn't try to cover everything in one go. It plans first and then works step by step:
 
-1. Lists all issues in scope and groups them by flow into roughly one-hour steps, plus one step for the full test suite. Each step records its issues, verification method, and time limit in `.supervisor/run/<agent>-acceptance-plan.md`.
-2. Works one step at a time: reads only that step's issue details, verifies only that group, writes results to the report, and reports `sup report progress` (logged to `daemon.log`). If a `qa` agent exits mid-run, the replacement resumes from the saved plan and report.
-3. Stops any step that runs past its time limit, records what was unchecked, and moves on. Unchecked requirements never count as passed; if unchecked items remain after all steps, `qa` asks the coordinator via `sup ask` whether to keep checking or report as-is.
-4. Files issues, finishes the report, and reports completion.
+1. It lists the issues in scope and groups them by flow into steps of about an hour each, plus one step for the full test suite. For each step it writes down the issues, how to check them and a time limit, in `.supervisor/run/<agent>-acceptance-plan.md`.
+2. It does one step at a time: reads the details of only that step's issues, checks only that group, writes the results into the report, and reports `sup report progress` (which goes to `daemon.log`). If a `qa` agent leaves partway, the next one carries on from the plan and report it left.
+3. A step that runs past its time limit stops; `qa` notes what it didn't check and moves on. Requirements that weren't checked never count as passed. If anything is still unchecked after the last step, `qa` asks the coordinator with `sup ask` whether to keep checking or report as it is.
+4. It files the issues, finishes the report and reports that it is done.
 
-Acceptance runs in two modes:
+There are two kinds of acceptance:
 
-- **Milestone acceptance**: starts automatically when every issue in a milestone finishes, covering all issues in that milestone. Blocking problems are filed into the same milestone, so finishing them triggers another round that first re-checks prior failures and affected flows.
-- **Full acceptance**: starts automatically when the repo has zero open issues (including issues outside the team's filters) and zero active items, covering every issue in the repo (including closed ones). Follow-up issues filed by `qa` trigger another round once fixed. When all issues finish, milestone acceptance runs first, then full acceptance; the "all done" notice waits until full acceptance passes.
+- **Milestone acceptance** starts by itself once every issue in a milestone is done, and covers all the issues in that milestone. `qa` files the problems that block acceptance into the same milestone, so when they are fixed and the milestone is done again, another round starts. That round first checks again what failed last time and the flows it affects.
+- **Full acceptance** starts by itself when the repo has no open issues at all (including issues outside the team's filters) and no active items, and covers every issue in the repo, closed ones included. Here too, another round runs once the issues `qa` filed are fixed. When all issues are done, milestone acceptance runs first and full acceptance after it; the "all done" notice waits until full acceptance passes.
 
-Manual triggers: `sup spawn qa --milestone <title>` and `sup spawn qa --all` (optionally with `-m "..."` for extra instructions). Configured by `[policy] qa_milestones`, `qa_full` (both on by default), and `qa_max_rounds`. See [Acceptance Rules](#acceptance-rules) for trigger rules, report format, and multi-machine behavior.
+To start one by hand, use `sup spawn qa --milestone <title>` or `sup spawn qa --all`, optionally with `-m "..."` for extra instructions. The settings are `[policy] qa_milestones`, `qa_full` (both on by default) and `qa_max_rounds`. [Acceptance rules](#acceptance-rules) covers what triggers acceptance, the report format, and what happens with several machines.
 
-## Acceptance Rules
+## Acceptance rules
 
-- **Checkout**: requires a fresh `fetch`; if fetch fails, acceptance defers and retries rather than checking a stale local copy. Base branch comes from `sup`'s mirror refs (`refs/sup/origin/*`, unaffected by `remote.origin.fetch`). Existing checkouts at the target path must be `sup`-registered worktrees (plain directories under the main checkout are untouched) and are moved away via attic rules before recreating. Protected paths (still in use or being cleaned) block before anything is moved. If the branch no longer exists on `origin` (e.g. default branch renamed and `main` deleted), `sup` does not fall back to a local branch of the same name—it halts and asks you to set `base_branch` or run `git remote set-head origin --auto`.
-- **Triggers**: milestone acceptance triggers only for milestones `sup` observed with open issues while running; milestones already finished before first startup are not retroactively checked.
-- **Completion check**: `sup` queries the tracker directly for open issues in the milestone (query failure means not complete) and waits until every item in that milestone has finished (including post-merge cleanup).
-- **Full acceptance covers the whole repo**: open issue counts come from a repo-wide tracker query rather than the dispatch list, which may be filtered (`jira_jql`) or truncated. For Jira, "whole project" uses `tracker.jira_project` explicitly (comma-separated for multiple projects, e.g. `"APP, WEB"`) and is never guessed from `jira_jql` or seen issues; if unset, automatic full acceptance does not start and notifies the coordinator once (manual `sup spawn qa --all` still works). Milestone acceptance on Jira likewise scans the whole project regardless of `jira_jql`.
-- **Report format**: `qa` reports via `sup report done` with `Result: PASS` or `Result: FAIL` and filed issues under `Issues:`. `sup` verifies:
-  - `FAIL` lists at least one issue;
-  - every listed issue exists, is open, and falls within team scope (not filtered out by `authors` or labels);
-  - `FAIL` issues for milestone acceptance belong to that milestone.
+- **Checkout.** A fresh `fetch` has to succeed first. If it fails, acceptance waits and tries again rather than checking a local copy that may be stale. The base branch comes from sup's mirror refs (`refs/sup/origin/*`, unaffected by `remote.origin.fetch`). A checkout already at the target path has to be a worktree sup registered (plain directories under the main checkout are never touched), and it isn't reused: it is moved away under the attic rules and created again. Protected paths (still in use, or being cleaned up) are refused before anything is moved. If the branch no longer exists on `origin` (the default branch was renamed and `main` deleted, say), sup doesn't fall back to a local branch with the same name. It doesn't start, says why, and asks you to set `base_branch` or run `git remote set-head origin --auto`.
+- **What triggers it.** Milestone acceptance starts only for milestones sup has seen with open issues while it was running. Milestones already finished before its first start are not checked after the fact.
+- **When a milestone counts as done.** sup asks the tracker directly whether the milestone has open issues (if that query fails, it isn't done), and also waits until every item in the milestone has ended, cleanup after the merge included.
+- **Full acceptance covers the whole repo.** The count of open issues comes from a separate query to the tracker for the whole repo, not from the list used for dispatch, which may be filtered (`jira_jql`) or cut off at its limit. On Jira, "the whole project" is only ever `tracker.jira_project` (several projects separated by commas, for example `"APP, WEB"`); sup never guesses it from `jira_jql` or from the issues it has seen. Without it, full acceptance doesn't start by itself, and the coordinator is told once (`sup spawn qa --all` still works by hand). Milestone acceptance on Jira also covers the whole project, whatever `jira_jql` says.
+- **Report format.** `qa` reports with `sup report done`, with `Result: PASS` or `Result: FAIL`, and lists the issues it filed under `Issues:`. sup checks that:
+  - a `FAIL` lists at least one issue;
+  - every listed issue exists, is open, and is within the team's scope (not filtered out by `authors` or labels);
+  - for milestone acceptance, the issues behind a `FAIL` are in that milestone.
 
-  `PASS` may list non-blocking follow-up issues filed outside the milestone. Invalid reports are rejected. Verdict, checked commit, and report path go to the coordinator; the full report lives at `.supervisor/run/<agent>-acceptance.md`, screenshots in `.supervisor/run/<agent>-shots/` (one subdirectory per step, never cleared by the agent) and embedded on filed issues (local copies confirmed on the tracker are deleted when acceptance ends).
-- **Round limit**: after `qa_max_rounds` consecutive rounds (default 3) that still file issues, the next round pauses for the coordinator (`sup unhold`). Any `PASS` round with zero filed issues resets the counter.
-- **Multiple machines**: in `team` mode, or whenever another `sup`'s claim is seen in the repo, automatic acceptance does not start—instead the coordinator is notified to trigger it manually on one machine so multiple machines do not run duplicate QA passes.
-- **Paused / offline**: acceptance waits until resumed and online.
-- **Tracker mapping**: uses native milestones on GitHub/Gitea/GitLab and the first Fix Version on Jira.
+  A `PASS` may list follow-up issues that don't block, filed outside the milestone. Reports that break these rules are sent back. The verdict, the commit that was checked and the report's path go to the coordinator. The full report is in `.supervisor/run/<agent>-acceptance.md`. Screenshots are in `.supervisor/run/<agent>-shots/`, one subdirectory per step, never cleared by the agent, and are also embedded in the issues filed; local copies confirmed on the tracker are deleted when acceptance ends.
+- **Round limit.** After `qa_max_rounds` rounds in a row (default 3) that still file issues, the next round waits for the coordinator (`sup unhold`). A `PASS` round that files no issues resets the count.
+- **Several machines.** In `team` mode, or whenever sup sees another sup's claim in the repo, acceptance doesn't start by itself. The coordinator is asked to start it by hand on one machine; otherwise each machine would run its own `qa` and file the same issues.
+- **Paused or offline.** Acceptance waits until the team is resumed and online.
+- **Trackers.** Milestones are the tracker's own milestones on GitHub, Gitea and GitLab, and the first Fix Version on Jira.
 
-## Design and UX Scoring (designer, ux-audit)
+## Design and UX scoring (designer, ux-audit)
 
-Both roles score interfaces against Nielsen's 10 usability heuristics (NN/g) plus accessibility (WCAG 2.2 AA), responsiveness, empty/loading/error states, and visual consistency:
+### How the UI is scored
 
-- Every finding cites the violated heuristic and uses Nielsen's severity scale: `0` not a problem, `1` cosmetic, `2` minor, `3` major, `4` catastrophe.
-- Every finding includes screenshots as evidence, stored in `.supervisor/run/<agent>-shots/`. Web UIs are captured with a headless browser (the project's Playwright, or `npx playwright` otherwise) at `390`, `768`, and `1440` widths; native/mobile apps use simulators or emulators. Screens that cannot be captured are recorded as "not checked" and never scored from code. Screenshots are embedded as images on filed issues; when an item finishes, `sup` deletes local copies confirmed to exist on the tracker (see resource cleanup below) and keeps the rest. Agents are told never to delete or clear this directory—each new round writes to a new subdirectory (`before/`, `after/`, `round-2/`, etc.) so old links stay valid and agents never stall on `rm` approval prompts.
-- A summary table tallies finding counts and maximum severity per heuristic along with the reviewed commit so scores can be compared across runs.
+Both roles score against Nielsen's 10 usability heuristics (NN/g), plus accessibility (WCAG 2.2 AA), responsiveness, empty, loading and error states, and visual consistency.
 
-Division of work:
+- Each finding names the heuristic it breaks and uses Nielsen's severity scale: `0` not a problem, `1` cosmetic, `2` minor, `3` major, `4` catastrophe.
+- Each finding comes with screenshots as evidence, stored in `.supervisor/run/<agent>-shots/`. Web UIs are captured with a headless browser (the project's Playwright, or `npx playwright` if it has none) at widths `390`, `768` and `1440`; native and mobile apps use simulators or emulators. A screen that can't be captured is recorded as "not checked" and is never scored from the code. Screenshots are embedded as images in the issues filed. When the item ends, sup deletes the local copies it can confirm are on the tracker (see [Resources agents create](cleanup.md#resources-agents-create)) and keeps the rest. Agents are told never to delete or empty this directory. Each new round goes into a new subdirectory (`before/`, `after/`, `round-2/` and so on), so old links keep working and nobody stalls on an `rm` approval prompt.
+- A summary table gives the number of findings and the highest severity for each heuristic, with the commit that was checked, so scores can be compared between runs.
 
-- **designer** designs and implements UI changes via PR and review, just like a coder. It scores before and after, attaching both screenshots and score tables to the PR. It follows the project's design system (`DESIGN.md`, design tokens, component library) and avoids unrequested style changes; if no design system exists yet, it documents the existing one in `DESIGN.md` first. When changes require business logic, API, or data updates, it files issues for a coder instead of editing them itself.
-- **Human picks the direction first**: a designer does not build straight to merge on its own judgment:
-  1. The first designer captures current screens (`before`), produces 2–3 direction mockups (saved in `.supervisor/run/<agent>-shots/`, which persists past release), posts them as images on the issue, reports `sup report options`, and is released so it holds no slot. Its worktree must stay clean so the implementing designer starts clean.
-  2. The item enters `choosing` (`sup status` shows `choosing`). `sup` notifies you and sends the coordinator a `PICK A DESIGN DIRECTION` message. Because this requires a human decision, follow-up reminders go to you rather than pestering the coordinator (unless notifications cannot be delivered, in which case the coordinator reminds you in chat). When notifications work, `sup ls` counts it under human decisions. Claim heartbeats report `choosing` so other machines do not treat it as abandoned.
-  3. After reviewing the images on the issue, tell the coordinator your choice, and it runs `sup pick <item> "pick B, make the logo smaller"` to dispatch a new designer on that direction, or `sup pick <item> --again "too busy, make it simpler"` to generate fresh options with your feedback. To keep the current design, close the issue (and any open PR). Coordinator instructions forbid it from picking on your behalf, and `sup answer`, `sup ack`, and `sup unhold` cannot close this message (`sup` cannot tell whether you or the coordinator typed `sup pick`, so that boundary relies on instructions).
-  4. The implementing designer inspects the chosen mockup, posts your chosen direction as a comment on the issue for the record, implements it, and opens a PR with before/after images and paths. The reviewer compares the `after` screenshots against your chosen direction and rejects mismatches as `[P1]`. Feedback from `--again` is likewise commented onto the issue or PR by the incoming designer. `sup` itself never posts comments on the tracker.
+### designer
 
-  No reviewer is spawned before a direction is picked, so unapproved designs cannot merge: if a designer opens a PR without options, or a PR is adopted or predates this feature, `sup` pauses and treats that PR's before/after as the sole option for you to decide (`--again` sends a designer to revise that PR). PRs already in review before this feature shipped are unaffected. An unpicked design PR left open after its item closes is never reviewed as an external PR even when `review_external_prs` is enabled; instead `sup` asks the coordinator to close it. Ad-hoc tasks via `sup spawn designer -m` have no issue for posting options and skip this gate. Reopening a completed issue restarts direction selection. For small fixes that do not need options, add the `design-fix` label (`ux-audit` adds it automatically for severity 1–2 findings) or run `sup pick <item> "implement as described"` before dispatch; the designer implements directly and the reviewer checks against the issue text (not recorded as a human-picked direction). The `design-fix` label only takes effect before initial dispatch—adding it after options start is ignored so an agent cannot bypass selection—and is omitted from the role-label table shown to agents so other agents do not casually apply it. Controlled by `[roles.<role>] pick_direction` (default `true` for `designer`, `false` for other PR roles; can also be enabled on `writer` or `coder`).
+The designer designs and implements UI changes through a PR, reviewed like a coder's. It scores before and after, and attaches both sets of screenshots and score tables to the PR. It follows the project's design system (`DESIGN.md`, design tokens, the component library) and makes no style changes the issue didn't ask for. If the project has no design system yet, it first writes down the existing one in `DESIGN.md`. When a change needs business logic, API or data changes, it files issues for a coder instead of making them itself.
 
-  Hosting images on the tracker lets you review from any device: on Gitea, `gt issue attachment upload` uploads attachments that render inline in comments and PR bodies (using Gitea's configured `ROOT_URL`); GitHub's `gh` cannot upload images, so the designer creates a scratch worktree (`$SUP_SCRATCH/shots-wt`), pushes images to a separate branch `sup-shots/<item>`, links to them, and removes that worktree with `git worktree remove` so the next designer can check out the branch (untested; that branch is not auto-deleted). Other trackers have no verified upload path and list local paths only.
-- **ux-audit** scores the UI on a detached checkout of the base branch without changing code. Open an issue labelled `ux-audit` naming the screens/flows (or the whole product), or run `sup spawn ux-audit -m "scope"`. Like `qa`, it plans first and executes step by step, writing its report to `.supervisor/run/<agent>-ux-audit.md`. Issue filing rules:
-  - severity 2+: one `UX: ` issue per finding;
-  - severity 1: grouped into one issue per screen;
-  - UI-only fixes go to `designer`: severity 1–2 get `design-fix` (explicit fix, skips options), severity 3–4 get `design` (requires direction selection). Logic/API/data fixes get no role label and go to `coder`.
+### A human picks the direction first
 
-**Skills**: if the user or project has `ui-ux-pro-max` or `impeccable` installed, both roles use them first, then other design skills; with none installed, they follow the built-in checklist using the same scoring format.
+A designer doesn't build its own idea all the way to a merge. It goes like this:
 
-**Image models**: when mockups or assets need an image model and none is configured, the agent finishes everything else first, then uses `sup ask` to ask you via the coordinator. API keys are never written into the repo, PRs, issues, or reports.
+1. The first designer captures the current screens (`before`), makes 2–3 mockups of possible directions (saved in `.supervisor/run/<agent>-shots/`, which outlives the agent's release), posts them as images on the issue and reports `sup report options`. Then it is released, so it holds no slot. Its worktree has to stay clean, so that the designer who implements starts from a clean state.
+2. The item goes into `choosing` (`sup status` shows `choosing`). sup notifies you, and the coordinator gets a `PICK A DESIGN DIRECTION` message. This is a decision for you, so the reminders go to you rather than nagging the coordinator. If notifications can't be delivered, the coordinator tells you in the chat instead, and keeps being reminded. When notifications work, `sup ls` counts it among decisions waiting for a human. The claim heartbeat reports `choosing`, so other machines don't take the work for abandoned.
+3. Once you have looked at the images on the issue, tell the coordinator what you want, and it passes it on. `sup pick <item> "pick B, make the logo smaller"` sends a new designer to build that direction. `sup pick <item> --again "too busy, make it simpler"` asks for new options with your feedback. To keep the current design, close the issue, and its PR if there is one. The coordinator's instructions forbid it to pick for you, and `sup answer`, `sup ack` and `sup unhold` can't close this message. sup can't tell whether you or the coordinator typed `sup pick`, though, so that part rests on the instructions.
+4. The designer who implements looks at the chosen mockup, comments your chosen direction on the issue for the record, builds it, and opens a PR with the before and after images and paths. The reviewer compares the `after` screenshots with your chosen direction and sends back anything that doesn't match as `[P1]`. Feedback given with `--again` is likewise commented on the issue or PR by the designer who takes over. sup itself never comments on the tracker.
 
-**Model defaults**: on claude, `designer` and `ux-audit` default to `opus` instead of `[roles.default]`'s model, inherit `[roles.default]`'s `effort` (or `high` if unset), and strip `--disable-slash-commands` from inherited `[roles.default]` args so they still see installed skills. Explicit `model`, `effort`, or `args` under `[roles.designer]` or `[roles.ux-audit]` override these defaults; none of these defaults apply to non-claude agents.
+Until a direction is picked, sup starts no reviewer, so nothing unapproved can merge. If a designer opens a PR without options, or a PR was adopted or predates this feature, sup stops and treats that PR's before and after as the only option for you to decide on. `--again` then sends a designer to revise that PR, and you get to look at it again afterwards. PRs already in review before this feature shipped are not affected. A design PR nobody picked that is still open after its item ended is never reviewed as an external PR, even with `review_external_prs` on; sup asks the coordinator to close it instead. Ad-hoc tasks started with `sup spawn designer -m` have no issue to post options on and skip this step. An issue that is reopened after it was done goes through picking a direction again.
 
-## Learning from Past Incidents
+Small fixes don't need options. Add the `design-fix` label (`ux-audit` adds it itself to severity 1–2 findings), or run `sup pick <item> "implement as described"` before dispatch, and the designer implements straight from the issue, with the reviewer checking against the issue text; this isn't recorded as a direction a human picked. The `design-fix` label only counts before the issue is first dispatched. Added after the options have started, it is ignored, so an agent can't skip the choice by adding a label; use `sup pick` at that point. The label is also left out of the role-label table agents see, so other agents don't add it in passing when they file design issues.
 
-`sup` records trouble it observes directly and periodically distills lesson proposals; only lessons you approve are given to future agents. No setup is needed.
+`[roles.<role>] pick_direction` controls this step. It is `true` by default for `designer` and `false` for other PR roles; set it to `false` to turn it off for the designer, or turn it on for `writer` or `coder`.
 
-**What is recorded**: facts observed by `sup`, not agent self-reports. One entry per incident kind per item, incrementing a counter on repeats:
+Images on the tracker let you review from any device. On Gitea, `gt issue attachment upload` uploads attachments that show inline in comments and PR bodies (the links use Gitea's configured `ROOT_URL`, like its other pages). GitHub's `gh` can't upload images, so the designer creates a scratch worktree (`$SUP_SCRATCH/shots-wt`), pushes the images to a separate branch `sup-shots/<item>`, links to them, and removes that worktree with `git worktree remove` so the next designer can check the branch out (untested; the branch isn't deleted automatically). Other trackers have no upload path that has been checked, and the designer only lists local paths.
 
-- rejected reports (excluding rejections caused by being offline, pending ownership checks, or temporary inability to read PR state; other tracker-read rejections are currently still recorded for `retro` to judge)
+### ux-audit
+
+ux-audit scores the UI on a detached checkout of the base branch and changes no code. Open an issue labelled `ux-audit` that names the screens or flows (or the whole product), or run `sup spawn ux-audit -m "scope"`. Like `qa`, it plans first and works step by step, and writes its report to `.supervisor/run/<agent>-ux-audit.md`. It files issues like this:
+
+- severity 2 and up: one `UX: ` issue per finding;
+- severity 1: one issue per screen;
+- fixes that only touch the UI go to `designer`. Severity 1–2 get `design-fix` (the fix is spelled out, so no options), severity 3–4 get `design` (a redesign, so you pick a direction first). Fixes to logic, APIs or data get no role label and go to `coder`.
+
+### Skills, image models and model defaults
+
+If `ui-ux-pro-max` or `impeccable` is installed for the user or the project, both roles use those first, then other design skills. With none installed, they follow the checklist built into their role file and score in the same format.
+
+When mockups or assets need an image model and none is set up, the agent finishes everything else first, then asks you through the coordinator with `sup ask`. API keys are never written into the repo, PRs, issues or reports.
+
+On claude, `designer` and `ux-audit` use `opus` by default instead of `[roles.default]`'s model. They take `[roles.default]`'s `effort` (or `high` if it is unset), and drop `--disable-slash-commands` from the `args` they inherit from `[roles.default]`, so they still see installed skills. `model`, `effort` or `args` set under `[roles.designer]` or `[roles.ux-audit]` override these defaults. None of them apply when the role runs another agent kind.
+
+## Learning from past incidents
+
+sup records the trouble it sees for itself and from time to time turns it into proposed lessons. Only lessons you approve are given to later agents. There is nothing to set up.
+
+### What is recorded
+
+Facts sup observed itself, not what agents say about themselves. One entry per kind of incident per item, with a counter that goes up when it happens again:
+
+- reports that were rejected (except rejections because sup was offline, was still checking who owns the item, or couldn't read the PR's state for a moment; rejections caused by other failures to read the tracker are still recorded for now, and `retro` judges them)
 - review findings at `P0` or `P1`
-- reviews reaching a third round
-- agents exiting unexpectedly or reporting `failed`
-- coordinator holds (`sup hold`) or human escalations (`sup escalate`)
-- PRs merged with unreviewed commits
+- reviews that reach a third round
+- agents that exit unexpectedly or report `failed`
+- items the coordinator holds (`sup hold`) or escalates to you (`sup escalate`)
+- PRs merged with commits nobody reviewed
 
-Items that finish cleanly record nothing.
+An item that finishes without trouble records nothing.
 
-**When `retro` runs**: once 3 items have had incidents since the last run, or any incident is at least a week old since the last run (or since the earliest fact on the first run), `sup` spawns a `retro` agent. Runs are spaced at least one day apart, pause while you have unanswered proposals, and respect `auto_dispatch = false` and `sup pause`. `retro` inspects code, issues, and PRs on a detached base checkout without changing anything, and writes proposals. Coordinators cannot spawn or assign `retro` manually. `retro` never blocks anything: if it reports `failed`, is released/held, or dies again after one respawn, the run ends cleanly and its facts stay available for the next run (at least a day later).
+### When retro runs
 
-**Proposal rules** (checked by `sup`; invalid submissions are sent back to `retro`):
+sup starts a `retro` agent once 3 items have had incidents since the last run, or once there has been any incident and a week has passed since the last run (on the first run, since the earliest fact). Runs are at least a day apart, wait while you have proposals you haven't answered, and respect `auto_dispatch = false` and `sup pause`. `retro` reads code, issues and PRs on a detached checkout of the base branch, changes nothing, and writes proposals. The coordinator can't start or assign `retro`. `retro` never holds anything up. If it reports `failed`, is released or held, or dies again after one respawn, the run simply ends, and what it read stays for the next run, at least a day later.
 
-- One concrete, one-line instruction per role, at most 400 characters, naming the command, file, or check that prevents the failure. Vague advice like "be careful" is disallowed (enforced via `retro`'s prompt).
-- Every proposal must cite specific items from `sup`'s recorded facts. New lessons require at least 2 distinct items—except severe events like merging unreviewed commits, which may be proposed after 1 occurrence (marked as occurring once).
-- At most 8 lessons per role. When a role is full, a new proposal must name which existing lessons it merges or replaces.
-- At most 6 proposals per run (zero is valid).
-- `retro` reviews existing lessons and proposes rewrites or removals when cited files/commands no longer exist, contradict facts, or failed to stop recurring incidents.
-- Problems caused by `sup` itself (its checks, prompts, or timing) are not turned into agent lessons; they are listed separately for the coordinator to relay to you, requiring no answer.
+### Proposal rules
 
-**Your part**: on a `LESSONS TO KEEP?` message, the coordinator presents each proposal and rationale while `sup` notifies you. Reply naturally ("keep 1 and 3", "reword #2 to ...", "drop all") and the coordinator runs `sup lessons keep 1 3`, `sup lessons keep 2 -m "your wording"`, or `sup lessons reject ...`. Coordinator instructions forbid deciding for you, and `sup answer` / `sup ack` cannot close the message (again, `sup` relies on instructions since it cannot tell who ran `sup lessons`). Unanswered proposals wait indefinitely without taking effect or blocking work; `sup` reminds you once a day without nudging the coordinator (falling back to daily coordinator reminders if notifications fail). To view or remove kept lessons, ask the coordinator (`sup lessons`, `sup lessons remove L3`). Removing a lesson also withdraws pending proposals to rewrite or drop it.
+sup checks these and sends proposals that break them back to `retro`:
 
-**Who receives them**: new agents get their role's kept lessons appended to their task prompt. Running agents are not retroactively updated.
+- A lesson is one concrete line for one role, at most 400 characters, naming the command, file or check that would have prevented the incident. Vague advice like "be careful" is ruled out (this one rests on `retro`'s instructions).
+- Every proposal cites the items it comes from, and they have to be items sup recorded. A new lesson needs at least 2 different items. The exception is a serious event such as merging commits nobody reviewed, which can be proposed after one item; the proposal says it happened once.
+- At most 8 lessons per role. When a role is full, a new proposal has to say which existing lessons it merges or replaces.
+- At most 6 proposals per run; zero is fine.
+- `retro` also checks the lessons already kept, and proposes rewriting or removing one when the files or commands it names are gone, it contradicts the facts, or the incident it was meant to stop happened again.
+- Problems caused by sup itself (its checks, its instructions, its timing) don't become lessons for agents. They are listed separately for the coordinator to pass on to you, and need no answer.
 
-**Storage**: `.supervisor/lessons.json` inside `sup`'s own directory. Project files (`CLAUDE.md`, `AGENTS.md`, etc.) are never modified. Because `.supervisor/` is untracked, each machine learns independently.
+### Deciding on proposals
+
+When a `LESSONS TO KEEP?` message arrives, the coordinator shows you each proposal and its reasoning, and sup notifies you. Answer in plain words ("keep 1 and 3", "reword #2 to ...", "drop them all"), and the coordinator runs `sup lessons keep 1 3`, `sup lessons keep 2 -m "your wording"` or `sup lessons reject ...`. The coordinator's instructions forbid it to decide for you, and `sup answer` and `sup ack` can't close the message. Again, sup can't tell who ran `sup lessons`, so that part rests on the instructions.
+
+Proposals you haven't answered wait for as long as it takes. They don't take effect and don't hold up any work. sup reminds you once a day without nudging the coordinator; if notifications fail, it hands the message to the coordinator once a day instead, to tell you in the chat. To see the lessons kept so far or remove one, ask the coordinator (`sup lessons`, `sup lessons remove L3`). Removing a lesson also withdraws pending proposals to rewrite or drop it.
+
+### Who gets lessons, and where they are kept
+
+Each new agent gets its role's kept lessons appended to its task. Agents already running don't get them.
+
+Lessons are stored in `.supervisor/lessons.json`, in sup's own directory. Project files (`CLAUDE.md`, `AGENTS.md` and the like) are never changed. `.supervisor/` isn't tracked by git, so each machine learns on its own.

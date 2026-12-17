@@ -1,71 +1,83 @@
-# Claims, Multiple Machines, and Going Offline
+# Claims, multiple machines, and going offline
 
-## Claims: Solo and Team Workflows
+## Claims: solo and team workflows
 
-Every issue and PR is explicitly claimed in code by `sup` before spawning an agent rather than relying on agents to remember:
+sup claims every issue and PR itself, in code, before it starts an agent on it. Nothing depends on an agent remembering to.
 
-- **Issue (coder)**: before starting a coder, `sup` assigns the issue to the logged-in account (`@me`) and posts a claim comment. If assignment fails, the coder does not start and retries later (in solo mode too). The visible text shows only the role, session ID, and model; machine metadata (host, team, instance) sits in a hidden `<!-- sup-claim {...} -->` marker for other `sup` instances. Initial model comes from launch config (`--model`, `ANTHROPIC_MODEL`, claude settings, or `default`); once the agent responds, heartbeats and PR claims update to the actual model ID from its session transcript.
-- **PR (reviewer)**: before starting a reviewer, `sup` assigns the PR to itself and posts a claim comment naming the implementer's session. If assignment or commenting fails, the reviewer does not start and retries later. Reporting `report pr` does not assign the PR; the reviewer claims it.
-- **Release**: when an item finishes, `sup` posts a release comment.
+- **Issue (coder).** Before starting a coder, sup assigns the issue to the logged-in account (`@me`) and posts a claim comment. If the assignment fails, the coder doesn't start and sup tries again later, in solo mode too. The visible part of the comment shows only the role, the session ID and the model. What other sup instances need to know (host, team, instance) sits in a hidden `<!-- sup-claim {...} -->` marker. The model at first comes from the launch settings (`--model`, `ANTHROPIC_MODEL`, claude's settings, or `default`); once the agent has answered, heartbeats and PR claims switch to the actual model ID from its session transcript.
+- **PR (reviewer).** Before starting a reviewer, sup assigns the PR to itself and posts a claim comment that names the implementer's session. If either fails, the reviewer doesn't start and sup tries again later. A coder's `report pr` doesn't assign the PR; the reviewer claims it.
+- **Release.** When an item is done, sup posts a release comment.
 
-For claude, `sup` passes `--session-id` with a pre-generated ID so the claim comment carries the real session from the start. Other agent kinds use the session reported by herdr.
+For claude, sup passes `--session-id` with an ID it picked beforehand, so the claim comment carries the real session from the start. Other agent kinds use the session herdr reports.
 
-**Reviewers always run in a different session**: the tracker account may be the same, but every agent starts a fresh session—arguments like `--resume` or `--continue` are rejected. When a reviewer reports `findings` or `merged`, `sup` verifies its session is not in the item's list of implementer sessions.
+Reviewers always run in a different session from the implementer. The tracker account may be the same, but every agent starts a fresh session, and arguments like `--resume` or `--continue` are rejected. When a reviewer reports `findings` or `merged`, sup checks that its session isn't one of the item's implementer sessions.
 
-If two machines claim the same issue simultaneously, the earliest claim wins and the loser posts a release comment. Controlled by `[policy] mode`:
+If two machines claim the same issue at the same time, the earlier claim wins and the other machine posts a release comment. `[policy] mode` sets how claims are treated:
 
 | Situation | `solo` (default: one person, possibly multiple machines) | `team` (multiple people) |
 |---|---|---|
 | Issue assigned to someone else | Untouched; notifies coordinator | Untouched; notifies coordinator |
-| Issue assigned to self, no `sup` claim | Dispatched normally | Dispatched normally |
-| Claimed by another `sup` | Untouched | Untouched |
+| Issue assigned to self, no sup claim | Dispatched normally | Dispatched normally |
+| Claimed by another sup | Untouched | Untouched |
 
-The owning `sup` edits its claim comment in place every 10 minutes as a heartbeat. Claims from another machine are never taken over automatically; the coordinator takes over via `sup takeover <item> "reason"` (which also works for issues assigned to someone else). See [Claim Details](#claim-details) for reconciliation, heartbeats, handovers, and trust rules.
+The sup that owns a claim edits its comment in place every 10 minutes as a heartbeat. A claim from another machine is never taken over automatically; the coordinator takes it over with `sup takeover <item> "reason"`, which also works for issues assigned to someone else. [Claim details](#claim-details) covers reconciliation, heartbeats, handovers and which claims are trusted.
 
-## Claim Details
+## Claim details
 
-**Claim reconciliation**: every claim write checks local state first, but network races still exist (an issue closes mid-comment, `released` lands before `active`, transient tracker write errors). Before posting an active claim, `sup` records the issue in state. On every online reconcile where the tracker is readable, for any recorded issue we are no longer working on (finished, retired, closed, or owned elsewhere), `sup` reads back its claim comments: if our latest comment is still `active`, it posts `released`, then verifies on the next pass before removing the entry. Active items are managed by their own heartbeat and completion flow; nothing is written while offline.
+### Reconciling claims
 
-**Heartbeats**: while running, the owning `sup` edits its claim comment in place every 10 minutes (`timing.heartbeat`) with the timestamp and status (`working`, `held`, or `waiting`). Editing creates no new comment and sends no notifications. Other machines rely on heartbeats to judge liveness, so long test suites never look abandoned while heartbeats continue.
+Every claim comment is checked against the local state when it is written. There are still gaps between writing and the network: the issue closes while the comment is on its way, `released` lands before `active`, the tracker refuses a write for a moment. So before it posts an `active` claim, sup records the issue in its state. On every reconcile while it is online and the tracker can be read, sup looks at each recorded issue it is no longer working on (finished, retired, closed, or now someone else's) and reads its claim comments. If the latest one from this machine still says `active`, sup posts `released`, reads it back on the next pass, and only then drops the issue from the list. Items still being worked on are left to their own heartbeats and completion; nothing is written while offline.
 
-**Handover**: when an issue is claimed with no local agent working on it, `sup` acts on evidence:
+### Heartbeats
 
-- Claim owned by this host, its process is gone (absent from the team registry), same login, and no fresh `working` heartbeat: automatic takeover. The new claim records which claim it supersedes and notifies the coordinator. If the daemon still appears in the registry—even with an old timestamp (e.g. blocked on a slow tracker call)—it is still alive and judged by heartbeat instead. Another OS user's registry is invisible, so claims from other logins are never auto-taken over.
-- Active `working` heartbeat: untouched, even during multi-hour test runs.
-- Alive `held` or `waiting` heartbeat older than `timing.stale_claim` (default 6h): sent to the coordinator.
-- Heartbeat silent past `timing.heartbeat_timeout` (default 45m): that machine or daemon has likely stopped; sent to the coordinator with evidence. In `team` mode, claims by other people include a reminder to check with them first.
-- Legacy claims without heartbeats: judged by claim time and issue update time against `stale_claim`.
+While it runs, the sup that owns a claim edits its claim comment every 10 minutes (`timing.heartbeat`) with the time and the status: `working`, `held` or `waiting`. Editing creates no new comment and sends no notification. Other machines judge from the heartbeat whether the owner is still alive, so however long a test suite runs, the claim never looks abandoned while the heartbeat goes on.
 
-A `sup` whose item was taken over via `sup takeover` re-checks claims every `timing.owner_check` (default 5m) and releases its local agent while keeping the branch once superseded.
+### Handover
 
-**Trusted claims**: anyone can post a `sup-claim` HTML comment on an issue, so `sup` trusts claims only from our own logged-in account, the issue's current assignee (assignment implies write access), or accounts listed in `[tracker] claim_authors`. Markers from anyone else—even spoofing local or remote instance IDs—are ignored. When `whoami` fails, `sup` trusts only `claim_authors`, pauses claiming new issues, and defers judging foreign claims until login is known. Heartbeat edits preserve the superseded-claim reference so a takeover is not undone on the next heartbeat.
+When an issue is claimed but no local agent is working on it, sup goes by the evidence:
 
-**Pre-dispatch re-check**: issues assigned to someone else after entering the queue are not auto-dispatched (explicit commands like `sup spawn` and `sup takeover` still apply). Claim comments are paginated completely; if comments cannot be read in full, `sup` defers judgment for that round rather than deciding from partial pages. After posting a claim, `sup` reads back comments to confirm it won and obtain the comment ID needed for heartbeats before starting the agent; read-back failure defers dispatch in solo mode as well.
+- The claim is from this host, its process is gone (it isn't in the team registry), the login is the same, and there is no fresh `working` heartbeat: sup takes over by itself. The new claim records which claim it replaces, and the coordinator is told. If the daemon is still in the registry, even with an old timestamp (stuck on a slow tracker call, say), it is still alive and is judged by its heartbeat instead. sup can't see the registry of another OS user on the same machine, so claims from another login are never taken over by themselves.
+- A `working` heartbeat that is still coming: left alone, even through hours of tests.
+- A heartbeat that is still coming, but `held` or `waiting` for longer than `timing.stale_claim` (default 6h): goes to the coordinator.
+- A heartbeat silent for longer than `timing.heartbeat_timeout` (default 45m): that machine or its daemon has most likely stopped; goes to the coordinator with the evidence. In `team` mode, for a claim by someone else, the coordinator is reminded to check with them first.
+- Claims left by older versions, without heartbeats: judged by the claim time and the issue's last update against `stale_claim`.
 
-## Going Offline and Back Online
+A sup whose item was taken over with `sup takeover` checks the claims again every `timing.owner_check` (default 5m). Once it finds it has been replaced, it releases its agent and keeps the branch.
 
-While offline:
+### Which claims are trusted
 
-- All network operations stop: tracker polling, claims and heartbeats, base sync, `whoami`, remote branch deletion, and dispatching new work (including priority items and replacements).
-- Zero noise: no agent nudges, no stall alerts, no idle reminders, and no coordinator deliveries (agents and coordinator are offline too). Messages are still recorded and visible in `sup inbox`.
-- Tracker-dependent reports (`pr`, `pushed`, `findings`, `merged`, and issue-closing `done`) are rejected with instructions to keep the content and resend once online. Inter-agent handoffs wait in pending queues.
-- Local work continues: agent state polling, auto-dismissing known dialogs, closing panes. Worktree removals (which may check `origin`) and `cleaned` reports when claims are enabled (which release tracker claims) wait until online. In-flight spawns cancel and re-dispatch once online. Running agents are not interrupted, so local builds and tests continue.
-- Offline state persists in `state.json` across daemon restarts and hot upgrades. `sup status` shows `[OFFLINE since …]` and `sup ls` shows `(offline)`.
-- Offline teams reserve no machine-wide slots for waiting work regardless of priority; their running agents still count toward `max_agents_total`.
+Anyone can post a `sup-claim` HTML comment on an issue, so sup trusts claims only from its own logged-in account, the issue's current assignee (being able to assign means having write access), and accounts listed in `[tracker] claim_authors`. Markers from anyone else are ignored, including ones that pretend to come from this instance or another one. When `whoami` fails, sup trusts only `claim_authors`, stops claiming new issues, and doesn't judge other claims until it knows its login. Heartbeat edits keep the reference to the claim they replaced, so a takeover isn't undone by the next heartbeat.
 
-`sup online` runs in order:
+### Checks before dispatch
 
-1. Verifies tracker reachability. If unreachable, stays offline and reports why; pass `sup online --force` to override.
-2. Resets timers accumulated while offline so hours offline do not trigger stall alerts, nudges, or human notifications.
-3. Re-runs `whoami` and verifies claims on every item. Items taken over by another machine while offline have their local agents released.
-4. Refreshes heartbeats while routine daemon checks and heartbeats stay paused to keep ordering clean.
-5. From the moment step 2 persists "online", every active item with unverified ownership is marked `owner check` until confirmed:
-   - Daemon restarts before confirmation still hold pending messages. If an item's agents change during verification and invalidate the result, the mark stays for the next routine check.
-   - Workers on unverified items have `pr`, `pushed`, `findings`, `merged`, `done`, and `cleaned` reports rejected ("retry shortly") so nothing closes issues or advances items prematurely.
-   - `sup` itself likewise refrains from closing issues, entering cleanup, retiring items, retrying failed issue closes, spawning replacements or reviewers, adopting branch PRs, renewing heartbeats, or sending tasks to starting workers (cancelling launch and re-dispatching after confirmation).
-   - Every tracker write re-checks this flag right before writing (assign, claim comment, each heartbeat) so items that enter verification or close mid-batch are never written; skipped heartbeats do not count and run on the next cycle. Newly built task prompts re-check right before delivery.
-   - Routine checks still run when all agents on an item have exited so verification never deadlocks.
-   - Idle agents interrupted by the outage (still owing a report) each get a prompt: network is back, retry failed commands/pushes and continue. Busy agents, dialog-blocked agents, and agents awaiting coordinator answers are skipped. Items whose ownership could not be verified (unreadable claims, or `--force` while still offline) are also skipped and reported in the summary; they keep `owner check` across restarts (`sup status` displays `owner check`), holding pending deliveries and nudges until routine checks confirm ownership.
-6. Resumes dispatch and flushes queued coordinator messages.
+An issue assigned to someone else after it was queued isn't dispatched automatically (explicit commands like `sup spawn` and `sup takeover` still work). Claim comments are read in full, every page; if they can't all be read, sup makes no decision that round rather than judging from the first pages. After posting a claim, sup reads the comments back to confirm it won and to get the comment ID the heartbeats need, and only then starts the agent. If the read-back fails, dispatch waits, in solo mode too.
 
-Running `sup offline` while `sup online` is still waiting on the tracker cancels coming online and stays offline. `sup resume` also brings the repo back online.
+## Going offline and back online
+
+### While offline
+
+- Everything that needs the network stops: polling the tracker, claims and heartbeats, base sync, `whoami`, deleting remote branches, and dispatching new work (priority items and replacements included).
+- Nobody gets disturbed: no nudges to agents, no stall alerts, no idle reminders, no deliveries to the coordinator, since the agents and the coordinator are offline too. Messages are still recorded and show in `sup inbox`.
+- Reports that need the tracker (`pr`, `pushed`, `findings`, `merged`, and a `done` that closes an issue) are rejected, and the agent is told to keep what it wrote and send it again once online. Handoffs between agents wait in the pending queues.
+- Local work goes on: polling agent status, dismissing known dialogs, closing panes. Removing worktrees may need `origin`, so it waits until sup is online; so do `cleaned` reports when claims are on, because they release claims on the tracker. Spawns under way are cancelled and dispatched again once online. Running agents aren't interrupted, so local builds and tests carry on.
+- The offline state is saved in `state.json` and survives daemon restarts and hot upgrades. `sup status` shows `[OFFLINE since …]` and `sup ls` shows `(offline)`.
+- An offline team doesn't hold machine-wide slots for work waiting to start, whatever its priority; agents it already runs still count toward `max_agents_total`.
+
+### Coming back online
+
+`sup online` does this, in order:
+
+1. Checks that the tracker can be reached. If not, it stays offline and says why; `sup online --force` overrides this.
+2. Resets the timers that ran while offline, so hours offline don't turn into stall alerts, nudges or notifications to you.
+3. Runs `whoami` again and checks the claim on every item. Agents on items another machine took over in the meantime are released.
+4. Refreshes the heartbeats. The daemon's routine checks and heartbeats stay paused meanwhile, to keep things in order.
+5. From the moment step 2 saves "online", every item that still has agents running and whose ownership isn't confirmed yet is marked `owner check` until it is:
+   - If the daemon restarts before the confirmation, the pending messages still wait. If the item's agents change during the check and the result no longer holds, the mark stays until the next routine check.
+   - Workers on these items get their `pr`, `pushed`, `findings`, `merged`, `done` and `cleaned` reports rejected ("retry shortly"), so nothing closes an issue or moves an item forward too early.
+   - sup holds back in the same way. It doesn't close issues, start cleanup, retire items or retry failed issue closes for them; it doesn't spawn replacement workers or reviewers, attach PRs from the item's branch, renew heartbeats, or send tasks to workers that are starting (the launch is cancelled and dispatched again after the confirmation).
+   - Every tracker write checks the mark again right before writing (an assignment, a claim comment, each heartbeat), so an item that enters the check, or closes, halfway through a batch is never written to. A skipped heartbeat doesn't count and is written on the next cycle. A new agent's first task is checked again too, after it is built and before it is sent.
+   - Routine checks still run when all agents on an item have left, so the check never gets stuck.
+   - Idle agents the outage interrupted, which still owe a report, each get a prompt: the network is back, retry the commands or pushes that failed, and carry on. Agents that are busy, stuck at a dialog or waiting for the coordinator's answer get nothing. Neither do items whose ownership couldn't be checked (claims that can't be read, or `--force` while the tracker is still out of reach); they are left to the routine checks, and the summary says how many were skipped. Until a routine check confirms the ownership, agents on these items get no pending messages and no nudges, even the busy ones. The mark is saved in the state, so it survives a restart, and `sup status` shows it as `owner check`.
+6. Resumes dispatch and delivers the messages that piled up for the coordinator.
+
+Running `sup offline` while `sup online` is still waiting for the tracker cancels going online, and the repo stays offline. `sup resume` also brings the repo back online.
