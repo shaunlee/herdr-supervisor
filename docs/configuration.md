@@ -36,6 +36,13 @@ Workflow switches under `[policy]`, all on by default:
 - `rerere` turns on git rerere.
 - `delete_merged_branches` deletes merged `sup/` branches on the remote.
 
+Agents' own sessions for removed worktrees are deleted after 7 days (see [Agent sessions](cleanup.md#agent-sessions)). To keep them for a different number of days:
+
+```toml
+[timing]
+session_keep_days = 30
+```
+
 ## Coding agents, models, and thinking levels
 
 `[roles.<role>]` sets the coding agent, the model and the thinking level for each role. `[roles.default]` applies to every agent, the coordinator included; `[roles.coordinator]` and the role names (`coder`, `reviewer`, `writer`, `researcher`, `qa`, `designer`, `ux-audit`, `retro`, or roles you add) override it. `designer` and `ux-audit` have defaults of their own; see [Design and UX scoring](roles.md#design-and-ux-scoring-designer-ux-audit).

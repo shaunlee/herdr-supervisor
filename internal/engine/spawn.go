@@ -245,6 +245,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			e.mu.Lock()
 			if a := e.St.Agents[name]; a != nil {
 				a.PaneID, a.TabID, a.Terminal, a.Worktree, a.Branch = paneID, tabID, term, wtPath, branch
+				e.recordSession(p.session, p.kind, wtPath)
 				if tabID != "" {
 					e.St.Tabs[p.role] = tabID
 				}
@@ -258,6 +259,10 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			err = lerr
 		} else if sess != "" {
 			p.session = sess
+			e.mu.Lock()
+			e.recordSession(sess, p.kind, wtPath)
+			e.save()
+			e.mu.Unlock()
 		}
 	}
 	mark := int64(-1)

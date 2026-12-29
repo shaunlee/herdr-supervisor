@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shaunlee/herdr-supervisor/internal/sessions"
 )
 
 const (
@@ -229,6 +231,11 @@ type Orphan struct {
 	Agent string    `json:"agent,omitempty"`
 }
 
+type WorktreeSession struct {
+	sessions.Place
+	Gone time.Time `json:"gone,omitempty"` // when the worktree was first found gone
+}
+
 type QATrack struct {
 	Armed      bool      `json:"armed,omitempty"`
 	Rounds     int       `json:"rounds,omitempty"`
@@ -278,10 +285,13 @@ type State struct {
 	RoleChosenKept bool                 `json:"role_chosen_kept,omitempty"`
 	Leftovers      []Leftover           `json:"leftovers,omitempty"`
 	Orphans        map[string]Orphan    `json:"orphans,omitempty"`
-	Coord          CoordRecord          `json:"coord,omitempty"`
-	OwnerWait      map[string]bool      `json:"owner_wait,omitempty"`
-	ClaimSettle    map[string]string    `json:"claim_settle,omitempty"`
-	QA             map[string]*QATrack  `json:"qa,omitempty"`
+	// WorktreeSessions holds the agent sessions to delete once their worktree is gone, by session ID.
+	WorktreeSessions map[string]WorktreeSession `json:"worktree_sessions,omitempty"`
+	SessionsAdopted  bool                       `json:"sessions_adopted,omitempty"`
+	Coord            CoordRecord                `json:"coord,omitempty"`
+	OwnerWait        map[string]bool            `json:"owner_wait,omitempty"`
+	ClaimSettle      map[string]string          `json:"claim_settle,omitempty"`
+	QA               map[string]*QATrack        `json:"qa,omitempty"`
 	jsonSaver
 }
 

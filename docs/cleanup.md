@@ -73,6 +73,18 @@ Agents never delete anything under `.supervisor/run/` (scratch, screenshots, rep
 - `.supervisor/worktrees/` is scanned every hour. A worktree no agent and no active item uses is noted; if it is still unused 24 hours later, it is removed following the attic rules below. This catches leftovers from older versions and crashes. Worktrees left in place because they had local changes are not touched again; they are yours to decide on.
 - Worktrees left by parked agents are removed following the attic rules when their item ends, whether it finished normally, was merged or closed outside the workflow, or was retired.
 
+### Agent sessions
+
+Coding agents store their sessions by working directory, so every worktree leaves a directory behind in the agent's own data. sup records the ID of each session it starts in a worktree, and the hourly sweep deletes those sessions `timing.session_keep_days` days (default 7; `0` means at once) after it first finds the worktree gone.
+
+- Covered: `claude` (`projects/` in `~/.claude`), `pi` (`~/.pi/agent/sessions/`) and `grok` (`~/.grok/sessions/`), or wherever `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `GROK_HOME` point in the daemon's environment. `codex` doesn't store sessions by directory. The project entries in `~/.claude.json` are not removed, because claude writes that file itself.
+- A session a worker or the coordinator is running now, or that the coordinator would resume, stays.
+- A worktree in the attic isn't gone: its sessions stay as long as it does.
+- Only a session whose ID sup recorded, stored under the worktree it ran in, is deleted. The directory goes too if that leaves it empty; anything else in it (memory notes, a prompt history, sessions sup didn't start, including one opened with `/clear` or `/resume` in an agent's pane) stays, and so does the directory.
+- Sessions from before sup kept this record are found through the worker sessions its items still list, and their days count from the first sweep after the upgrade. That search runs once, so a store that is missing at that moment (an unmounted disk) is not searched later. Other old sessions are yours to delete.
+- sup remembers which store a session was in. If that store is missing (an unmounted disk, say), it tries again later.
+- Each repo's daemon cleans up only its own sessions.
+
 ## Removing worktrees (attic)
 
 Every worktree removal follows these rules: a normal `cleaned`, worktrees of parked agents, orphan worktrees, and stale checkouts at `qa`/`reviewer` paths. sup creates these directories for its agents. Ignored files in them (build output, `node_modules`, `target`, caches, `.env`) are produced by agents and tests and can be rebuilt.

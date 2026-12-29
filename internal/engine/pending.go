@@ -463,6 +463,7 @@ func (e *Engine) sweepOrphans(ctx context.Context) {
 	go func() {
 		defer e.wg.Done()
 		e.purgeAttic(ctx)
+		e.sweepSessions()
 		list, err := e.WT.List(ctx)
 		e.mu.Lock()
 		defer e.mu.Unlock()

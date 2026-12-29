@@ -71,6 +71,7 @@ type Timing struct {
 	Heartbeat        Duration `toml:"heartbeat"`
 	HeartbeatTimeout Duration `toml:"heartbeat_timeout"`
 	WaitLabel        Duration `toml:"wait_label"`
+	SessionKeepDays  int      `toml:"session_keep_days"`
 }
 
 type Policy struct {
@@ -167,6 +168,7 @@ func Default(root string) *Config {
 			Stall: Duration{45 * time.Minute}, MaxNudges: 2, Remind: Duration{15 * time.Minute}, StartupWait: Duration{120 * time.Second},
 			FYIBatch: Duration{30 * time.Minute}, StaleClaim: Duration{6 * time.Hour}, Heartbeat: Duration{10 * time.Minute},
 			HeartbeatTimeout: Duration{45 * time.Minute}, OwnerCheck: Duration{5 * time.Minute}, WaitLabel: Duration{7 * 24 * time.Hour},
+			SessionKeepDays: 7,
 		},
 		Policy: Policy{
 			AutoDispatch: true, AutoReview: true, Mode: "solo", Claims: true, AutoUpgrade: true, SyncBase: true, Rerere: true,
@@ -266,6 +268,9 @@ func (c *Config) Validate() error {
 		if d.Duration <= 0 {
 			bad = append(bad, fmt.Sprintf("%s must be positive, not %q", name, d.Duration))
 		}
+	}
+	if c.Timing.SessionKeepDays < 0 {
+		bad = append(bad, fmt.Sprintf("timing.session_keep_days must not be negative, not %d", c.Timing.SessionKeepDays))
 	}
 	for _, k := range slices.Sorted(maps.Keys(c.Agents)) {
 		a := c.Agents[k]
@@ -509,6 +514,7 @@ kind = %q          # auto | github | gitea | gitlab | jira | none
 # heartbeat_timeout = "45m"  # a remote claim without heartbeat for this long = probably abandoned
 # stale_claim = "6h"         # alive claim with no agent working (held/waiting) before asking
 # wait_label = "168h"        # an issue labelled blocked/question this long goes back to the coordinator
+# session_keep_days = 7      # delete the agents' own sessions this many days after their worktree is gone; 0 = at once
 # review_external_prs = false
 # default_role = "coder"
 # base_branch = "main"
