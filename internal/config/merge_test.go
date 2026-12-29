@@ -47,3 +47,16 @@ func TestCodexTrustDialogAutoKey(t *testing.T) {
 		t.Fatalf("codex trust dialog not answered: %+v", k.AutoKeys)
 	}
 }
+
+// Claude Code 2.1.358 asks about the repository, not the folder.
+func TestClaudeTrustDialogs(t *testing.T) {
+	rule := Default(t.TempDir()).Agents["claude"].AutoKeys[0]
+	for _, screen := range []string{
+		" Trust this repository?\n /private/tmp/x/repo\n Files here can run code without asking.\n ❯ No, exit\n   Yes, I trust this repository\n enter to confirm · esc to cancel",
+		"Is this a project you trust?\n❯ No, exit\n  Yes, I trust this folder",
+	} {
+		if !regexp.MustCompile(rule.Match).MatchString(screen) || strings.Join(rule.Keys, " ") != "down enter" {
+			t.Errorf("not answered with yes: %+v\n%s", rule, screen)
+		}
+	}
+}

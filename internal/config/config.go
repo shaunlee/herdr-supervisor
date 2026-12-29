@@ -181,7 +181,7 @@ func Default(root string) *Config {
 			"claude": {
 				Args: []string{"--dangerously-skip-permissions"}, RoleFlag: "--append-system-prompt-file",
 				AutoKeys: []AutoKey{
-					{Match: `(?s)trust this folder|Do you trust`, Keys: []string{"down", "enter"}},
+					{Match: `(?s)trust this (folder|repository)|Do you trust`, Keys: []string{"down", "enter"}},
 					{Match: `(?s)Bypass Permissions mode.*Yes, I accept`, Keys: []string{"down", "enter"}},
 				},
 				SessionFlag: "--session-id", ResumeArgs: []string{"--resume", "{}"}, ExitCommand: "/exit", UpgradeCmd: "command claude update",
