@@ -126,13 +126,14 @@ func (e *Engine) expiredSessions() (map[string]sessions.Place, error) {
 }
 
 // sessionRunning reports whether a worker or the coordinator has the session
-// (the coordinator may also resume it later). Call with e.mu held.
+// (the coordinator may also resume it later). herdr reports some sessions, pi's,
+// as the path of their file, which has the ID in its name. Call with e.mu held.
 func (e *Engine) sessionRunning(id string) bool {
-	if e.St.Coord.Session == id {
+	if strings.Contains(e.St.Coord.Session, id) {
 		return true
 	}
 	for _, a := range e.St.Agents {
-		if a.Session == id || a.SeenSession == id {
+		if strings.Contains(a.Session, id) || strings.Contains(a.SeenSession, id) {
 			return true
 		}
 	}

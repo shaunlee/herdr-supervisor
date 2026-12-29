@@ -311,3 +311,17 @@ func TestSessionStaysWhileTheCoordinatorHasIt(t *testing.T) {
 		t.Fatal("still there 2 days after the coordinator left it")
 	}
 }
+
+func TestSessionReportedAsPathIsRunning(t *testing.T) {
+	x := sessionHarness(t, 0)
+	path := "/home/u/.pi/agent/sessions/--r--/2026-01-01T00-00-00-000Z_" + testID(1) + ".jsonl"
+	x.e.St.Coord.Session = path
+	if !x.e.sessionRunning(testID(1)) {
+		t.Error("the coordinator's session is not seen as running")
+	}
+	x.e.St.Coord.Session = ""
+	x.e.St.Agents["tm-dev-2"] = &state.Agent{Name: "tm-dev-2", SeenSession: path}
+	if !x.e.sessionRunning(testID(1)) || x.e.sessionRunning(testID(2)) {
+		t.Error("a worker's session is not told apart")
+	}
+}
