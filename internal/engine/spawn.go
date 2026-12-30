@@ -734,7 +734,7 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string
 				if alive, err := e.HasChildren(pid); err == nil && !alive {
 					if gone++; gone >= 3 {
 						screen, _ := e.Herdr.PaneVisible(ctx, paneID)
-						return "", fmt.Errorf("%s exited right after starting:\n%s", p.kind, screenTail(screen, 15))
+						return "", fmt.Errorf("%s exited right after starting:\n%s", p.kind, herdr.ScreenTail(screen, 15))
 					}
 				} else {
 					gone = 0
@@ -757,7 +757,7 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string
 				} else if blockedSince.IsZero() {
 					blockedSince = e.Now()
 				} else if e.Now().Sub(blockedSince) > 20*time.Second {
-					return "", fmt.Errorf("blocked at startup by an unknown dialog:\n%s", screenTail(screen, 20))
+					return "", fmt.Errorf("blocked at startup by an unknown dialog:\n%s", herdr.ScreenTail(screen, 20))
 				}
 			}
 		}

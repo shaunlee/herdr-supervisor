@@ -321,19 +321,6 @@ func cutAt(s string, n int) string {
 	return s[:n]
 }
 
-func screenTail(s string, n int) string {
-	var lines []string
-	for _, l := range strings.Split(s, "\n") {
-		if strings.TrimSpace(l) != "" {
-			lines = append(lines, strings.TrimRight(l, " "))
-		}
-	}
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n")
-}
-
 func (e *Engine) itemOf(a *state.Agent) *state.Item {
 	if a == nil || a.ItemID == "" {
 		return nil

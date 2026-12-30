@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -226,6 +227,20 @@ func (c *Client) PaneRead(ctx context.Context, paneID string, lines int) (string
 func (c *Client) PaneVisible(ctx context.Context, paneID string) (string, error) {
 	r, err := call[readRes](c, ctx, "pane.read", map[string]any{"pane_id": paneID, "source": "visible"})
 	return r.Read.Text, err
+}
+
+// ScreenTail returns the last n non-blank lines of a pane's screen.
+func ScreenTail(s string, n int) string {
+	var lines []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, strings.TrimRight(l, " "))
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 func (c *Client) PaneVisibleANSI(ctx context.Context, paneID string) (string, error) {
 	r, err := call[readRes](c, ctx, "pane.read", map[string]any{"pane_id": paneID, "source": "visible", "format": "ansi", "strip_ansi": false})

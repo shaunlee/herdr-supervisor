@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/shaunlee/herdr-supervisor/internal/coord"
 	"github.com/shaunlee/herdr-supervisor/internal/herdr"
 	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
@@ -237,5 +240,36 @@ func TestCoordinatorRestartHoldsDeliveries(t *testing.T) {
 	x.poll()
 	if !strings.Contains(x.h.lastPrompt("tm-coord"), "news during restart") {
 		t.Fatalf("held message not delivered after: %q", x.h.lastPrompt("tm-coord"))
+	}
+}
+
+// What a stuck pane shows stays in the pane: the failure is logged, kept in
+// the inbox and sent as a desktop notification.
+func TestCoordinatorRestartKeepsScreenPrivate(t *testing.T) {
+	x := coordHarness(t)
+	old := coord.BusyRetry
+	coord.BusyRetry = time.Millisecond
+	t.Cleanup(func() { coord.BusyRetry = old })
+	var logged strings.Builder
+	x.e.Log = log.New(&logged, "", 0)
+	x.h.mu.Lock()
+	x.h.startErr = &herdr.Error{Code: "agent_pane_busy", Message: "not an available shell"}
+	x.h.screens["w1:p0"] = "TOKEN=private-marker"
+	x.h.mu.Unlock()
+	if _, err := x.e.RestartCoordinator(false); err != nil {
+		t.Fatal(err)
+	}
+	x.e.Wait()
+	if !hasMsg(x, state.MsgFailed, "pane w1:p0 did not reach its prompt") || len(x.h.notes) == 0 {
+		t.Fatalf("stuck pane not reported: notes %q", x.h.notes)
+	}
+	saved, err := json.Marshal(x.e.St)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for where, text := range map[string]string{"state": string(saved), "notification": strings.Join(x.h.notes, "\n"), "log": logged.String()} {
+		if strings.Contains(text, "private-marker") {
+			t.Errorf("the pane's screen reached the %s: %s", where, text)
+		}
 	}
 }

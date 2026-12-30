@@ -3,6 +3,7 @@ package coord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,6 +114,10 @@ type Plan struct {
 	Pane, Terminal        string
 	Resume                string
 	Log                   func(format string, a ...any)
+	// ShowScreen puts a stuck pane's screen in the error. Only for errors the
+	// user reads in a terminal: the screen may hold secrets, and a daemon's
+	// errors go to its log, the inbox and desktop notifications.
+	ShowScreen bool
 }
 
 type Result struct {
@@ -128,11 +133,71 @@ var (
 	pollEvery     = time.Second
 )
 
-func Launch(ctx context.Context, h Herdr, p Plan) (Result, error) {
-	logf := p.Log
-	if logf == nil {
-		logf = func(string, ...any) {}
+// BusyRetry is the wait between tries on a pane whose shell is not ready.
+var BusyRetry = 2 * time.Second
+
+const busyRetries = 15
+
+var errPaneChanged = errors.New("not starting the coordinator there")
+
+// startWhenShellReady starts the agent, waiting for a shell that is still
+// running its startup files: herdr refuses a pane that is not at its prompt.
+// herdr reuses pane IDs, so every try first confirms the pane's terminal.
+func startWhenShellReady(ctx context.Context, h Herdr, p Plan, pane, terminal string, args []string, timeout time.Duration) error {
+	for tries := 0; ; tries++ {
+		if err := sameTerminal(ctx, h, pane, terminal); err != nil {
+			return err
+		}
+		err := h.AgentStart(ctx, p.Name, p.Kind, pane, args, timeout)
+		if !herdr.IsCode(err, "agent_pane_busy") {
+			return err
+		}
+		if tries >= busyRetries {
+			return shellNotReady(ctx, h, p, pane, terminal, err)
+		}
+		if tries == 0 {
+			p.Log("coordinator: waiting for the shell in pane %s to reach its prompt", pane)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(BusyRetry):
+		}
 	}
+}
+
+func sameTerminal(ctx context.Context, h Herdr, pane, terminal string) error {
+	pn, err := h.PaneGet(ctx, pane)
+	if err != nil {
+		return fmt.Errorf("pane %s: %w; %w", pane, err, errPaneChanged)
+	}
+	if terminal == "" || pn.TerminalID != terminal {
+		return fmt.Errorf("pane %s now holds another terminal (%s, expected %s); %w", pane, pn.TerminalID, terminal, errPaneChanged)
+	}
+	return nil
+}
+
+func shellNotReady(ctx context.Context, h Herdr, p Plan, pane, terminal string, busy error) error {
+	hint := "answer or quit what runs there, then try again"
+	if p.Pane == "" {
+		hint = "fix what keeps a new shell from its prompt, close that tab, then run `sup start` again"
+	}
+	err := fmt.Errorf("the shell in pane %s did not reach its prompt; %s (%w)", pane, hint, busy)
+	if !p.ShowScreen {
+		return err
+	}
+	if cerr := sameTerminal(ctx, h, pane, terminal); cerr != nil {
+		return cerr
+	}
+	screen, _ := h.PaneVisible(ctx, pane)
+	return fmt.Errorf("%w. Its screen:\n%s", err, herdr.ScreenTail(screen, 15))
+}
+
+func Launch(ctx context.Context, h Herdr, p Plan) (Result, error) {
+	if p.Log == nil {
+		p.Log = func(string, ...any) {}
+	}
+	logf := p.Log
 	kc := p.Cfg.Agents[p.Kind]
 	dir := filepath.Join(p.Root, config.Dir, "run")
 	_ = os.MkdirAll(dir, 0o700)
@@ -141,13 +206,13 @@ func Launch(ctx context.Context, h Herdr, p Plan) (Result, error) {
 	if err := os.WriteFile(roleFile, []byte(p.Guide), 0o600); err != nil {
 		return Result{}, err
 	}
-	pane := p.Pane
+	pane, terminal := p.Pane, p.Terminal
 	if pane == "" {
 		_, pn, err := h.TabCreate(ctx, p.Workspace, "coordinator", p.Root, map[string]string{"SUP_REPO": p.Root})
 		if err != nil {
 			return Result{}, fmt.Errorf("create coordinator tab: %w", err)
 		}
-		pane = pn.PaneID
+		pane, terminal = pn.PaneID, pn.TerminalID
 		_ = h.PaneRename(ctx, pane, p.Name)
 		time.Sleep(settle)
 	} else {
@@ -155,7 +220,10 @@ func Launch(ctx context.Context, h Herdr, p Plan) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("pane %s: %w", pane, err)
 		}
-		if p.Terminal != "" && pn.TerminalID != p.Terminal {
+		if terminal == "" {
+			terminal = pn.TerminalID
+		}
+		if pn.TerminalID != terminal {
 			return Result{}, fmt.Errorf("pane %s now holds another terminal (%s, expected %s); not starting the coordinator there", pane, pn.TerminalID, p.Terminal)
 		}
 		if !samePath(pn.ForegroundCwd, p.Root) {
@@ -174,7 +242,10 @@ func Launch(ctx context.Context, h Herdr, p Plan) (Result, error) {
 		case !sessionFound(p.Kind, p.Resume):
 			res.Note = "its session " + p.Resume + " has no transcript (nothing was said in it yet)"
 		default:
-			err := h.AgentStart(ctx, p.Name, p.Kind, pane, Args(kc, p.Model, p.Effort, roleFile, fill(kc.ResumeArgs, p.Resume), nil, p.Allow), resumeTimeout)
+			err := startWhenShellReady(ctx, h, p, pane, terminal, Args(kc, p.Model, p.Effort, roleFile, fill(kc.ResumeArgs, p.Resume), nil, p.Allow), resumeTimeout)
+			if herdr.IsCode(err, "agent_pane_busy") || errors.Is(err, errPaneChanged) {
+				return res, fmt.Errorf("start coordinator: %w", err)
+			}
 			if err == nil || herdr.IsCode(err, "agent_not_ready") {
 				if err = waitReady(ctx, h, p, pane); err == nil {
 					res.Resumed, session = true, p.Resume
@@ -195,7 +266,7 @@ func Launch(ctx context.Context, h Herdr, p Plan) (Result, error) {
 			session = state.NewID()
 			sess = []string{kc.SessionFlag, session}
 		}
-		if err := h.AgentStart(ctx, p.Name, p.Kind, pane, Args(kc, p.Model, p.Effort, roleFile, nil, sess, p.Allow), freshTimeout); err != nil && !herdr.IsCode(err, "agent_not_ready") {
+		if err := startWhenShellReady(ctx, h, p, pane, terminal, Args(kc, p.Model, p.Effort, roleFile, nil, sess, p.Allow), freshTimeout); err != nil && !herdr.IsCode(err, "agent_not_ready") {
 			return res, fmt.Errorf("start coordinator: %w", err)
 		}
 		werr := waitReady(ctx, h, p, pane)

@@ -155,7 +155,7 @@ func (e *Engine) Poll(ctx context.Context) {
 func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent) {
 	it, screen := e.itemOf(a), ""
 	if t, err := e.Herdr.PaneRead(ctx, a.PaneID, 40); err == nil {
-		screen = screenTail(t, 15)
+		screen = herdr.ScreenTail(t, 15)
 	}
 	e.logf("agent %s gone (pane %s)", a.Name, a.PaneID)
 	label := e.itemLabel(it)
@@ -260,7 +260,7 @@ func (e *Engine) handleBlocked(ctx context.Context, a *state.Agent) {
 	a.BlockedSeq = max(a.StatusSeq, 1)
 	e.msg(state.MsgBlocked, a.Name, a.ItemID, fmt.Sprintf(
 		"%s (%s, %s) is waiting on an interactive dialog:\n```\n%s\n```\nAnswer with `sup keys %s <keys>` (e.g. `enter`, `down enter`, `esc`) or `sup tell %s \"...\"`.%s",
-		a.Name, a.Role, e.itemLabel(e.itemOf(a)), screenTail(screen, 25), a.Name, a.Name, tried), true)
+		a.Name, a.Role, e.itemLabel(e.itemOf(a)), herdr.ScreenTail(screen, 25), a.Name, a.Name, tried), true)
 }
 
 func (e *Engine) autoKeys(ctx context.Context, target, kind, screen string) bool {
@@ -297,7 +297,7 @@ func (e *Engine) handleIdle(ctx context.Context, a *state.Agent, now time.Time) 
 	screen, _ := e.Herdr.PaneRead(ctx, a.PaneID, 60)
 	e.msg(state.MsgStalled, a.Name, a.ItemID, fmt.Sprintf(
 		"%s (%s, %s) is idle and has not reported after %d nudges. Last screen:\n```\n%s\n```\nDecide: `sup tell %s \"...\"`, `sup release %s` (then `sup unhold %s` for a fresh worker), or `sup escalate`.",
-		a.Name, a.Role, e.itemLabel(it), a.Nudges, screenTail(screen, 25), a.Name, a.Name, a.ItemID), true)
+		a.Name, a.Role, e.itemLabel(it), a.Nudges, herdr.ScreenTail(screen, 25), a.Name, a.Name, a.ItemID), true)
 }
 
 func (e *Engine) checkStall(ctx context.Context, a *state.Agent, now time.Time) {
@@ -328,7 +328,7 @@ func (e *Engine) checkStall(ctx context.Context, a *state.Agent, now time.Time) 
 		a.StallAlerted = true
 		e.msg(state.MsgStalled, a.Name, a.ItemID, fmt.Sprintf(
 			"%s (%s, %s) has shown status %q with an unchanged screen for %s. Possibly hung:\n```\n%s\n```\nInspect with `sup read %s`; then `sup keys %s esc`, `sup tell`, or `sup release`.",
-			a.Name, a.Role, e.itemLabel(e.itemOf(a)), a.Status, now.Sub(a.ScreenAt).Round(time.Minute), screenTail(screen, 20), a.Name, a.Name), true)
+			a.Name, a.Role, e.itemLabel(e.itemOf(a)), a.Status, now.Sub(a.ScreenAt).Round(time.Minute), herdr.ScreenTail(screen, 20), a.Name, a.Name), true)
 	}
 }
 

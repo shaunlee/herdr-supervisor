@@ -40,6 +40,7 @@ type fakeHerdr struct {
 	notifyErr     error                        // Notify fails with it (toasts off)
 	startArgs     map[string][]string          // launch args per agent
 	startStatus   string                       // agent status right after start (default idle)
+	startErr      error                        // refuses every AgentStart
 	defaultScreen string                       // screen of newly started agents
 	onStart       func(name string)            // runs after an agent starts (outside the lock)
 	onPrompt      func(t, text string)         // runs after a prompt is accepted (outside the lock)
@@ -140,6 +141,9 @@ func (f *fakeHerdr) AgentStart(ctx context.Context, name, kind, pane string, arg
 			hook(name)
 		}
 	}()
+	if f.startErr != nil {
+		return f.startErr
+	}
 	p := f.panes[pane]
 	st := "idle"
 	if f.startStatus != "" {

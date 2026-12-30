@@ -665,7 +665,7 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 	res := must(coord.Launch(ctx, hc, coord.Plan{
 		Root: root, Workspace: os.Getenv("HERDR_WORKSPACE_ID"), Name: name, Kind: pk.Agent, Model: pk.Model, Effort: pk.Effort,
 		Cfg: cfg, Guide: guide(root), Allow: coord.Allowed(pk.Agent, filepath.Base(os.Args[0]), issueCmd, prCmd),
-		Pane: reuse, Terminal: reuseTerm, Resume: resume, Log: func(f string, v ...any) { fmt.Fprintf(os.Stderr, f+"\n", v...) },
+		Pane: reuse, Terminal: reuseTerm, Resume: resume, ShowScreen: true, Log: func(f string, v ...any) { fmt.Fprintf(os.Stderr, f+"\n", v...) },
 	}))
 	if res.Warn != "" {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", res.Warn)
