@@ -61,6 +61,9 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	}
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
+	if ierr == nil && perr == nil {
+		e.readOtherClaims(ctx, prs)
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -92,6 +95,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.syncPRs(ctx, prs, now)
 		e.retryCloses(ctx)
 		e.settleClaims(ctx)
+		e.settlePRClaims(ctx)
 		e.qaTriggers(ctx, issues)
 		e.startConflictScan(ctx, now)
 		e.checkDeps(ctx, anyOpen, sample)
@@ -379,6 +383,9 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			if li != nil && li.Kind == state.KindPR {
 				e.adoptExternal(ctx, li, p)
 			}
+			continue
+		}
+		if e.prElsewhere(p) {
 			continue
 		}
 		if id, ok := strings.CutPrefix(p.HeadRef, "sup/"); ok {

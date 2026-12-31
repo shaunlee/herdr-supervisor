@@ -442,6 +442,9 @@ func (e *Engine) depChain(o OpenIssue, raw map[string]OpenIssue) OpenIssue {
 				}
 				path = path[:len(path)-1]
 			default:
+				if b.Class == openNotOurs && e.workedElsewhere(k) {
+					continue
+				}
 				return OpenIssue{Class: openPending, Why: fmt.Sprintf("waits for %s, which is %s (%s)", ref, b.Class, b.Why)}, ""
 			}
 		}

@@ -5,8 +5,8 @@
 sup claims every issue and PR itself, in code, before it starts an agent on it. Nothing depends on an agent remembering to.
 
 - **Issue (coder).** Before starting a coder, sup assigns the issue to the logged-in account (`@me`) and posts a claim comment. If the assignment fails, the coder doesn't start and sup tries again later, in solo mode too. The visible part of the comment shows only the role, the session ID and the model. What other sup instances need to know (host, team, instance) sits in a hidden `<!-- sup-claim {...} -->` marker. The model at first comes from the launch settings (`--model`, `ANTHROPIC_MODEL`, claude's settings, or `default`); once the agent has answered, heartbeats and PR claims switch to the actual model ID from its session transcript.
-- **PR (reviewer).** Before starting a reviewer, sup assigns the PR to itself and posts a claim comment that names the implementer's session. If either fails, the reviewer doesn't start and sup tries again later. A coder's `report pr` doesn't assign the PR; the reviewer claims it.
-- **Release.** When an item is done, sup posts a release comment.
+- **PR (reviewer).** Before starting a reviewer, sup checks that the issue is not claimed by another sup, and claims it if nobody does. Then it assigns the PR to itself and posts a claim comment that names the implementer's session. If any of this fails, the reviewer doesn't start and sup tries again later. A coder's `report pr` doesn't assign the PR; the reviewer claims it.
+- **Release.** When an item is done, sup posts a release comment on the issue. Once its reviewer has left a PR, for whatever reason, sup edits the PR claim to `released`; that adds no comment.
 
 For claude, sup passes `--session-id` with an ID it picked beforehand, so the claim comment carries the real session from the start. Other agent kinds use the session herdr reports.
 
@@ -28,6 +28,8 @@ The sup that owns a claim edits its comment in place every 10 minutes as a heart
 
 Every claim comment is checked against the local state when it is written. There are still gaps between writing and the network: the issue closes while the comment is on its way, `released` lands before `active`, the tracker refuses a write for a moment. So before it posts an `active` claim, sup records the issue in its state. On every reconcile while it is online and the tracker can be read, sup looks at each recorded issue it is no longer working on (finished, retired, closed, or now someone else's) and reads its claim comments. If the latest one from this machine still says `active`, sup posts `released`, reads it back on the next pass, and only then drops the issue from the list. Items still being worked on are left to their own heartbeats and completion; nothing is written while offline.
 
+PR claims are settled the same way, by editing the claim comment itself. Versions before this one never released them, so an `active` claim on a PR says nothing about who works on it: only the claim on the issue counts.
+
 ### Heartbeats
 
 While it runs, the sup that owns a claim edits its claim comment every 10 minutes (`timing.heartbeat`) with the time and the status: `working`, `held` or `waiting`. Editing creates no new comment and sends no notification. Other machines judge from the heartbeat whether the owner is still alive, so however long a test suite runs, the claim never looks abandoned while the heartbeat goes on.
@@ -43,6 +45,10 @@ When an issue is claimed but no local agent is working on it, sup goes by the ev
 - Claims left by older versions, without heartbeats: judged by the claim time and the issue's last update against `stale_claim`.
 
 A sup whose item was taken over with `sup takeover` checks the claims again every `timing.owner_check` (default 5m). Once it finds it has been replaced, it releases its agent and keeps the branch.
+
+### Another sup's PRs and issues
+
+A PR on a branch `sup/issue-N` belongs to the sup that holds the claim on issue N. While that claim is alive, sup neither adopts nor reviews the PR (`review_external_prs` included) and asks nothing about it. An issue of ours that depends on such an issue simply waits. Once the claim is released or its heartbeat stops, the coordinator is asked as usual. A PR on any other branch can't be matched to an issue, so it is always asked about.
 
 ### Which claims are trusted
 

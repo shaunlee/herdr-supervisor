@@ -291,7 +291,9 @@ type State struct {
 	Coord            CoordRecord                `json:"coord,omitempty"`
 	OwnerWait        map[string]bool            `json:"owner_wait,omitempty"`
 	ClaimSettle      map[string]string          `json:"claim_settle,omitempty"`
-	QA               map[string]*QATrack        `json:"qa,omitempty"`
+	// PRClaims holds the PRs we posted a reviewer claim on and have not seen released.
+	PRClaims map[int]bool        `json:"pr_claims,omitempty"`
+	QA       map[string]*QATrack `json:"qa,omitempty"`
 	jsonSaver
 }
 

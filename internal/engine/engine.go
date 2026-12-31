@@ -82,6 +82,7 @@ type Engine struct {
 	coordSince, coordStable, holdSince, depsOff           time.Time
 	depFailedFrom                                         time.Time
 	adoptWait, roleWaitLogged                             map[string]int
+	otherClaims                                           map[string]claimReading
 	sweeping, baseSyncDue, baseSyncing, conflictDue       bool
 	conflictScanning, resuming, qaFullWarned, coordSeen   bool
 	trackerOK, saveWarned, draining                       bool

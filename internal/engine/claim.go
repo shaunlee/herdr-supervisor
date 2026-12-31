@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -190,7 +191,7 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 			return false, tracker.Claim{}, 0, &assignedError{who}
 		}
 	}
-	if !e.stillWanted(w.name, "worker") {
+	if !e.stillAssigned(w.name) {
 		return false, tracker.Claim{}, 0, errSpawnCancelled
 	}
 	if err := cl.Assign(ctx, "issue", key); err != nil {
@@ -200,7 +201,7 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 	c := e.claimWith(w, "active", "", supersedes)
 	c.Beat, c.Status = e.Now().UTC().Format(time.RFC3339), "working"
 	e.mu.Unlock()
-	if !e.stillWanted(w.name, "worker") {
+	if !e.stillAssigned(w.name) {
 		return false, tracker.Claim{}, 0, errSpawnCancelled
 	}
 	e.mu.Lock()
@@ -354,12 +355,14 @@ func (e *Engine) syncClaim(ctx context.Context, cl tracker.Claimer, hb *heartbea
 	return true
 }
 
+func prKey(pr int) string { return strconv.Itoa(pr) }
+
 func (e *Engine) claimPR(ctx context.Context, pr int, w who, note string) error {
 	cl := e.claimer()
 	if cl == nil || pr <= 0 {
 		return nil
 	}
-	key := fmt.Sprint(pr)
+	key := prKey(pr)
 	if !e.stillWanted(w.name, "reviewer") {
 		return errSpawnCancelled
 	}
@@ -373,6 +376,13 @@ func (e *Engine) claimPR(ctx context.Context, pr int, w who, note string) error 
 	if !e.stillWanted(w.name, "reviewer") {
 		return errSpawnCancelled
 	}
+	e.mu.Lock()
+	if e.St.PRClaims == nil {
+		e.St.PRClaims = map[int]bool{}
+	}
+	e.St.PRClaims[pr] = true
+	e.save()
+	e.mu.Unlock()
 	if err := cl.Comment(ctx, "pr", key, tracker.FormatClaim(c)); err != nil {
 		return fmt.Errorf("claim comment on PR #%d: %v", pr, err)
 	}

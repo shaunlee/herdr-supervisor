@@ -146,14 +146,10 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	e.mu.Unlock()
 
 	if slot == "worker" && p.item.Kind == state.KindIssue && p.item.Phase != state.PhaseCleanup && e.claimer() != nil {
-		won, owner, mine, err := e.claimIssue(ctx, p.item.Key, who{name, p.role, p.session, p.kind, p.model, p.effort}, p.item.Takeover, p.item.Priority || p.item.Takeover != "")
-		if won && mine > 0 {
-			e.mu.Lock()
-			if it := e.St.Items[p.item.ID]; it != nil {
-				it.ClaimComment, it.ClaimAgent, it.ClaimRole, it.ClaimSession, it.LastBeat = mine, name, p.role, p.session, e.Now()
-				it.ClaimSupersede, it.ClaimModel, it.ClaimSynced, it.ClaimCLI, it.ClaimEffort = p.item.Takeover, p.model, true, p.kind, p.effort
-			}
-			e.mu.Unlock()
+		w := who{name, p.role, p.session, p.kind, p.model, p.effort}
+		won, owner, mine, err := e.claimIssue(ctx, p.item.Key, w, p.item.Takeover, p.item.Priority || p.item.Takeover != "")
+		if won {
+			e.recordClaim(p.item.ID, w, mine, p.item.Takeover)
 		}
 		var ae *assignedError
 		var ue *unconfirmedError
@@ -180,6 +176,20 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			e.logf("claim issue #%s: %v (solo mode: continuing)", p.item.Key, err)
 		case !won:
 			e.lostClaim(name, prevPhase, p.item.ID, owner)
+			return
+		}
+	}
+	if slot == "reviewer" && p.item.Kind == state.KindIssue && e.claimer() != nil {
+		held, owner, err := e.holdIssue(ctx, p)
+		switch {
+		case errors.Is(err, errSpawnCancelled):
+			e.deferSpawn(name, prevPhase, "")
+			return
+		case err != nil:
+			e.deferSpawn(name, prevPhase, "claim check failed: "+err.Error())
+			return
+		case !held:
+			e.lostReview(ctx, name, prevPhase, p.item.ID, owner)
 			return
 		}
 	}
@@ -386,6 +396,10 @@ func (e *Engine) stillWanted(name, slot string) bool {
 	return e.wantedLocked(name, slot)
 }
 
+func (e *Engine) stillAssigned(name string) bool {
+	return e.stillWanted(name, "worker") || e.stillWanted(name, "reviewer")
+}
+
 func (e *Engine) wantedLocked(name, slot string) bool {
 	a := e.St.Agents[name]
 	if a == nil {
@@ -434,11 +448,15 @@ func (e *Engine) lostClaim(name, prevPhase, itemID string, owner tracker.Claim) 
 	defer e.mu.Unlock()
 	defer e.save()
 	if it := e.St.Items[itemID]; it != nil {
-		it.Foreign, it.OwnerChecked = toForeign(owner, e.Now()), e.Now()
-		e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
-			"Issue #%s is already claimed by %s; leaving it to them. If that claim goes stale, you will be asked whether to take it over.",
-			it.Key, describeForeign(it.Foreign)), false)
+		e.leaveTo(it, owner)
 	}
+}
+
+func (e *Engine) leaveTo(it *state.Item, owner tracker.Claim) {
+	it.Foreign, it.OwnerChecked = toForeign(owner, e.Now()), e.Now()
+	e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
+		"Issue #%s is already claimed by %s; leaving it to them. If that claim goes stale, you will be asked whether to take it over.",
+		it.Key, describeForeign(it.Foreign)), false)
 }
 
 func (e *Engine) deferSpawn(name, prevPhase, reason string) {

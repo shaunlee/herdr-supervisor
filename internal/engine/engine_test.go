@@ -364,6 +364,7 @@ type claimTracker struct {
 	nextID   int64
 	comments map[string][]tracker.Comment // "issue/1", "pr/10"
 	edits    int
+	editErr  error // EditComment fails
 	assigned []string
 	// beforeReread, if set, runs right after a comment is posted (simulate races)
 	afterComment func(kind, key string)
@@ -421,6 +422,9 @@ func (c *claimTracker) Comment(_ context.Context, kind, key, body string) error 
 func (c *claimTracker) EditComment(_ context.Context, kind, key string, id int64, body string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.editErr != nil {
+		return c.editErr
+	}
 	cs := c.comments[kind+"/"+key]
 	for i := range cs {
 		if cs[i].ID == id {
