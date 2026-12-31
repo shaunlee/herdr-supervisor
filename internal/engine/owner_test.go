@@ -941,11 +941,17 @@ func TestOutageBetweenConfirmationReadsEndsTheClaim(t *testing.T) {
 		ct.readErr = errors.New("comments: 500")
 		ct.onComments = func(string, string) {
 			if reads++; reads == 1 {
-				time.AfterFunc(20*time.Millisecond, func() { // offline and online again during the wait
+				go func() { // offline and online again during the wait
+					for failed := false; !failed; time.Sleep(time.Millisecond) {
+						x.e.mu.Lock()
+						failed = x.e.owners["1"].fails > 0
+						x.e.mu.Unlock()
+					}
+					time.Sleep(20 * time.Millisecond) // past the check after the read
 					x.e.mu.Lock()
-					defer x.e.mu.Unlock()
 					x.e.offlineGen++
-				})
+					x.e.mu.Unlock()
+				}()
 			}
 		}
 	}
@@ -953,5 +959,114 @@ func TestOutageBetweenConfirmationReadsEndsTheClaim(t *testing.T) {
 	x.e.Wait()
 	if reads != 1 {
 		t.Fatalf("%d reads: read again after the outage", reads)
+	}
+}
+
+// Our issue waits for its PR's claims; then the PR drops off the list.
+func TestUnlistedPRStillKeepsTheCoderAway(t *testing.T) {
+	for _, tries := range []int{1, claimReadTries} { // before and after the question
+		for _, lookup := range []error{nil, errors.New("PR: 500")} {
+			x := newHarness(t, nil)
+			ct := withClaims(x)
+			openIssue(x, "1")
+			x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", Author: "shaun"}
+			ct.readErr = errors.New("comments: 500")
+			for range tries {
+				x.reconcile()
+			}
+			x.tr.prHidden, x.tr.prErr = map[int]bool{10: true}, map[int]error{10: lookup}
+			if tries == claimReadTries { // restarted: only what is saved is left
+				x.e.adoptWait, x.e.owners, x.e.prTried = nil, nil, nil
+			}
+			for range 3 {
+				x.reconcile()
+			}
+			if len(x.h.startArgs) != 0 {
+				t.Fatalf("tries %d, lookup %v: started %v", tries, lookup, x.h.startArgs)
+			}
+			ct.readErr, x.tr.prErr = nil, nil
+			x.c.add(6 * time.Minute)
+			x.reconcile()
+			x.reconcile()
+			it := x.e.St.Items["issue-1"]
+			if it.PR != 10 || it.Reviewer == "" || it.Worker != "" || len(x.e.St.UnreadableMsgs) != 0 {
+				t.Fatalf("PR not taken up once the claims can be read: %+v", it)
+			}
+		}
+	}
+}
+
+func TestHeldExternalReviewEndsWithItsPR(t *testing.T) {
+	for _, end := range []string{"closed", "merged"} {
+		x, ct, reviewer := externalInReview(t)
+		x.e.GoOffline()
+		ct.onComments = func(kind, _ string) {
+			ct.mu.Lock()
+			defer ct.mu.Unlock()
+			ct.readErr = nil
+			if kind == "issue" { // for good: the issue is gone
+				ct.readErr = errors.New("issue: 404")
+			}
+		}
+		if _, err := x.e.GoOnline(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+		if !x.e.St.OwnerWait["pr-10"] {
+			t.Fatal("setup: not held")
+		}
+		x.tr.prs[10].State = end
+		for range 3 {
+			x.reconcile()
+			x.c.add(mergeReportWait + time.Minute)
+		}
+		x.reconcile()
+		x.reconcile()
+		if x.e.St.Agents[reviewer] != nil || len(x.e.St.OwnerWait) != 0 {
+			t.Fatalf("%s: agents %v, waits %v", end, x.e.St.Agents, x.e.St.OwnerWait)
+		}
+		if cs := tracker.ParseClaims(ct.comments["pr/10"]); cs[0].State != "released" {
+			t.Fatalf("%s: PR claim: %+v", end, cs)
+		}
+	}
+}
+
+type slowPRs struct {
+	*claimTracker
+	slow  map[int]bool
+	calls []int
+	onGet func()
+}
+
+func (s *slowPRs) GetPR(ctx context.Context, n int) (tracker.PR, error) {
+	s.calls = append(s.calls, n)
+	if s.onGet != nil {
+		s.onGet()
+	}
+	if s.slow[n] {
+		<-ctx.Done()
+		return tracker.PR{}, ctx.Err()
+	}
+	return tracker.PR{Number: n, State: "open"}, nil
+}
+
+func TestPRLookupsTakeTurnsAndStopOffline(t *testing.T) {
+	x := newHarness(t, nil)
+	st := &slowPRs{claimTracker: withClaims(x), slow: map[int]bool{10: true, 11: true}}
+	x.e.Tracker = st
+	oldRead, oldBudget := claimReadLimit, trackerBudget
+	claimReadLimit, trackerBudget = 20*time.Millisecond, 30*time.Millisecond
+	defer func() { claimReadLimit, trackerBudget = oldRead, oldBudget }()
+	got := false
+	for range 2 {
+		_, ok := x.e.lookUpPRs(context.Background(), []int{10, 11, 12}, 0)[12]
+		got = got || ok
+	}
+	if !got {
+		t.Fatalf("the quick PR never had its turn: %v", st.calls)
+	}
+	st.slow, st.calls, st.onGet = nil, nil, func() { x.e.GoOffline() }
+	x.e.lookUpPRs(context.Background(), []int{10, 11, 12}, 0)
+	if len(st.calls) != 1 {
+		t.Fatalf("went on offline: %v", st.calls)
 	}
 }

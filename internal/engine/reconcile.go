@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,8 +62,15 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	}
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
+	view := prsOfPass{open: prs}
 	if ierr == nil && perr == nil {
-		e.followPRs(ctx, prs)
+		view = e.completePRs(ctx, prs)
+		prs = view.open
+		e.mu.Lock()
+		if !e.offlineLocked() {
+			e.followPRs(view)
+		}
+		e.mu.Unlock()
 		e.readOwners(ctx, prs)
 		e.settlePRClaims(ctx)
 	}
@@ -95,7 +103,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.syncIssues(ctx, issues, now)
 		e.St.RoleChosenKept = true
 		e.giveUpOthersWork(ctx)
-		e.syncPRs(ctx, prs, now)
+		e.syncPRs(ctx, view, now)
 		e.retryCloses(ctx)
 		e.settleClaims(ctx)
 		e.qaTriggers(ctx, issues)
@@ -369,7 +377,8 @@ func (e *Engine) retire(ctx context.Context, it *state.Item, why string) {
 	e.finish(ctx, it)
 }
 
-func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
+func (e *Engine) syncPRs(ctx context.Context, view prsOfPass, now time.Time) {
+	prs := view.open
 	openPR, linked := map[int]tracker.PR{}, map[int]*state.Item{}
 	for _, p := range prs {
 		openPR[p.Number] = p
@@ -379,7 +388,15 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			linked[it.PR] = it
 		}
 	}
-	e.adoptWait = map[string]int{}
+	maps.DeleteFunc(e.adoptWait, func(_ string, pr int) bool { return !view.unknown[pr] })
+	if e.adoptWait == nil {
+		e.adoptWait = map[string]int{}
+	}
+	for key, q := range e.St.UnreadableMsgs { // known from before a restart
+		if view.unknown[q.PR] {
+			e.adoptWait["issue-"+key] = q.PR
+		}
+	}
 	for _, p := range prs {
 		if li := linked[p.Number]; li != nil || p.Draft {
 			if li != nil && li.Kind == state.KindPR {
@@ -452,9 +469,12 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 		if _, ok := openPR[it.PR]; ok || !(conflictPhases[it.Phase] || it.Phase == state.PhaseChoosing) {
 			continue
 		}
-		p, err := e.Tracker.GetPR(ctx, it.PR)
-		if err != nil {
-			continue
+		p, known := view.ended[it.PR]
+		if !known {
+			var err error
+			if p, err = e.Tracker.GetPR(ctx, it.PR); err != nil {
+				continue
+			}
 		}
 		switch p.State {
 		case "merged":

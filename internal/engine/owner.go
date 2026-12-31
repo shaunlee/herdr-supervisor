@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -262,71 +263,110 @@ func unlinkedExternal(it *state.Item) bool {
 	return it.Active() && it.Kind == state.KindPR && it.ForIssue == "" && !it.Priority && it.Worker == ""
 }
 
-// lookUpPRs gets the PRs one by one. One it could not get is left out: a PR
-// missing from the open list can be closed, or past the list's limit.
-func (e *Engine) lookUpPRs(ctx context.Context, numbers []int) []tracker.PR {
+func prOpen(p tracker.PR) bool { return p.State != "closed" && p.State != "merged" }
+
+// lookUpPRs gets the PRs one by one, the one tried longest ago first. One it
+// could not get is left out.
+func (e *Engine) lookUpPRs(ctx context.Context, numbers []int, gen int) map[int]tracker.PR {
 	ctx, cancel := context.WithTimeout(ctx, trackerBudget)
 	defer cancel()
-	var found []tracker.PR
+	e.mu.Lock()
+	tried := map[int]int{}
 	for _, n := range numbers {
-		p, err := e.Tracker.GetPR(ctx, n)
+		tried[n] = e.prTried[n]
+	}
+	e.prTried = tried
+	order := maps.Clone(tried)
+	e.mu.Unlock()
+	numbers = slices.SortedFunc(maps.Keys(order), func(a, b int) int { return cmp.Or(cmp.Compare(order[a], order[b]), cmp.Compare(a, b)) })
+	found := map[int]tracker.PR{}
+	for _, n := range numbers {
+		if ctx.Err() != nil || !e.sameNetwork(gen) {
+			break
+		}
+		e.mu.Lock()
+		e.ownerTicket++
+		tried[n] = e.ownerTicket
+		e.mu.Unlock()
+		one, done := context.WithTimeout(ctx, claimReadLimit)
+		p, err := e.Tracker.GetPR(one, n)
+		done()
 		if err != nil {
 			e.logf("looking up PR #%d: %v", n, err)
 			continue
 		}
 		p.Number = n
-		found = append(found, p)
+		found[n] = p
 	}
 	return found
 }
 
-// followPRs brings what we keep about open PRs up to date: the issue each
-// external PR's branch names, and the questions about unreadable claims.
-func (e *Engine) followPRs(ctx context.Context, open []tracker.PR) {
+// prsOfPass is the one answer of a reconcile to which PRs are open. A PR
+// missing from the tracker's list can be closed, or past the list's limit.
+type prsOfPass struct {
+	open    []tracker.PR
+	ended   map[int]tracker.PR // looked up: closed or merged
+	unknown map[int]bool       // not listed, and could not be looked up
+}
+
+// completePRs looks up the PRs something here waits for that are not listed.
+func (e *Engine) completePRs(ctx context.Context, listed []tracker.PR) prsOfPass {
+	v := prsOfPass{open: listed, ended: map[int]tracker.PR{}, unknown: map[int]bool{}}
 	if e.claimer() == nil {
-		return
+		return v
 	}
-	listed := map[int]bool{}
-	for _, p := range open {
-		listed[p.Number] = true
-	}
-	var missing []int
 	e.mu.Lock()
-	gen := e.offlineGen
+	gen, missing := e.offlineGen, []int{}
 	for _, it := range e.St.Items {
-		if unlinkedExternal(it) && !listed[it.PR] {
+		if unlinkedExternal(it) || it.Active() && it.Kind == state.KindPR && e.St.OwnerWait[it.ID] {
 			missing = append(missing, it.PR)
 		}
 	}
 	for _, q := range e.St.UnreadableMsgs {
-		if !listed[q.PR] {
-			missing = append(missing, q.PR)
-		}
+		missing = append(missing, q.PR)
+	}
+	for _, pr := range e.adoptWait {
+		missing = append(missing, pr)
 	}
 	e.mu.Unlock()
-	slices.Sort(missing)
-	looked := e.lookUpPRs(ctx, slices.Compact(missing))
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.offlineLocked() || e.offlineGen != gen {
+	missing = slices.DeleteFunc(missing, func(n int) bool {
+		return slices.ContainsFunc(listed, func(p tracker.PR) bool { return p.Number == n })
+	})
+	found := e.lookUpPRs(ctx, missing, gen)
+	v.open = slices.Clone(listed)
+	for _, n := range slices.Compact(slices.Sorted(slices.Values(missing))) {
+		switch p, ok := found[n]; {
+		case !ok:
+			v.unknown[n] = true
+		case prOpen(p):
+			v.open = append(v.open, p)
+		default:
+			v.ended[n] = p
+		}
+	}
+	return v
+}
+
+// followPRs brings what we keep about open PRs up to date: the issue each
+// external PR's branch names, and the questions about unreadable claims.
+func (e *Engine) followPRs(v prsOfPass) {
+	if e.claimer() == nil {
 		return
 	}
-	closed := map[int]bool{}
-	for _, p := range slices.Concat(open, looked) {
-		closed[p.Number] = p.State == "closed" || p.State == "merged"
-		it := e.St.Items["pr-"+prKey(p.Number)]
-		if it == nil || it.Kind != state.KindPR {
-			continue
+	for _, p := range v.open {
+		if it := e.St.Items["pr-"+prKey(p.Number)]; it != nil && it.Kind == state.KindPR {
+			if it.ForIssue, _ = issueOfBranch(p); it.ForIssue == "" {
+				delete(e.St.OwnerWait, it.ID) // no issue, no owner to wait for
+			}
 		}
-		if !closed[p.Number] {
-			it.ForIssue, _ = issueOfBranch(p)
-		}
-		if closed[p.Number] || it.ForIssue == "" {
-			delete(e.St.OwnerWait, it.ID) // no owner to wait for
+	}
+	for n := range v.ended {
+		if it := e.St.Items["pr-"+prKey(n)]; it != nil && it.Kind == state.KindPR {
+			delete(e.St.OwnerWait, it.ID)
 		}
 	}
 	for key, q := range e.St.UnreadableMsgs {
-		if closed[q.PR] {
+		if _, ended := v.ended[q.PR]; ended {
 			e.settleUnreadable(key, "the PR is no longer open")
 		}
 	}
@@ -341,26 +381,25 @@ func (e *Engine) linkBeforeOnline(ctx context.Context) {
 	}
 	var numbers []int
 	e.mu.Lock()
+	gen := e.offlineGen
 	for _, it := range e.St.Items {
 		if unlinkedExternal(it) && it.Reviewer != "" {
 			numbers = append(numbers, it.PR)
 		}
 	}
 	e.mu.Unlock()
-	open := map[int]tracker.PR{}
-	for _, p := range e.lookUpPRs(ctx, numbers) {
-		if p.State != "closed" && p.State != "merged" {
-			open[p.Number] = p
-		}
-	}
+	found := e.lookUpPRs(ctx, numbers, gen)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.offlineGen != gen {
+		return
+	}
 	for _, n := range numbers {
 		it := e.St.Items["pr-"+prKey(n)]
 		if it == nil {
 			continue
 		}
-		if p, ok := open[n]; ok {
+		if p, ok := found[n]; ok && prOpen(p) {
 			it.ForIssue, _ = issueOfBranch(p)
 			continue
 		}
