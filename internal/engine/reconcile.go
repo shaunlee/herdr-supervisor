@@ -62,9 +62,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
 	if ierr == nil && perr == nil {
-		e.mu.Lock()
-		e.linkExternals(prs)
-		e.mu.Unlock()
+		e.followPRs(ctx, prs)
 		e.readOwners(ctx, prs)
 		e.settlePRClaims(ctx)
 	}

@@ -816,27 +816,115 @@ func TestUnreadableQuestionFollowsItsPR(t *testing.T) {
 
 // State saved offline by a version that did not note the issue.
 func TestOnlineWithExternalItemFromOlderVersion(t *testing.T) {
-	for _, list := range []error{nil, errors.New("PR list: 500")} {
-		x, ct, reviewer := externalInReview(t)
-		x.h.setStatus(reviewer, "idle")
-		x.poll()
-		prompts := x.h.promptCount(reviewer)
-		x.e.GoOffline()
-		x.e.St.Items["pr-10"].ForIssue, x.e.owners = "", nil
-		ct.add("issue", "1", "shaun", otherClaim(x))
-		x.tr.prListErr = list
-		x.c.add(time.Minute)
-		if _, err := x.e.GoOnline(context.Background(), false); err != nil {
-			t.Fatal(err)
-		}
-		if x.h.promptCount(reviewer) != prompts {
-			t.Fatalf("told to go on: %s", x.h.lastPrompt(reviewer))
-		}
-		x.tr.prListErr = nil
+	for _, tc := range []struct {
+		name         string
+		hidden, fail bool
+		state        string // of the PR once sup is online
+		branch       string
+		kept         bool // the review goes on
+	}{
+		{name: "claimed", state: "open", branch: "sup/issue-1"},
+		{name: "claimed, past the list limit", hidden: true, state: "open", branch: "sup/issue-1"},
+		{name: "claimed, looked up later", fail: true, state: "open", branch: "sup/issue-1"},
+		{name: "closed", state: "closed", branch: "sup/issue-1"},
+		{name: "merged", state: "merged", branch: "sup/issue-1"},
+		{name: "closed before it could be looked up", fail: true, state: "closed", branch: "sup/issue-1"},
+		{name: "merged before it could be looked up", fail: true, state: "merged", branch: "sup/issue-1"},
+		{name: "names no issue", state: "open", branch: "feature", kept: true},
+		{name: "names no issue, looked up later", fail: true, hidden: true, state: "open", branch: "feature", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x, ct, reviewer := externalInReview(t)
+			x.h.setStatus(reviewer, "idle")
+			x.poll()
+			prompts := x.h.promptCount(reviewer)
+			x.e.GoOffline()
+			x.e.St.Items["pr-10"].ForIssue, x.e.owners = "", nil
+			ct.add("issue", "1", "shaun", otherClaim(x))
+			x.tr.prs[10].HeadRef = tc.branch
+			x.tr.prHidden = map[int]bool{10: tc.hidden}
+			if tc.fail {
+				x.tr.prErr = map[int]error{10: errors.New("PR: 500")}
+			} else {
+				x.tr.prs[10].State = tc.state
+			}
+			x.c.add(time.Minute)
+			if _, err := x.e.GoOnline(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+			if told := x.h.promptCount(reviewer) != prompts; told != (tc.kept && !tc.fail) {
+				t.Fatalf("told to go on: %v", told)
+			}
+			x.tr.prErr, x.tr.prs[10].State = nil, tc.state
+			for range 2 {
+				x.reconcile()
+				x.c.add(mergeReportWait + time.Minute)
+			}
+			x.reconcile()
+			if kept := x.e.St.Agents[reviewer] != nil; kept != tc.kept || len(x.e.St.OwnerWait) != 0 {
+				t.Fatalf("reviewer kept: %v, waits %v", kept, x.e.St.OwnerWait)
+			}
+			if !tc.kept {
+				x.reconcile()
+				x.reconcile()
+				if cs := ct.claims("pr", "10"); cs[0].State != "released" {
+					t.Fatalf("PR claim: %+v", cs)
+				}
+			}
+		})
+	}
+}
+
+func TestUnreadableQuestionStaysWhileThePRIsOnlyUnlisted(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	theirPR(x, ct, "alice")
+	ct.readErr = errors.New("tracker down")
+	for range claimReadTries {
 		x.reconcile()
+	}
+	x.tr.prHidden = map[int]bool{10: true}
+	x.reconcile()
+	x.tr.prHidden = nil
+	x.reconcile()
+	if q := msgsWith(x, state.MsgQuestion, "cannot be read"); len(q) != 1 || !q[0].Closed.IsZero() {
+		t.Fatalf("want the one question, still open: %+v", q)
+	}
+}
+
+func TestClaimConfirmationEndsAcrossAnOutage(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	openIssue(x, "1")
+	old := claimRetryDelay
+	claimRetryDelay = 0
+	defer func() { claimRetryDelay = old }()
+	reads := 0
+	ct.afterComment = func(string, string) {
+		ct.onComments = func(string, string) {
+			if reads++; reads == 1 {
+				ct.readErr = errors.New("comments: 500")
+				x.e.mu.Lock()
+				x.e.offlineGen++ // offline and online again
+				x.e.mu.Unlock()
+			}
+		}
+	}
+	x.e.Reconcile(context.Background())
+	x.e.Wait()
+	if reads != 1 || len(x.e.St.Agents) != 0 {
+		t.Fatalf("%d reads, agents %v", reads, x.e.St.Agents)
+	}
+}
+
+func TestExternalPROnAnyOtherBranchIsReviewed(t *testing.T) {
+	for _, branch := range []string{"feature", "sup/adhoc-1", "sup/issue-"} {
+		x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs = true })
+		withClaims(x)
+		x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: branch, Author: "alice"}
 		x.reconcile()
-		if x.e.St.Agents[reviewer] != nil || len(x.e.St.OwnerWait) != 0 {
-			t.Fatalf("list error %v: agents %v, waits %v", list, x.e.St.Agents, x.e.St.OwnerWait)
+		if it := x.e.St.Items["pr-10"]; it == nil || it.Reviewer == "" || it.ForIssue != "" {
+			t.Fatalf("%s: %+v", branch, it)
 		}
 	}
 }

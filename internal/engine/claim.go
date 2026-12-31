@@ -242,7 +242,9 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 			case <-time.After(claimRetryDelay):
 			}
 		}
-		claims, is, err = e.issueClaims(ctx, cl, key)
+		if e.sameNetwork(gen) {
+			claims, is, err = e.issueClaims(ctx, cl, key)
+		}
 		if !e.sameNetwork(gen) { // our claim is settled once sup is online
 			return false, tracker.Claim{}, 0, errSpawnCancelled
 		}
