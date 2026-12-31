@@ -28,7 +28,7 @@ The sup that owns a claim edits its comment in place every 10 minutes as a heart
 
 Every claim comment is checked against the local state when it is written. There are still gaps between writing and the network: the issue closes while the comment is on its way, `released` lands before `active`, the tracker refuses a write for a moment. So before it posts an `active` claim, sup records the issue in its state. On every reconcile while it is online and the tracker can be read, sup looks at each recorded issue it is no longer working on (finished, retired, closed, or now someone else's) and reads its claim comments. If the latest one from this machine still says `active`, sup posts `released`, reads it back on the next pass, and only then drops the issue from the list. Items still being worked on are left to their own heartbeats and completion; nothing is written while offline.
 
-PR claims are settled the same way, by editing the claim comment itself. Versions before this one never released them, so an `active` claim on a PR says nothing about who works on it: only the claim on the issue counts.
+PR claims are settled the same way, by editing the claim comment itself. Only the reviewer's own comment is edited, and text written below the claim is kept. Older versions never released them, so an `active` claim on a PR says nothing about who works on it: only the claim on the issue counts.
 
 ### Heartbeats
 
@@ -49,6 +49,8 @@ A sup whose item was taken over with `sup takeover` checks the claims again ever
 ### Another sup's PRs and issues
 
 A PR on a branch `sup/issue-N` belongs to the sup that holds the claim on issue N. While that claim is alive, sup neither adopts nor reviews the PR (`review_external_prs` included) and asks nothing about it. An issue of ours that depends on such an issue simply waits. Once the claim is released or its heartbeat stops, the coordinator is asked as usual. A PR on any other branch can't be matched to an issue, so it is always asked about.
+
+Who holds an issue is read again whenever a PR shows up on its branch, every `timing.owner_check`, and right before a reviewer starts. If another sup turns out to hold it, a review that already runs is stopped too. While the claims can't be read, sup waits, and after three failed reads tells the coordinator once. A reviewer started by hand with `sup spawn reviewer --pr N` on a PR that isn't one of the team's own goes ahead regardless.
 
 ### Which claims are trusted
 

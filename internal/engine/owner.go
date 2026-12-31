@@ -1,0 +1,415 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
+)
+
+// Who works on an issue has one answer: ownerOf. It comes from the last read
+// of the issue's claims, and issueClaims is the only place that records one.
+// Adopting a PR, starting a reviewer, giving work up, asking about a PR and
+// waiting for a dependency all go by it.
+
+type ownership int
+
+const (
+	ownerUnknown ownership = iota
+	ownerNone
+	ownerUs
+	ownerOther
+)
+
+const claimReadTries = 3
+
+// Poll and the heartbeats wait for the pass these reads run in: each read and
+// the whole batch are bounded.
+var (
+	claimReadLimit = 10 * time.Second
+	trackerBudget  = 20 * time.Second
+)
+
+type ownerRecord struct {
+	ticket int // of the last read tried
+	done   int // of the read this came from: one started earlier does not overwrite it
+	tried  time.Time
+	read   bool
+	fails  int
+	err    error
+	owner  *tracker.Claim
+	prs    map[int]bool // the open PRs of its branch when it was read
+}
+
+func (e *Engine) ownerRec(key string) *ownerRecord {
+	r := e.owners[key]
+	if r == nil {
+		if e.owners == nil {
+			e.owners = map[string]*ownerRecord{}
+		}
+		r = &ownerRecord{}
+		e.owners[key] = r
+	}
+	return r
+}
+
+func (e *Engine) startOwnerRead(key string) (ticket, gen int) {
+	e.ownerTicket++
+	r := e.ownerRec(key)
+	r.ticket, r.tried = e.ownerTicket, e.Now()
+	return e.ownerTicket, e.offlineGen
+}
+
+// recordOwner keeps what a read of the claims said, unless sup went offline
+// or a later read started meanwhile.
+func (e *Engine) recordOwner(key string, ticket, gen int, claims []tracker.Claim, err error) {
+	r := e.ownerRec(key)
+	if e.offlineGen != gen || ticket <= r.done || e.login == "" {
+		return
+	}
+	r.done = ticket
+	if err != nil {
+		r.fails, r.err = r.fails+1, err
+		return
+	}
+	r.read, r.fails, r.err, r.owner = true, 0, nil, nil
+	if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok {
+		r.owner = &owner
+	}
+	e.claimsReadable(key)
+}
+
+func (e *Engine) ownerOf(key string) (ownership, tracker.Claim) {
+	r := e.owners[key]
+	if r == nil || !r.read {
+		if it := e.activeIssue(key); it != nil && it.Foreign != nil { // known from before a restart
+			return ownerOther, tracker.Claim{Instance: it.Foreign.Instance, At: it.Foreign.At, BeatAt: it.Foreign.Beat}
+		}
+		return ownerUnknown, tracker.Claim{}
+	}
+	switch {
+	case r.owner == nil:
+		return ownerNone, tracker.Claim{}
+	case r.owner.Instance == e.St.Instance:
+		return ownerUs, *r.owner
+	}
+	return ownerOther, *r.owner
+}
+
+func (e *Engine) claimAlive(c tracker.Claim) bool {
+	if c.BeatAt.IsZero() { // written by a version without heartbeats
+		return e.Now().Sub(c.At) < e.Cfg.Timing.StaleClaim.Duration
+	}
+	return e.Now().Sub(c.BeatAt) <= e.Cfg.Timing.HeartbeatTimeout.Duration
+}
+
+func (e *Engine) workedElsewhere(key string) bool {
+	who, c := e.ownerOf(key)
+	return who == ownerOther && e.claimAlive(c)
+}
+
+func issueOfBranch(p tracker.PR) (string, bool) {
+	if p.CrossRepo {
+		return "", false
+	}
+	return strings.CutPrefix(p.HeadRef, "sup/issue-")
+}
+
+func (e *Engine) activeIssue(key string) *state.Item {
+	if it := e.St.Items["issue-"+key]; it != nil && it.Active() {
+		return it
+	}
+	return nil
+}
+
+// issueToReview names the issue whose owner decides about a reviewer for this
+// item: none for an external PR a human started a reviewer on.
+func issueToReview(it *state.Item) string {
+	switch {
+	case it.Kind == state.KindIssue:
+		return it.Key
+	case yields(it):
+		return it.ForIssue
+	}
+	return ""
+}
+
+func yields(it *state.Item) bool {
+	return it.Kind == state.KindPR && it.ForIssue != "" && !it.Priority && it.Worker == ""
+}
+
+// ---- reading ----
+
+// issuesToRead returns the issues whose owner matters though claimChecks does
+// not look at them, with the open PRs of their branch.
+func (e *Engine) issuesToRead(prs []tracker.PR) map[string][]int {
+	keys := map[string][]int{}
+	for _, it := range e.St.Items {
+		if !it.Active() {
+			continue
+		}
+		for _, ref := range it.BlockedBy {
+			if key, here := strings.CutPrefix(ref, "#"); here && e.activeIssue(key) == nil {
+				keys[key] = nil
+			}
+		}
+	}
+	for _, p := range prs {
+		key, ok := issueOfBranch(p)
+		if !ok || p.Draft {
+			continue
+		}
+		if it := e.activeIssue(key); it == nil || it.Foreign == nil && it.PR != p.Number {
+			keys[key] = append(keys[key], p.Number)
+		}
+	}
+	return keys
+}
+
+func (e *Engine) ownerReadDue(r *ownerRecord, prs []int) bool {
+	if r == nil || r.tried.IsZero() || e.Now().Sub(r.tried) >= e.Cfg.Timing.OwnerCheck.Duration {
+		return true
+	}
+	if !r.read {
+		return r.fails < claimReadTries
+	}
+	return slices.ContainsFunc(prs, func(n int) bool { return !r.prs[n] })
+}
+
+func (e *Engine) stillOnline(gen int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.offlineLocked() && e.offlineGen == gen
+}
+
+// readOwners reads the tracker, so it runs without e.mu. The issue tried
+// longest ago goes first: one that never answers does not starve the others.
+func (e *Engine) readOwners(ctx context.Context, prs []tracker.PR) {
+	cl := e.claimer()
+	if cl == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, trackerBudget)
+	defer cancel()
+	e.mu.Lock()
+	keys, gen, known := e.issuesToRead(prs), e.offlineGen, e.login != ""
+	for key := range e.owners {
+		if _, needed := keys[key]; !needed && e.activeIssue(key) == nil {
+			delete(e.owners, key)
+		}
+	}
+	var due []string
+	tickets := map[string]int{}
+	for key, open := range keys {
+		r := e.owners[key]
+		if !e.ownerReadDue(r, open) {
+			continue
+		}
+		if r != nil {
+			tickets[key] = r.ticket
+			if slices.ContainsFunc(open, func(n int) bool { return !r.prs[n] }) {
+				r.read = false // what it said before this PR was opened does not count
+			}
+		}
+		due = append(due, key)
+	}
+	e.mu.Unlock()
+	if !known {
+		return
+	}
+	slices.SortFunc(due, func(a, b string) int { return cmp.Or(cmp.Compare(tickets[a], tickets[b]), keyOrder(a, b)) })
+	for _, key := range due {
+		if ctx.Err() != nil || !e.stillOnline(gen) {
+			return
+		}
+		one, done := context.WithTimeout(ctx, claimReadLimit)
+		_, _, err := e.issueClaims(one, cl, key)
+		done()
+		if err != nil {
+			e.logf("reading the claims on issue #%s: %v", key, err)
+			continue
+		}
+		e.mu.Lock()
+		if r := e.owners[key]; r != nil && r.read {
+			r.prs = map[int]bool{}
+			for _, n := range keys[key] {
+				r.prs[n] = true
+			}
+		}
+		e.mu.Unlock()
+	}
+}
+
+// ---- acting on it ----
+
+// giveUpOthersWork leaves every item whose issue turned out to be another
+// sup's. claimChecks does the same for the items it reads itself.
+func (e *Engine) giveUpOthersWork(ctx context.Context) {
+	if e.claimer() == nil {
+		return
+	}
+	for _, it := range e.St.SortedItems() {
+		key := issueToReview(it)
+		if key == "" || !it.Active() || it.Foreign != nil || it.Phase == state.PhaseCleanup || e.St.OwnerWait[it.ID] {
+			continue
+		}
+		who, owner := e.ownerOf(key)
+		switch {
+		case who != ownerOther || owner.Instance == it.Takeover:
+		case it.Kind == state.KindPR:
+			e.leaveExternal(ctx, it)
+		case it.Worker != "" || it.Reviewer != "" || it.WorkerParked || len(it.WorkerSessions) > 0:
+			e.supersededBy(ctx, it, owner)
+		default:
+			// their PR, if it was adopted by its branch name: linked again if the issue comes back
+			it.PR, it.Phase = 0, state.PhaseQueued
+			e.leaveTo(it, owner)
+		}
+	}
+}
+
+func (e *Engine) leaveExternal(ctx context.Context, it *state.Item) {
+	e.logf("%s: issue #%s is claimed by another sup; leaving the PR to it", it.ID, it.ForIssue)
+	if rv := e.St.Agents[it.Reviewer]; rv != nil {
+		e.release(ctx, rv, "issue claimed by another sup")
+		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("PR #%d belongs to issue #%s, which another supervisor has claimed. Our reviewer on it was released.", it.PR, it.ForIssue), false)
+	}
+	e.closeMsgs("another sup works on it", func(m *state.Message) bool { return m.ItemID == it.ID && m.NeedsReply })
+	delete(e.St.Items, it.ID)
+}
+
+type prVerdict int
+
+const (
+	prHandle prVerdict = iota // like any other PR
+	prLeave
+	prAsk
+)
+
+// judgePR decides about an open PR no item of ours holds.
+func (e *Engine) judgePR(p tracker.PR) prVerdict {
+	key, ok := issueOfBranch(p)
+	if !ok || e.claimer() == nil {
+		return prHandle
+	}
+	it := e.activeIssue(key)
+	who, owner := e.ownerOf(key)
+	switch {
+	case it != nil && it.Foreign != nil:
+		return prLeave // a claim that goes stale is asked about on the issue
+	case it != nil && (e.login == "" || it.Takeover != ""):
+		return prHandle
+	case who == ownerUnknown:
+		if it != nil && it.Worker == "" {
+			e.adoptWait[it.ID] = p.Number
+		}
+		e.askUnreadable(key, p)
+		return prLeave
+	case who != ownerOther:
+		return prHandle
+	case e.claimAlive(owner):
+		return prLeave
+	}
+	return prAsk
+}
+
+func unreadableNotice(key string) string { return "claims-unread-" + key }
+
+func (e *Engine) askUnreadable(key string, p tracker.PR) {
+	r := e.owners[key]
+	if r == nil || r.fails < claimReadTries {
+		return
+	}
+	if m := e.notice(unreadableNotice(key), 0, state.MsgQuestion, "", fmt.Sprintf(
+		"The claims on issue #%s cannot be read (%v), so nobody here touches its open PR #%d (branch %s): another sup may be working on it. It is tried again by itself. "+
+			"If that issue does not exist, start a review with `sup spawn reviewer --pr %d` or close the PR, then `sup ack <this id>`.",
+		key, r.err, p.Number, p.HeadRef, p.Number), true); m != nil {
+		if e.unreadMsgs == nil {
+			e.unreadMsgs = map[string]int{}
+		}
+		e.unreadMsgs[key] = m.ID
+	}
+}
+
+func (e *Engine) claimsReadable(key string) {
+	delete(e.St.Notices, unreadableNotice(key))
+	if id, ok := e.unreadMsgs[key]; ok {
+		delete(e.unreadMsgs, key)
+		e.closeMsgs("the claims can be read again", func(m *state.Message) bool { return m.ID == id })
+	}
+}
+
+// mayReview reads the claims once more right before a reviewer starts. The
+// issue of an item of ours is claimed first if nobody holds it, or if it is
+// being taken over. errSpawnCancelled: the issue is another sup's.
+func (e *Engine) mayReview(ctx context.Context, p spawnPlan) error {
+	key := issueToReview(&p.item)
+	if key == "" {
+		return nil
+	}
+	e.mu.Lock()
+	known := e.login != ""
+	e.mu.Unlock()
+	if !known {
+		return errNoLogin
+	}
+	_, is, err := e.issueClaims(ctx, e.claimer(), key)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	holder, owner := e.ownerOf(key)
+	wanted := e.wantedLocked(p.name, "reviewer")
+	if it := e.St.Items[p.item.ID]; holder == ownerUs && it != nil && it.Kind == state.KindIssue && it.ClaimComment == 0 {
+		it.ClaimComment, it.ClaimAgent, it.ClaimRole, it.ClaimSession, it.ClaimSynced = owner.CommentID, owner.Agent, owner.Role, owner.Session, false
+	}
+	e.mu.Unlock()
+	switch {
+	case !wanted:
+		return errSpawnCancelled
+	case holder == ownerUnknown:
+		return errors.New("the claims on issue #" + key + " are not known")
+	case holder == ownerOther && (p.item.Takeover == "" || owner.Instance != p.item.Takeover):
+		e.logf("%s does not start: issue #%s is claimed by session %s (%s@%s)", p.name, key, owner.Session, owner.Team, owner.Host)
+		return errSpawnCancelled
+	case holder == ownerUs || p.item.Kind == state.KindPR || is.State == "closed":
+		return nil
+	}
+	w := reviewClaimant(p)
+	won, _, mine, err := e.claimIssue(ctx, key, w, p.item.Takeover, true)
+	if err != nil {
+		return err
+	}
+	if !won {
+		return errSpawnCancelled
+	}
+	e.recordClaim(p.item.ID, w, mine, p.item.Takeover)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if it := e.St.Items[p.item.ID]; it != nil {
+		it.Takeover = ""
+	}
+	return nil
+}
+
+func reviewClaimant(p spawnPlan) who {
+	return who{p.name, cmp.Or(p.item.Role, "coder"), p.session, p.kind, p.model, p.effort}
+}
+
+func (e *Engine) recordClaim(itemID string, w who, comment int64, supersedes string) {
+	if comment <= 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if it := e.St.Items[itemID]; it != nil {
+		it.ClaimComment, it.ClaimAgent, it.ClaimRole, it.ClaimSession, it.LastBeat = comment, w.name, w.role, w.session, e.Now()
+		it.ClaimSupersede, it.ClaimModel, it.ClaimSynced, it.ClaimCLI, it.ClaimEffort = supersedes, w.model, true, w.cli, w.effort
+	}
+}

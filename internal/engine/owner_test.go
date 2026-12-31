@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -54,16 +55,21 @@ func TestOtherSupsPRIsLeftAlone(t *testing.T) {
 }
 
 func TestOtherSupsPRIsAskedAboutOnceItsClaimEnds(t *testing.T) {
-	x := newHarness(t, nil)
-	ct := withClaims(x)
-	theirPR(x, ct, "alice")
-	x.reconcile()
-	wantUntouched(t, x, ct)
-	x.c.add(x.e.Cfg.Timing.HeartbeatTimeout.Duration + time.Minute)
-	x.reconcile()
-	x.reconcile()
-	if q := msgsWith(x, state.MsgQuestion, "not managed by the supervisor"); len(q) != 1 {
-		t.Fatalf("heartbeat stopped, want one question: %+v", q)
+	for _, external := range []bool{false, true} {
+		x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs = external })
+		ct := withClaims(x)
+		theirPR(x, ct, "alice")
+		x.reconcile()
+		wantUntouched(t, x, ct)
+		x.c.add(x.e.Cfg.Timing.HeartbeatTimeout.Duration + time.Minute)
+		x.reconcile()
+		x.reconcile()
+		if q := msgsWith(x, state.MsgQuestion, "not managed by the supervisor"); len(q) != 1 {
+			t.Fatalf("heartbeat stopped, want one question: %+v", q)
+		}
+		if len(x.h.startArgs) != 0 {
+			t.Fatalf("reviewed without asking: %v", x.h.startArgs)
+		}
 	}
 }
 
@@ -95,14 +101,23 @@ func TestReviewerWaitsWhileClaimsCannotBeRead(t *testing.T) {
 	ct.readErr = errors.New("tracker down")
 	for range claimReadTries + 1 {
 		x.reconcile()
-		wantUntouched(t, x, ct)
+		if len(x.h.startArgs) != 0 || len(ct.claims("pr", "10")) != 0 {
+			t.Fatalf("started %v", x.h.startArgs)
+		}
 		if it := x.e.St.Items["issue-1"]; it.PR != 0 || it.Phase != state.PhaseQueued {
 			t.Fatalf("adopted before its claims were read: %+v", it)
 		}
 	}
+	q := msgsWith(x, state.MsgQuestion, "cannot be read")
+	if len(q) != 1 || !q[0].Closed.IsZero() {
+		t.Fatalf("want one open question about the unreadable claims: %+v", q)
+	}
 	ct.readErr = nil
 	x.c.add(6 * time.Minute)
 	x.reconcile()
+	if q[0].Closed.IsZero() {
+		t.Fatal("question still open though the claims can be read")
+	}
 	it := x.e.St.Items["issue-1"]
 	if it.Reviewer == "" {
 		t.Fatalf("no reviewer once the claims can be read: %+v", it)
@@ -224,13 +239,20 @@ func TestNewPRReadsTheClaimsAgain(t *testing.T) {
 		dt.deps["2"] = []tracker.Dep{{Ref: "#1", Key: "1"}}
 		x.reconcile()
 		x.reconcile()
-		if r := x.e.otherClaims["1"]; !r.read || r.other != nil {
-			t.Fatalf("setup: %+v", r)
+		if who, _ := x.e.ownerOf("1"); who != ownerNone {
+			t.Fatalf("setup: %v", who)
 		}
 		theirPR(x, ct, "alice")
+		ct.readErr = errors.New("tracker down")
+		x.reconcile() // the old reading does not stand in for one that failed
+		wantUntouched(t, x, ct)
+		if x.e.St.Items["pr-10"] != nil {
+			t.Fatal("taken as external on a reading from before the PR")
+		}
+		ct.readErr = nil
 		x.reconcile()
 		wantUntouched(t, x, ct)
-		if x.e.otherClaims["1"].other == nil {
+		if who, _ := x.e.ownerOf("1"); who != ownerOther {
 			t.Fatal("the new PR did not have the claims read again")
 		}
 	}
@@ -251,55 +273,129 @@ func TestTwoPRsOfOneBranchAreBothAskedAbout(t *testing.T) {
 	}
 }
 
-// externalOnUnreadable: PR 10 was taken as external because the claims on its
-// issue could not be read.
-func externalOnUnreadable(t *testing.T, admit *bool) (*harness, *claimTracker) {
-	t.Helper()
-	x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs = true })
-	ct := withClaims(x)
-	x.e.Admit = func() (bool, string, error) { return *admit, "no capacity", nil }
-	theirPR(x, ct, "alice")
-	ct.readErr = errors.New("tracker down")
-	for range claimReadTries {
-		x.reconcile()
+// An external PR on the branch of an issue nobody had claimed; then another
+// sup claims it. ours: whether we have an item for the issue too.
+func TestExternalPRIsLeftOnceItsIssueIsClaimed(t *testing.T) {
+	for _, ours := range []bool{false, true} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("ours=%v during=%v", ours, during), func(t *testing.T) {
+				x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs, c.Policy.AutoDispatch = true, false })
+				ct := withClaims(x)
+				admit := during
+				x.e.Admit = func() (bool, string, error) { return admit, "no capacity", nil }
+				openIssue(x, "1")
+				if !ours {
+					x.tr.issues["1"].Assignees = []string{"alice"}
+				}
+				x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", Author: "alice"}
+				x.reconcile()
+				if it := x.e.St.Items["pr-10"]; it == nil || (it.Reviewer != "") != during || (x.e.St.Items["issue-1"] != nil) != ours {
+					t.Fatalf("setup: %+v", x.e.St.Items)
+				}
+				ct.add("issue", "1", "shaun", otherClaim(x))
+				admit = true
+				if !during { // not due to be read again: the check right before the start
+					x.reconcile()
+					wantUntouched(t, x, ct)
+				}
+				x.c.add(6 * time.Minute)
+				for range 3 {
+					x.reconcile()
+				}
+				if len(x.e.St.Agents) != 0 || x.e.St.Items["pr-10"] != nil {
+					t.Fatalf("still ours to review: agents %v", x.e.St.Agents)
+				}
+				if ours && x.e.St.Items["issue-1"].Foreign == nil {
+					t.Fatal("the issue is not left to the other sup")
+				}
+				if cs := ct.claims("pr", "10"); during && (len(cs) != 1 || cs[0].State != "released") {
+					t.Fatalf("PR claim: %+v", cs)
+				}
+			})
+		}
 	}
-	if x.e.St.Items["pr-10"] == nil {
-		t.Fatal("setup: no external item")
-	}
-	return x, ct
 }
 
-func TestExternalPRYieldsOnceItsClaimIsRead(t *testing.T) {
-	t.Run("before the review", func(t *testing.T) {
-		admit := false
-		x, ct := externalOnUnreadable(t, &admit)
-		ct.readErr, admit = nil, true
-		x.reconcile() // the reading is not due yet: the check right before the start
-		x.c.add(6 * time.Minute)
-		x.reconcile()
-		wantUntouched(t, x, ct)
-		if x.e.St.Items["pr-10"] != nil {
-			t.Fatal("external item kept")
-		}
-	})
-	t.Run("during the review", func(t *testing.T) {
-		admit := true
-		x, ct := externalOnUnreadable(t, &admit)
-		if x.e.St.Items["pr-10"].Reviewer == "" {
-			t.Fatal("setup: no reviewer")
-		}
-		ct.readErr = nil
-		x.c.add(6 * time.Minute)
-		x.reconcile()
-		x.reconcile()
-		x.reconcile()
-		if len(x.e.St.Agents) != 0 || x.e.St.Items["pr-10"] != nil {
-			t.Fatalf("still reviewing: %v", x.e.St.Agents)
-		}
-		if cs := ct.claims("pr", "10"); len(cs) != 1 || cs[0].State != "released" {
-			t.Fatalf("PR claim: %+v", cs)
-		}
-	})
+// The issue becomes ours to dispatch while its PR is reviewed as external:
+// the reviewer is not handed over to an issue another sup claimed.
+func TestExternalReviewNotHandedToAClaimedIssue(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs = true })
+	ct := withClaims(x)
+	openIssue(x, "1", "backlog")
+	x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", Author: "shaun"}
+	x.reconcile()
+	if it := x.e.St.Items["pr-10"]; it == nil || it.Reviewer == "" {
+		t.Fatalf("setup: %+v", it)
+	}
+	ct.add("issue", "1", "shaun", otherClaim(x))
+	x.tr.issues["1"].Labels = nil
+	x.c.add(6 * time.Minute)
+	x.reconcile()
+	if it := x.e.St.Items["issue-1"]; it == nil || it.Foreign == nil || len(x.e.St.Agents) != 0 {
+		t.Fatalf("issue %+v, agents %v", it, x.e.St.Agents)
+	}
+}
+
+// Issues whose claims never arrive in time do not starve the others.
+func TestSlowClaimsDoNotStarveOthers(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	oldRead, oldBudget := claimReadLimit, trackerBudget
+	claimReadLimit, trackerBudget = 20*time.Millisecond, 30*time.Millisecond
+	defer func() { claimReadLimit, trackerBudget = oldRead, oldBudget }()
+	x.e.login = "shaun"
+	slow := map[string]bool{"1": true, "2": true}
+	x.e.Tracker = &slowClaims{claimTracker: ct, slow: slow}
+	var prs []tracker.PR
+	for i, key := range []string{"1", "2", "3", "4"} {
+		openIssue(x, key)
+		prs = append(prs, tracker.PR{Number: 10 + i, State: "open", HeadRef: "sup/issue-" + key, Author: "shaun"})
+	}
+	for range claimReadTries - 1 { // before the slow ones are tried less often
+		x.e.readOwners(context.Background(), prs)
+	}
+	if who, _ := x.e.ownerOf("4"); who != ownerNone {
+		t.Fatalf("the quick one was never read: %v", who)
+	}
+}
+
+type slowClaims struct {
+	*claimTracker
+	slow map[string]bool
+}
+
+func (s *slowClaims) Comments(ctx context.Context, kind, key string) ([]tracker.Comment, error) {
+	if s.slow[key] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.claimTracker.Comments(ctx, kind, key)
+}
+
+func TestOlderClaimReadDoesNotOverwrite(t *testing.T) {
+	x := newHarness(t, nil)
+	withClaims(x)
+	x.e.login = "shaun"
+	us := []tracker.Claim{{Instance: x.e.St.Instance, Role: "coder", State: "active", CommentID: 2}}
+	other := []tracker.Claim{{Instance: "other", Role: "coder", State: "active", CommentID: 1}}
+	first, gen := x.e.startOwnerRead("1")
+	second, _ := x.e.startOwnerRead("1")
+	x.e.recordOwner("1", second, gen, us, nil)
+	x.e.recordOwner("1", first, gen, other, nil)
+	if who, _ := x.e.ownerOf("1"); who != ownerUs {
+		t.Fatalf("a read from before our claim won: %v", who)
+	}
+}
+
+func TestOfflineDuringPRClaimSettling(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	x.e.St.PRClaims = map[string]state.PRClaim{"tm-rev-7": {PR: 10, Session: "s7", At: x.e.Now().Add(-time.Hour)}}
+	ct.onComments = func(string, string) { x.e.GoOffline() }
+	x.e.settlePRClaims(context.Background())
+	if len(x.e.St.PRClaims) != 1 {
+		t.Fatal("dropped on a read that ended offline")
+	}
 }
 
 func TestReviewerStartedByHandStays(t *testing.T) {
@@ -422,9 +518,9 @@ func TestOfflineStopsReadingClaims(t *testing.T) {
 		x.e.offlineGen++
 		x.e.mu.Unlock()
 	}
-	x.e.readOtherClaims(context.Background(), prs)
-	if ct.reads != 1 || len(x.e.otherClaims) != 0 {
-		t.Fatalf("%d reads after going offline, kept %v", ct.reads, x.e.otherClaims)
+	x.e.readOwners(context.Background(), prs)
+	if who, _ := x.e.ownerOf("1"); ct.reads != 1 || who != ownerUnknown {
+		t.Fatalf("%d reads after going offline, kept %v", ct.reads, who)
 	}
 }
 

@@ -179,22 +179,15 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			return
 		}
 	}
-	if slot == "reviewer" && p.item.Kind == state.KindIssue && e.claimer() != nil {
-		held, owner, err := e.holdIssue(ctx, p)
-		switch {
-		case errors.Is(err, errSpawnCancelled):
-			e.deferSpawn(name, prevPhase, "")
-			return
-		case err != nil:
-			e.deferSpawn(name, prevPhase, "claim check failed: "+err.Error())
-			return
-		case !held:
-			e.lostReview(ctx, name, prevPhase, p.item.ID, owner)
+	if slot == "reviewer" && e.claimer() != nil {
+		if err := e.mayReview(ctx, p); err != nil {
+			reason := ""
+			if !errors.Is(err, errSpawnCancelled) {
+				reason = "claim check failed: " + err.Error()
+			}
+			e.deferSpawn(name, prevPhase, reason)
 			return
 		}
-	}
-	if slot == "reviewer" && p.item.ForIssue != "" && yields(&p.item) && e.claimer() != nil && !e.checkExternal(ctx, p, prevPhase) {
-		return
 	}
 	if slot == "reviewer" && p.item.PR > 0 && e.claimer() != nil {
 		note := fmt.Sprintf("Implementer session(s): %s. This review runs in a separate session (enforced by the supervisor).", strings.Join(p.item.WorkerSessions, ", "))

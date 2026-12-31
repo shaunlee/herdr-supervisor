@@ -67,6 +67,17 @@ func (e *Engine) claimWith(w who, st, note, supersedes string) tracker.Claim {
 }
 
 func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
+	e.mu.Lock()
+	ticket, gen := e.startOwnerRead(key)
+	e.mu.Unlock()
+	claims, is, err := e.fetchClaims(ctx, cl, key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.recordOwner(key, ticket, gen, claims, err)
+	return claims, is, err
+}
+
+func (e *Engine) fetchClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
 	var (
 		cs   []tracker.Comment
 		cerr error
@@ -669,8 +680,10 @@ func (e *Engine) Takeover(ctx context.Context, key, reason string) (string, erro
 			Role: e.roleFor(is.Labels), Phase: state.PhaseQueued, Created: e.Now(), Updated: e.Now()}
 		e.St.Items[it.ID] = it
 	}
-	if it.Foreign != nil {
+	if who, owner := e.ownerOf(it.Key); it.Foreign != nil {
 		it.Takeover = it.Foreign.Instance
+	} else if it.Kind == state.KindIssue && who == ownerOther {
+		it.Takeover = owner.Instance
 	}
 	it.Foreign, it.Held, it.HeldWhy, it.Priority = nil, false, "", true
 	if it.Worker == "" && it.Phase != state.PhaseQueued && it.PR == 0 {

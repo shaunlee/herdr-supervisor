@@ -154,15 +154,15 @@ func TestF21ExternalPRAdoptedLater(t *testing.T) {
 	x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs = true })
 	withClaims(x)
 	x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", Author: "shaun"}
-	for range claimReadTries { // its issue cannot be read
-		x.reconcile()
-	}
+	x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+	x.tr.hidden = map[string]bool{"1": true} // missing from the list
+	x.reconcile()
 	ext := x.e.St.Items["pr-10"]
 	if ext == nil {
 		t.Fatal("setup: no external item")
 	}
 	rv := ext.Reviewer
-	x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+	x.tr.hidden = nil
 	x.reconcile()
 	x.reconcile()
 	it := x.e.St.Items["issue-1"]

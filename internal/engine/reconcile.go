@@ -62,7 +62,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
 	if ierr == nil && perr == nil {
-		e.readOtherClaims(ctx, prs)
+		e.readOwners(ctx, prs)
 		e.settlePRClaims(ctx)
 	}
 
@@ -93,6 +93,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.lastIssues, e.lastPRs = in, prs
 		e.syncIssues(ctx, issues, now)
 		e.St.RoleChosenKept = true
+		e.giveUpOthersWork(ctx)
 		e.syncPRs(ctx, prs, now)
 		e.retryCloses(ctx)
 		e.settleClaims(ctx)
@@ -382,14 +383,12 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 		if li := linked[p.Number]; li != nil || p.Draft {
 			if li != nil && li.Kind == state.KindPR {
 				li.ForIssue, _ = issueOfBranch(p)
-				if e.yieldExternal(ctx, li) {
-					continue
-				}
 				e.adoptExternal(ctx, li, p)
 			}
 			continue
 		}
-		if e.prElsewhere(p) {
+		verdict := e.judgePR(p)
+		if verdict == prLeave {
 			continue
 		}
 		if id, ok := strings.CutPrefix(p.HeadRef, "sup/"); ok {
@@ -432,7 +431,7 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 			}
 		}
 		key := strconv.Itoa(p.Number)
-		if e.Cfg.Policy.ReviewExternalPRs {
+		if e.Cfg.Policy.ReviewExternalPRs && verdict != prAsk {
 			if id := "pr-" + key; e.St.Items[id] == nil {
 				forIssue, _ := issueOfBranch(p)
 				e.St.Items[id] = &state.Item{ID: id, Kind: state.KindPR, Key: key, PR: p.Number, ForIssue: forIssue, Title: p.Title, URL: p.URL,
