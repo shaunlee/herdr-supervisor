@@ -134,9 +134,9 @@ var (
 )
 
 // BusyRetry is the wait between tries on a pane whose shell is not ready.
-var BusyRetry = 2 * time.Second
+var BusyRetry = 250 * time.Millisecond
 
-const busyRetries = 15
+const busyRetries = 60
 
 var errPaneChanged = errors.New("not starting the coordinator there")
 
