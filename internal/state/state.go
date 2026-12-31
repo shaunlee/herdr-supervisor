@@ -303,6 +303,8 @@ type State struct {
 	Coord            CoordRecord                `json:"coord,omitempty"`
 	OwnerWait        map[string]bool            `json:"owner_wait,omitempty"`
 	ClaimSettle      map[string]string          `json:"claim_settle,omitempty"`
+	// AdoptWait holds the PR each issue waits for before anyone starts on it, by item.
+	AdoptWait map[string]int `json:"adopt_wait,omitempty"`
 	// UnreadableMsgs holds the questions about issues whose claims cannot be read, by issue.
 	UnreadableMsgs map[string]UnreadableMsg `json:"unreadable_msgs,omitempty"`
 	// PRClaims holds the claims our reviewers posted on PRs and that we have not seen released, by agent.

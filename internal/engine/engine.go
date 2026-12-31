@@ -81,7 +81,7 @@ type Engine struct {
 	lastBaseSync, lastWhoami, lastSweep, lastConflictScan time.Time
 	coordSince, coordStable, holdSince, depsOff           time.Time
 	depFailedFrom                                         time.Time
-	adoptWait, roleWaitLogged                             map[string]int
+	roleWaitLogged                                        map[string]int
 	owners                                                map[string]*ownerRecord
 	ownerTicket                                           int
 	prTried                                               map[int]int

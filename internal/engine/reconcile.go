@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +19,7 @@ var mergeReportWait = 10 * time.Minute
 
 func (e *Engine) Reconcile(ctx context.Context) {
 	e.mu.Lock()
-	off := e.offlineLocked()
+	off, gen := e.offlineLocked(), e.offlineGen
 	e.mu.Unlock()
 	if off {
 		e.sweepOrphans(ctx)
@@ -64,10 +63,10 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.sweepOrphans(ctx)
 	view := prsOfPass{open: prs}
 	if ierr == nil && perr == nil {
-		view = e.completePRs(ctx, prs)
+		view = e.completePRs(ctx, prs, gen)
 		prs = view.open
 		e.mu.Lock()
-		if !e.offlineLocked() {
+		if !e.offlineLocked() && e.offlineGen == gen {
 			e.followPRs(view)
 		}
 		e.mu.Unlock()
@@ -78,8 +77,11 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
-	if e.offlineLocked() {
+	if e.offlineLocked() || e.offlineGen != gen { // what was read may be from before the outage
 		e.retryLeftovers(ctx)
+		if !e.offlineLocked() {
+			e.Kick()
+		}
 		return
 	}
 	now := e.Now()
@@ -388,15 +390,6 @@ func (e *Engine) syncPRs(ctx context.Context, view prsOfPass, now time.Time) {
 			linked[it.PR] = it
 		}
 	}
-	maps.DeleteFunc(e.adoptWait, func(_ string, pr int) bool { return !view.unknown[pr] })
-	if e.adoptWait == nil {
-		e.adoptWait = map[string]int{}
-	}
-	for key, q := range e.St.UnreadableMsgs { // known from before a restart
-		if view.unknown[q.PR] {
-			e.adoptWait["issue-"+key] = q.PR
-		}
-	}
 	for _, p := range prs {
 		if li := linked[p.Number]; li != nil || p.Draft {
 			if li != nil && li.Kind == state.KindPR {
@@ -427,7 +420,7 @@ func (e *Engine) syncPRs(ctx context.Context, view prsOfPass, now time.Time) {
 					continue
 				}
 				if e.codeLogin == "" && !p.CrossRepo {
-					e.adoptWait[it.ID] = p.Number
+					e.St.AdoptWait[it.ID] = p.Number
 					e.notice("adopt-wait-"+it.ID, time.Hour, state.MsgFYI, it.ID, fmt.Sprintf(
 						"%s waits: open PR #%d is on its branch %s, but whether this account opened it cannot be checked yet (the code-host login is unknown; it is looked up again every minute). No coder starts meanwhile.",
 						it.ID, p.Number, p.HeadRef), false)
@@ -466,7 +459,7 @@ func (e *Engine) syncPRs(ctx context.Context, view prsOfPass, now time.Time) {
 		if it.PR == 0 || !it.Active() || strings.HasPrefix(it.HeldWhy, fmt.Sprintf("PR #%d closed", it.PR)) || e.St.OwnerWait[it.ID] {
 			continue
 		}
-		if _, ok := openPR[it.PR]; ok || !(conflictPhases[it.Phase] || it.Phase == state.PhaseChoosing) {
+		if _, ok := openPR[it.PR]; ok || !(conflictPhases[it.Phase] || it.Phase == state.PhaseChoosing) || view.unknown[it.PR] {
 			continue
 		}
 		p, known := view.ended[it.PR]
@@ -538,7 +531,7 @@ func (e *Engine) needs() []need {
 		switch it.Phase {
 		case state.PhaseQueued:
 			if it.Worker != "" || (!it.Priority && (!e.Cfg.Policy.AutoDispatch || e.St.Paused || !e.trackerOK)) ||
-				(it.Kind == state.KindIssue && (!e.trackerOK || it.LookupFails > 0)) || e.adoptWait[it.ID] != 0 {
+				(it.Kind == state.KindIssue && (!e.trackerOK || it.LookupFails > 0)) || e.St.AdoptWait[it.ID] != 0 {
 				continue
 			}
 			p := base + 1000
@@ -547,7 +540,7 @@ func (e *Engine) needs() []need {
 			}
 			out = append(out, need{it: it, role: it.Role, slot: "worker", prio: p, deps: e.depState(it)})
 		case state.PhaseWorking, state.PhaseFixing, state.PhaseCleanup:
-			if it.Worker == "" && e.adoptWait[it.ID] == 0 {
+			if it.Worker == "" && e.St.AdoptWait[it.ID] == 0 {
 				out = append(out, need{it: it, role: workerRole(it), slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
 			}
 		case state.PhasePROpen, state.PhaseReviewing:
@@ -691,12 +684,12 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 		return
 	}
 	if e.St.OwnerWait[ext.ID] { // its owner is confirmed first, and no coder starts meanwhile
-		e.adoptWait[it.ID] = p.Number
+		e.St.AdoptWait[it.ID] = p.Number
 		return
 	}
 	if e.foreignPR(p, true) != "" {
 		if e.codeLogin == "" && !p.CrossRepo {
-			e.adoptWait[it.ID] = p.Number
+			e.St.AdoptWait[it.ID] = p.Number
 		}
 		return
 	}

@@ -310,22 +310,22 @@ type prsOfPass struct {
 }
 
 // completePRs looks up the PRs something here waits for that are not listed.
-func (e *Engine) completePRs(ctx context.Context, listed []tracker.PR) prsOfPass {
+func (e *Engine) completePRs(ctx context.Context, listed []tracker.PR, gen int) prsOfPass {
 	v := prsOfPass{open: listed, ended: map[int]tracker.PR{}, unknown: map[int]bool{}}
 	if e.claimer() == nil {
 		return v
 	}
 	e.mu.Lock()
-	gen, missing := e.offlineGen, []int{}
+	missing := []int{}
 	for _, it := range e.St.Items {
-		if unlinkedExternal(it) || it.Active() && it.Kind == state.KindPR && e.St.OwnerWait[it.ID] {
+		if it.Active() && it.Kind == state.KindPR {
 			missing = append(missing, it.PR)
 		}
 	}
 	for _, q := range e.St.UnreadableMsgs {
 		missing = append(missing, q.PR)
 	}
-	for _, pr := range e.adoptWait {
+	for _, pr := range e.St.AdoptWait {
 		missing = append(missing, pr)
 	}
 	e.mu.Unlock()
@@ -351,6 +351,7 @@ func (e *Engine) completePRs(ctx context.Context, listed []tracker.PR) prsOfPass
 // external PR's branch names, and the questions about unreadable claims.
 func (e *Engine) followPRs(v prsOfPass) {
 	if e.claimer() == nil {
+		e.keepWaiting(v)
 		return
 	}
 	for _, p := range v.open {
@@ -365,11 +366,34 @@ func (e *Engine) followPRs(v prsOfPass) {
 			delete(e.St.OwnerWait, it.ID)
 		}
 	}
+	e.keepWaiting(v)
 	for key, q := range e.St.UnreadableMsgs {
 		if _, ended := v.ended[q.PR]; ended {
 			e.settleUnreadable(key, "the PR is no longer open")
 		}
 	}
+}
+
+// keepWaiting drops every wait for a PR but those for one whose state is
+// unknown; syncPRs waits again for the open ones where it has to.
+func (e *Engine) keepWaiting(v prsOfPass) {
+	waits := map[string]int{}
+	for id, pr := range e.St.AdoptWait {
+		if v.unknown[pr] {
+			waits[id] = pr
+		}
+	}
+	for _, it := range e.St.Items {
+		if it.Active() && it.Kind == state.KindPR && it.ForIssue != "" && v.unknown[it.PR] {
+			waits["issue-"+it.ForIssue] = it.PR
+		}
+	}
+	for key, q := range e.St.UnreadableMsgs {
+		if v.unknown[q.PR] {
+			waits["issue-"+key] = q.PR
+		}
+	}
+	e.St.AdoptWait = waits
 }
 
 // linkBeforeOnline finds the issue of external reviews that do not name one,
@@ -469,7 +493,7 @@ func (e *Engine) judgePR(p tracker.PR) prVerdict {
 		return prHandle
 	case who == ownerUnknown:
 		if it != nil && it.Worker == "" {
-			e.adoptWait[it.ID] = p.Number
+			e.St.AdoptWait[it.ID] = p.Number
 		}
 		e.askUnreadable(key, p.Number)
 		return prLeave

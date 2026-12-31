@@ -975,9 +975,7 @@ func TestUnlistedPRStillKeepsTheCoderAway(t *testing.T) {
 				x.reconcile()
 			}
 			x.tr.prHidden, x.tr.prErr = map[int]bool{10: true}, map[int]error{10: lookup}
-			if tries == claimReadTries { // restarted: only what is saved is left
-				x.e.adoptWait, x.e.owners, x.e.prTried = nil, nil, nil
-			}
+			restart(t, x)
 			for range 3 {
 				x.reconcile()
 			}
@@ -1068,5 +1066,137 @@ func TestPRLookupsTakeTurnsAndStopOffline(t *testing.T) {
 	x.e.lookUpPRs(context.Background(), []int{10, 11, 12}, 0)
 	if len(st.calls) != 1 {
 		t.Fatalf("went on offline: %v", st.calls)
+	}
+}
+
+// restart leaves the engine only what its state file holds.
+func restart(t *testing.T, x *harness) {
+	t.Helper()
+	saved, err := json.Marshal(x.e.St)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept struct {
+		AdoptWait      map[string]int                 `json:"adopt_wait"`
+		UnreadableMsgs map[string]state.UnreadableMsg `json:"unreadable_msgs"`
+	}
+	if err := json.Unmarshal(saved, &kept); err != nil {
+		t.Fatal(err)
+	}
+	x.e.St.AdoptWait, x.e.St.UnreadableMsgs = kept.AdoptWait, kept.UnreadableMsgs
+	x.e.owners, x.e.prTried = nil, nil
+}
+
+// The issue becomes ours to dispatch in the pass in which the PR we review as
+// external drops off the list.
+func TestUnlistedExternalReviewKeepsTheCoderAway(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		for _, lookup := range []error{nil, errors.New("PR: 500")} {
+			x, ct, reviewer := externalInReview(t)
+			if held {
+				x.e.GoOffline()
+				ct.readErr = errors.New("comments: 500")
+				if _, err := x.e.GoOnline(context.Background(), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			x.tr.issues["1"].Labels = nil
+			x.tr.prHidden, x.tr.prErr = map[int]bool{10: true}, map[int]error{10: lookup}
+			for range 3 {
+				x.e.Reconcile(context.Background())
+				x.e.Wait()
+			}
+			if len(x.e.St.Agents) != 1 || x.e.St.Agents[reviewer] == nil {
+				t.Fatalf("held %v, lookup %v: agents %v", held, lookup, x.e.St.Agents)
+			}
+			ct.readErr, x.tr.prErr = nil, nil
+			x.c.add(6 * time.Minute)
+			x.reconcile()
+			x.reconcile()
+			if it := x.e.St.Items["issue-1"]; it == nil || it.Reviewer != reviewer || it.PR != 10 {
+				t.Fatalf("held %v, lookup %v: review not handed over: %+v", held, lookup, it)
+			}
+		}
+	}
+}
+
+// Sup goes offline and online again while a pass looks up a PR: the pass acts
+// on nothing it read, and another one follows.
+func TestPassAcrossAnOutageIsDropped(t *testing.T) {
+	x, _, reviewer := externalInReview(t)
+	x.e.St.OwnerWait = map[string]bool{"pr-10": true}
+	st := &endedPR{claimTracker: x.e.Tracker.(*claimTracker)}
+	st.onGet = func() {
+		x.e.mu.Lock()
+		x.e.offlineGen++
+		x.e.mu.Unlock()
+	}
+	x.tr.prHidden = map[int]bool{10: true}
+	x.e.Tracker = st
+	select {
+	case <-x.e.kick:
+	default:
+	}
+	x.e.Reconcile(context.Background())
+	if !x.e.St.OwnerWait["pr-10"] || x.e.St.Agents[reviewer] == nil || x.e.St.Items["pr-10"] == nil {
+		t.Fatalf("acted on a pass from before the outage: %v", x.e.St.OwnerWait)
+	}
+	select {
+	case <-x.e.kick:
+	default:
+		t.Fatal("no pass follows")
+	}
+}
+
+type endedPR struct {
+	*claimTracker
+	onGet func()
+	calls int
+	err   error
+}
+
+func (s *endedPR) GetPR(context.Context, int) (tracker.PR, error) {
+	s.calls++
+	if s.onGet != nil {
+		s.onGet()
+	}
+	return tracker.PR{Number: 10, State: "closed"}, s.err
+}
+
+// A PR that cannot be looked up is not tried a second time under the lock.
+func TestUnknownPRIsLookedUpOncePerPass(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Policy.ReviewExternalPRs = true })
+	ct := withClaims(x)
+	x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "feature", Author: "alice"}
+	x.reconcile()
+	st := &endedPR{claimTracker: ct, err: errors.New("PR: 500")}
+	x.tr.prHidden = map[int]bool{10: true}
+	x.e.Tracker = st
+	x.e.Reconcile(context.Background())
+	if st.calls != 1 {
+		t.Fatalf("%d lookups in one pass", st.calls)
+	}
+}
+
+// Asked about while the issue was filtered out; it becomes ours to dispatch
+// in the pass in which its PR cannot be found.
+func TestAskedAboutPRKeepsTheCoderAwayLater(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	openIssue(x, "1", "backlog")
+	x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", Author: "shaun"}
+	ct.readErr = errors.New("comments: 500")
+	for range claimReadTries {
+		x.reconcile()
+	}
+	if len(x.e.St.UnreadableMsgs) != 1 {
+		t.Fatal("setup: not asked")
+	}
+	x.tr.issues["1"].Labels = nil
+	x.tr.prHidden, x.tr.prErr = map[int]bool{10: true}, map[int]error{10: errors.New("PR: 500")}
+	x.reconcile()
+	x.reconcile()
+	if x.e.St.Items["issue-1"] == nil || len(x.h.startArgs) != 0 {
+		t.Fatalf("started %v", x.h.startArgs)
 	}
 }
