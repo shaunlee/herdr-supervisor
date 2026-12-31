@@ -84,7 +84,6 @@ type Engine struct {
 	adoptWait, roleWaitLogged                             map[string]int
 	owners                                                map[string]*ownerRecord
 	ownerTicket                                           int
-	unreadMsgs                                            map[string]int
 	prClaiming                                            map[string]bool
 	sweeping, baseSyncDue, baseSyncing, conflictDue       bool
 	conflictScanning, resuming, qaFullWarned, coordSeen   bool

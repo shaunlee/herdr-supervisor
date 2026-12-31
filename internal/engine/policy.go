@@ -820,7 +820,7 @@ func (e *Engine) holdUnconfirmed(verified map[string]bool) {
 		return
 	}
 	for _, it := range e.St.Items {
-		if it.Kind == state.KindIssue && it.Active() && it.Foreign == nil && (it.Worker != "" || it.Reviewer != "") && !verified[it.ID] {
+		if issueToReview(it) != "" && it.Active() && it.Foreign == nil && (it.Worker != "" || it.Reviewer != "") && !verified[it.ID] {
 			if e.St.OwnerWait == nil {
 				e.St.OwnerWait = map[string]bool{}
 			}

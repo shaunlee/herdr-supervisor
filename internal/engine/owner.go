@@ -66,23 +66,24 @@ func (e *Engine) startOwnerRead(key string) (ticket, gen int) {
 	return e.ownerTicket, e.offlineGen
 }
 
-// recordOwner keeps what a read of the claims said, unless sup went offline
-// or a later read started meanwhile.
-func (e *Engine) recordOwner(key string, ticket, gen int, claims []tracker.Claim, err error) {
+// recordOwner keeps what a read of the claims said. It returns false for one
+// that no longer counts: sup went offline, or a later read has finished.
+func (e *Engine) recordOwner(key string, ticket, gen int, claims []tracker.Claim, err error) bool {
 	r := e.ownerRec(key)
-	if e.offlineGen != gen || ticket <= r.done || e.login == "" {
-		return
+	if e.offlineGen != gen || ticket <= r.done {
+		return false
 	}
 	r.done = ticket
 	if err != nil {
 		r.fails, r.err = r.fails+1, err
-		return
+		return true
 	}
 	r.read, r.fails, r.err, r.owner = true, 0, nil, nil
 	if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok {
 		r.owner = &owner
 	}
-	e.claimsReadable(key)
+	e.settleUnreadable(key, "the claims can be read again")
+	return true
 }
 
 func (e *Engine) ownerOf(key string) (ownership, tracker.Claim) {
@@ -199,9 +200,18 @@ func (e *Engine) readOwners(ctx context.Context, prs []tracker.PR) {
 	defer cancel()
 	e.mu.Lock()
 	keys, gen, known := e.issuesToRead(prs), e.offlineGen, e.login != ""
+	unneeded := func(key string) bool {
+		_, needed := keys[key]
+		return !needed && e.activeIssue(key) == nil
+	}
 	for key := range e.owners {
-		if _, needed := keys[key]; !needed && e.activeIssue(key) == nil {
+		if unneeded(key) {
 			delete(e.owners, key)
+		}
+	}
+	for key := range e.St.UnreadableMsgs {
+		if unneeded(key) {
+			e.settleUnreadable(key, "nothing waits for these claims any more")
 		}
 	}
 	var due []string
@@ -247,6 +257,15 @@ func (e *Engine) readOwners(ctx context.Context, prs []tracker.PR) {
 }
 
 // ---- acting on it ----
+
+// linkExternals notes the issue each external PR's branch names.
+func (e *Engine) linkExternals(prs []tracker.PR) {
+	for _, p := range prs {
+		if it := e.St.Items["pr-"+prKey(p.Number)]; it != nil && it.Kind == state.KindPR {
+			it.ForIssue, _ = issueOfBranch(p)
+		}
+	}
+}
 
 // giveUpOthersWork leaves every item whose issue turned out to be another
 // sup's. claimChecks does the same for the items it reads itself.
@@ -309,7 +328,7 @@ func (e *Engine) judgePR(p tracker.PR) prVerdict {
 		if it != nil && it.Worker == "" {
 			e.adoptWait[it.ID] = p.Number
 		}
-		e.askUnreadable(key, p)
+		e.askUnreadable(key, p.Number)
 		return prLeave
 	case who != ownerOther:
 		return prHandle
@@ -319,30 +338,36 @@ func (e *Engine) judgePR(p tracker.PR) prVerdict {
 	return prAsk
 }
 
-func unreadableNotice(key string) string { return "claims-unread-" + key }
-
-func (e *Engine) askUnreadable(key string, p tracker.PR) {
+// askUnreadable asks once per outage about a PR that waits because the claims
+// on its issue cannot be read.
+func (e *Engine) askUnreadable(key string, pr int) {
 	r := e.owners[key]
-	if r == nil || r.fails < claimReadTries {
+	if _, asked := e.St.UnreadableMsgs[key]; asked || r == nil || r.fails < claimReadTries {
 		return
 	}
-	if m := e.notice(unreadableNotice(key), 0, state.MsgQuestion, "", fmt.Sprintf(
-		"The claims on issue #%s cannot be read (%v), so nobody here touches its open PR #%d (branch %s): another sup may be working on it. It is tried again by itself. "+
-			"If that issue does not exist, start a review with `sup spawn reviewer --pr %d` or close the PR, then `sup ack <this id>`.",
-		key, r.err, p.Number, p.HeadRef, p.Number), true); m != nil {
-		if e.unreadMsgs == nil {
-			e.unreadMsgs = map[string]int{}
-		}
-		e.unreadMsgs[key] = m.ID
+	if e.St.UnreadableMsgs == nil {
+		e.St.UnreadableMsgs = map[string]int{}
 	}
+	e.St.UnreadableMsgs[key] = e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
+		"The claims on issue #%s cannot be read (%v), so nobody here starts on its open PR #%d: another sup may be working on it. It is tried again by itself. "+
+			"If that issue does not exist, start a review with `sup spawn reviewer --pr %d` or close the PR, then `sup ack <this id>`.",
+		key, r.err, pr, pr), true).ID
 }
 
-func (e *Engine) claimsReadable(key string) {
-	delete(e.St.Notices, unreadableNotice(key))
-	if id, ok := e.unreadMsgs[key]; ok {
-		delete(e.unreadMsgs, key)
-		e.closeMsgs("the claims can be read again", func(m *state.Message) bool { return m.ID == id })
+func (e *Engine) settleUnreadable(key, why string) {
+	id, ok := e.St.UnreadableMsgs[key]
+	if !ok {
+		return
 	}
+	delete(e.St.UnreadableMsgs, key)
+	e.closeMsgs(why, func(m *state.Message) bool { return m.ID == id })
+}
+
+// readBackoff: the claims failed to be read several times in a row, so a
+// reviewer that waits for them is not tried on every pass.
+func (e *Engine) readBackoff(key string) bool {
+	r := e.owners[key]
+	return r != nil && r.fails >= claimReadTries && e.Now().Sub(r.tried) < e.Cfg.Timing.OwnerCheck.Duration
 }
 
 // mayReview reads the claims once more right before a reviewer starts. The
@@ -361,6 +386,9 @@ func (e *Engine) mayReview(ctx context.Context, p spawnPlan) error {
 	}
 	_, is, err := e.issueClaims(ctx, e.claimer(), key)
 	if err != nil {
+		e.mu.Lock()
+		e.askUnreadable(key, p.item.PR)
+		e.mu.Unlock()
 		return err
 	}
 	e.mu.Lock()

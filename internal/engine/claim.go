@@ -67,14 +67,21 @@ func (e *Engine) claimWith(w who, st, note, supersedes string) tracker.Claim {
 }
 
 func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
-	e.mu.Lock()
-	ticket, gen := e.startOwnerRead(key)
-	e.mu.Unlock()
-	claims, is, err := e.fetchClaims(ctx, cl, key)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.recordOwner(key, ticket, gen, claims, err)
-	return claims, is, err
+	for {
+		e.mu.Lock()
+		ticket, gen := e.startOwnerRead(key)
+		e.mu.Unlock()
+		claims, is, err := e.fetchClaims(ctx, cl, key)
+		e.mu.Lock()
+		online, current := e.offlineGen == gen, e.recordOwner(key, ticket, gen, claims, err)
+		e.mu.Unlock()
+		switch {
+		case !online:
+			return nil, tracker.Issue{}, errSpawnCancelled
+		case err != nil || current:
+			return claims, is, err
+		} // a read that started later has finished: this one is out of date
+	}
 }
 
 func (e *Engine) fetchClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
@@ -482,8 +489,6 @@ type claimCheck struct {
 	itemID, key           string
 	foreign               bool
 	wasForeign, wasWorker string
-	owner                 tracker.Claim
-	hasOwner              bool
 	updated               time.Time
 	err                   error
 }
@@ -508,10 +513,11 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 		e.mu.Unlock()
 		return verified, "the tracker login is not known yet"
 	}
-	now := e.Now()
+	now, gen := e.Now(), e.offlineGen
 	var checks []*claimCheck
 	for _, it := range e.St.SortedItems() {
-		if it.Kind != state.KindIssue || !it.Active() {
+		key := issueToReview(it)
+		if key == "" || !it.Active() {
 			continue
 		}
 		switch {
@@ -519,7 +525,7 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 			checks = append(checks, &claimCheck{itemID: it.ID, key: it.Key, foreign: true, wasForeign: it.Foreign.Instance})
 			it.OwnerChecked = now
 		case it.Foreign == nil && now.Sub(it.OwnerChecked) >= e.Cfg.Timing.OwnerCheck.Duration && (e.workingOn(it) || e.St.OwnerWait[it.ID]):
-			checks = append(checks, &claimCheck{itemID: it.ID, key: it.Key, wasWorker: it.Worker + "\x00" + it.Reviewer})
+			checks = append(checks, &claimCheck{itemID: it.ID, key: key, wasWorker: it.Worker + "\x00" + it.Reviewer})
 			it.OwnerChecked = now
 		}
 	}
@@ -528,15 +534,12 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 		return verified, ""
 	}
 	for _, c := range checks {
-		claims, is, err := e.issueClaims(ctx, cl, c.key)
+		_, is, err := e.issueClaims(ctx, cl, c.key)
 		if err != nil {
 			c.err, why = err, err.Error()
 			continue
 		}
-		c.owner, c.hasOwner, c.updated = func() (tracker.Claim, bool, time.Time) {
-			o, ok := tracker.Owner(claims, tracker.WorkerRole)
-			return o, ok, is.Updated
-		}()
+		c.updated = is.Updated
 	}
 	var teams []registry.Team
 	if e.Teams != nil {
@@ -545,6 +548,9 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
+	if e.offlineGen != gen {
+		return verified, "sup went offline meanwhile"
+	}
 	for _, c := range checks {
 		it := e.St.Items[c.itemID]
 		if it == nil || c.err != nil || !it.Active() || (c.foreign && (it.Foreign == nil || it.Foreign.Instance != c.wasForeign)) {
@@ -554,25 +560,31 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 			it.OwnerChecked = time.Time{}
 			continue
 		}
+		holder, owner := e.ownerOf(c.key)
+		if holder == ownerUnknown {
+			continue
+		}
 		verified[c.itemID] = true
 		delete(e.St.OwnerWait, c.itemID)
 		if !c.foreign {
-			if c.hasOwner && c.owner.Instance != e.St.Instance {
-				e.supersededBy(ctx, it, c.owner)
+			if holder == ownerOther && it.Kind == state.KindPR {
+				e.leaveExternal(ctx, it)
+			} else if holder == ownerOther {
+				e.supersededBy(ctx, it, owner)
 			}
 			continue
 		}
-		if !c.hasOwner || c.owner.Instance == e.St.Instance {
+		if holder != ownerOther {
 			it.Foreign = nil
 			e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf("The other claim on issue #%s was released; dispatching it here.", it.Key), false)
 			e.Kick()
 			continue
 		}
-		if it.Foreign.Instance != c.owner.Instance {
-			it.Foreign = toForeign(c.owner, now)
+		if it.Foreign.Instance != owner.Instance {
+			it.Foreign = toForeign(owner, now)
 		}
-		it.Foreign.Beat, it.Foreign.Status = c.owner.BeatAt, c.owner.Status
-		e.judgeForeign(it, c.owner, c.updated, teams, now)
+		it.Foreign.Beat, it.Foreign.Status = owner.BeatAt, owner.Status
+		e.judgeForeign(it, owner, c.updated, teams, now)
 	}
 	return verified, why
 }

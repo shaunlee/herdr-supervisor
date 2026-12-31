@@ -62,6 +62,9 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.syncBase(ctx)
 	e.sweepOrphans(ctx)
 	if ierr == nil && perr == nil {
+		e.mu.Lock()
+		e.linkExternals(prs)
+		e.mu.Unlock()
 		e.readOwners(ctx, prs)
 		e.settlePRClaims(ctx)
 	}
@@ -382,7 +385,6 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 	for _, p := range prs {
 		if li := linked[p.Number]; li != nil || p.Draft {
 			if li != nil && li.Kind == state.KindPR {
-				li.ForIssue, _ = issueOfBranch(p)
 				e.adoptExternal(ctx, li, p)
 			}
 			continue
@@ -531,7 +533,8 @@ func (e *Engine) needs() []need {
 				out = append(out, need{it: it, role: workerRole(it), slot: "worker", prio: base, inFlight: true, deps: e.depState(it)})
 			}
 		case state.PhasePROpen, state.PhaseReviewing:
-			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) && !e.directionMissing(it) && e.reviewWait(it) == "" {
+			if it.Reviewer == "" && (e.Cfg.Policy.AutoReview || it.Priority || it.Phase == state.PhaseReviewing) && !e.directionMissing(it) && e.reviewWait(it) == "" &&
+				(e.claimer() == nil || !e.readBackoff(issueToReview(it))) {
 				out = append(out, need{it: it, role: "reviewer", slot: "reviewer", prio: base, inFlight: true})
 			}
 		}
@@ -666,7 +669,7 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 		return
 	}
 	it := e.St.Items[id]
-	if it == nil || !it.Active() || it.PR != 0 || it.Kind != state.KindIssue || e.St.OwnerWait[it.ID] {
+	if it == nil || !it.Active() || it.PR != 0 || it.Kind != state.KindIssue || it.Foreign != nil || e.St.OwnerWait[it.ID] {
 		return
 	}
 	if e.foreignPR(p, true) != "" {

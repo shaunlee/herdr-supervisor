@@ -298,6 +298,8 @@ type State struct {
 	Coord            CoordRecord                `json:"coord,omitempty"`
 	OwnerWait        map[string]bool            `json:"owner_wait,omitempty"`
 	ClaimSettle      map[string]string          `json:"claim_settle,omitempty"`
+	// UnreadableMsgs holds the questions about issues whose claims cannot be read, by issue.
+	UnreadableMsgs map[string]int `json:"unreadable_msgs,omitempty"`
 	// PRClaims holds the claims our reviewers posted on PRs and that we have not seen released, by agent.
 	PRClaims map[string]PRClaim  `json:"pr_claims,omitempty"`
 	QA       map[string]*QATrack `json:"qa,omitempty"`

@@ -5,7 +5,7 @@
 sup claims every issue and PR itself, in code, before it starts an agent on it. Nothing depends on an agent remembering to.
 
 - **Issue (coder).** Before starting a coder, sup assigns the issue to the logged-in account (`@me`) and posts a claim comment. If the assignment fails, the coder doesn't start and sup tries again later, in solo mode too. The visible part of the comment shows only the role, the session ID and the model. What other sup instances need to know (host, team, instance) sits in a hidden `<!-- sup-claim {...} -->` marker. The model at first comes from the launch settings (`--model`, `ANTHROPIC_MODEL`, claude's settings, or `default`); once the agent has answered, heartbeats and PR claims switch to the actual model ID from its session transcript.
-- **PR (reviewer).** Before starting a reviewer, sup checks that the issue is not claimed by another sup, and claims it if nobody does. Then it assigns the PR to itself and posts a claim comment that names the implementer's session. If any of this fails, the reviewer doesn't start and sup tries again later. A coder's `report pr` doesn't assign the PR; the reviewer claims it.
+- **PR (reviewer).** Before starting a reviewer, sup checks that the issue is not claimed by another sup. If the team has the issue on its list and nobody claimed it, sup claims it. Then it assigns the PR to itself and posts a claim comment that names the implementer's session. If any of this fails, the reviewer doesn't start and sup tries again later. A coder's `report pr` doesn't assign the PR; the reviewer claims it.
 - **Release.** When an item is done, sup posts a release comment on the issue. Once its reviewer has left a PR, for whatever reason, sup edits the PR claim to `released`; that adds no comment.
 
 For claude, sup passes `--session-id` with an ID it picked beforehand, so the claim comment carries the real session from the start. Other agent kinds use the session herdr reports.
@@ -51,6 +51,8 @@ A sup whose item was taken over with `sup takeover` checks the claims again ever
 A PR on a branch `sup/issue-N` belongs to the sup that holds the claim on issue N. While that claim is alive, sup neither adopts nor reviews the PR (`review_external_prs` included) and asks nothing about it. An issue of ours that depends on such an issue simply waits. Once the claim is released or its heartbeat stops, the coordinator is asked as usual. A PR on any other branch can't be matched to an issue, so it is always asked about.
 
 Who holds an issue is read again whenever a PR shows up on its branch, every `timing.owner_check`, and right before a reviewer starts. If another sup turns out to hold it, a review that already runs is stopped too. While the claims can't be read, sup waits, and after three failed reads tells the coordinator once. A reviewer started by hand with `sup spawn reviewer --pr N` on a PR that isn't one of the team's own goes ahead regardless.
+
+Turn on `review_external_prs` on one machine only. A PR whose issue nobody claimed, or that names no issue, has no claim to settle who reviews it: two machines with the setting on would both review it.
 
 ### Which claims are trusted
 
