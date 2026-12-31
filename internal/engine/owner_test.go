@@ -928,3 +928,30 @@ func TestExternalPROnAnyOtherBranchIsReviewed(t *testing.T) {
 		}
 	}
 }
+
+func TestOutageBetweenConfirmationReadsEndsTheClaim(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	openIssue(x, "1")
+	old := claimRetryDelay
+	claimRetryDelay = 100 * time.Millisecond
+	defer func() { claimRetryDelay = old }()
+	reads := 0
+	ct.afterComment = func(string, string) {
+		ct.readErr = errors.New("comments: 500")
+		ct.onComments = func(string, string) {
+			if reads++; reads == 1 {
+				time.AfterFunc(20*time.Millisecond, func() { // offline and online again during the wait
+					x.e.mu.Lock()
+					defer x.e.mu.Unlock()
+					x.e.offlineGen++
+				})
+			}
+		}
+	}
+	x.e.Reconcile(context.Background())
+	x.e.Wait()
+	if reads != 1 {
+		t.Fatalf("%d reads: read again after the outage", reads)
+	}
+}
