@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,15 +12,28 @@ import (
 	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
-const claimReadTries = 3
+const (
+	claimReadTries = 3
+	// a claim comment can land after we stopped waiting for it
+	prClaimLanding = 10 * time.Minute
+)
+
+// trackerBudget bounds each batch of tracker calls: Poll and the heartbeats
+// wait for the pass they run in.
+var trackerBudget = 20 * time.Second
 
 // claimReading is what the claims said on an issue that is no work of ours,
 // but that an open PR or a dependency of ours points at.
 type claimReading struct {
+	pr    int // the PR it was read for: another one is reason to read again
 	at    time.Time
+	read  bool
 	fails int
 	other *tracker.Claim // another sup's claim, nil if there is none
 }
+
+// unknown: not read yet. An issue that stays unreadable may not exist.
+func (r claimReading) unknown() bool { return !r.read && r.fails < claimReadTries }
 
 func issueOfBranch(p tracker.PR) (string, bool) {
 	if p.CrossRepo {
@@ -35,29 +49,45 @@ func (e *Engine) activeIssue(key string) *state.Item {
 	return nil
 }
 
-func (e *Engine) unclearIssues(prs []tracker.PR) map[string]bool {
-	keys, linked := map[string]bool{}, map[int]bool{}
+// yields reports whether an external PR's item goes away once another sup
+// turns out to work on its issue. One started by hand stays.
+func yields(it *state.Item) bool {
+	return it.Kind == state.KindPR && !it.Priority && it.Worker == ""
+}
+
+// unclearIssues returns the issues whose claims matter to us though they are
+// no work of ours, each with the open PR that points at it (0: a dependency).
+func (e *Engine) unclearIssues(prs []tracker.PR) map[string]int {
+	keys, ours := map[string]int{}, map[int]bool{}
 	for _, it := range e.St.Items {
 		if !it.Active() {
 			continue
 		}
-		linked[it.PR] = true
+		if it.PR > 0 && !yields(it) {
+			ours[it.PR] = true
+		}
 		for _, ref := range it.BlockedBy {
 			if key, here := strings.CutPrefix(ref, "#"); here && e.activeIssue(key) == nil {
-				keys[key] = true
+				keys[key] = 0
 			}
 		}
 	}
 	for _, p := range prs {
 		key, ok := issueOfBranch(p)
-		if !ok || p.Draft || linked[p.Number] || e.St.SeenPRs[prKey(p.Number)] {
+		if !ok || p.Draft || ours[p.Number] || e.St.SeenPRs[prKey(p.Number)] {
 			continue
 		}
 		if it := e.activeIssue(key); it == nil || it.Foreign == nil && it.Worker == "" {
-			keys[key] = true
+			keys[key] = p.Number
 		}
 	}
 	return keys
+}
+
+func (e *Engine) stillOnline(gen int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.offlineLocked() && e.offlineGen == gen
 }
 
 // readOtherClaims reads the tracker, so it runs without e.mu.
@@ -66,43 +96,55 @@ func (e *Engine) readOtherClaims(ctx context.Context, prs []tracker.PR) {
 	if cl == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, trackerBudget)
+	defer cancel()
 	e.mu.Lock()
-	now, self, keys := e.Now(), e.St.Instance, e.unclearIssues(prs)
+	now, gen, self, known := e.Now(), e.offlineGen, e.St.Instance, e.login != ""
 	readings := map[string]claimReading{}
 	var due []string
-	for key := range keys {
+	for key, pr := range e.unclearIssues(prs) {
 		r, ok := e.otherClaims[key]
+		if ok && pr != 0 && r.pr != pr {
+			r, ok = claimReading{}, false
+		}
 		if ok {
 			readings[key] = r
 		}
-		if !ok || r.fails > 0 || now.Sub(r.at) >= e.Cfg.Timing.OwnerCheck.Duration {
+		if !ok || r.unknown() || now.Sub(r.at) >= e.Cfg.Timing.OwnerCheck.Duration {
+			r.pr = pr
+			readings[key] = r
 			due = append(due, key)
 		}
 	}
-	known := e.login != ""
 	e.mu.Unlock()
 	slices.SortFunc(due, keyOrder)
 	for _, key := range due {
-		if !known {
+		if !known || ctx.Err() != nil || !e.stillOnline(gen) {
 			break
 		}
 		claims, _, err := e.issueClaims(ctx, cl, key)
+		if ctx.Err() != nil {
+			e.logf("reading the claims on issue #%s: out of time (next pass)", key)
+			break
+		}
+		r := readings[key]
+		r.at = now
 		if err != nil {
 			e.logf("reading the claims on issue #%s: %v", key, err)
-			r := readings[key]
 			r.fails++
-			readings[key] = r
-			continue
-		}
-		r := claimReading{at: now}
-		if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok && owner.Instance != self {
-			r.other = &owner
+		} else {
+			r.read, r.fails, r.other = true, 0, nil
+			if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok && owner.Instance != self {
+				r.other = &owner
+			}
 		}
 		readings[key] = r
 	}
 	e.mu.Lock()
-	e.otherClaims = readings
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	if !e.offlineLocked() && e.offlineGen == gen {
+		e.otherClaims = readings
+	}
 }
 
 func (e *Engine) claimAlive(beat, claimed time.Time) bool {
@@ -120,29 +162,80 @@ func (e *Engine) workedElsewhere(key string) bool {
 	return other != nil && e.claimAlive(other.BeatAt, other.At)
 }
 
-// prElsewhere reports whether an open PR belongs to an issue another sup works
-// on, or whether that is not known yet.
+// prElsewhere reports whether an open PR no item of ours holds belongs to an
+// issue another sup works on, or whether that is not known yet.
 func (e *Engine) prElsewhere(p tracker.PR) bool {
 	key, ok := issueOfBranch(p)
 	if !ok || e.claimer() == nil || e.St.SeenPRs[prKey(p.Number)] {
 		return false
 	}
-	r, read := e.otherClaims[key]
+	r := e.otherClaims[key]
 	it := e.activeIssue(key)
-	if it == nil {
-		if !read || r.at.IsZero() && r.fails < claimReadTries {
-			return true
-		}
-		return e.workedElsewhere(key)
-	}
-	if it.Foreign != nil {
+	switch {
+	case it == nil:
+		return r.unknown() || e.workedElsewhere(key)
+	case it.Foreign != nil:
 		return true // a claim that goes stale is asked about on the issue
+	case it.Worker != "" || it.PR != 0 || it.Phase != state.PhaseQueued || it.Takeover != "" || e.login == "":
+		return false
+	case !r.read: // it is on the open list, so it can be read: wait
+		e.adoptWait[it.ID] = p.Number
+		return true
+	case r.other != nil && e.claimAlive(r.other.BeatAt, r.other.At):
+		e.leaveTo(it, *r.other)
+		return true
 	}
-	if r.other == nil || !e.claimAlive(r.other.BeatAt, r.other.At) || it.Takeover == r.other.Instance ||
-		it.Worker != "" || it.PR != 0 || it.Phase != state.PhaseQueued {
+	return false
+}
+
+// yieldExternal drops an external PR's item if another sup works on its issue.
+func (e *Engine) yieldExternal(ctx context.Context, it *state.Item) bool {
+	if it.ForIssue == "" || !yields(it) || !e.workedElsewhere(it.ForIssue) {
 		return false
 	}
-	e.leaveTo(it, *r.other)
+	e.logf("%s: issue #%s is claimed by another sup; leaving the PR to it", it.ID, it.ForIssue)
+	if rv := e.St.Agents[it.Reviewer]; rv != nil {
+		e.release(ctx, rv, "issue claimed by another sup")
+		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("PR #%d belongs to issue #%s, which another supervisor has claimed. Our reviewer on it was released.", it.PR, it.ForIssue), false)
+	}
+	e.closeMsgs("another sup works on it", func(m *state.Message) bool { return m.ItemID == it.ID && m.NeedsReply })
+	delete(e.St.Items, it.ID)
+	return true
+}
+
+// checkExternal reads the claims again right before a reviewer starts on an
+// external PR, and reports whether the start goes on.
+func (e *Engine) checkExternal(ctx context.Context, p spawnPlan, prevPhase string) bool {
+	key := p.item.ForIssue
+	claims, _, err := e.issueClaims(ctx, e.claimer(), key)
+	e.mu.Lock()
+	r := e.otherClaims[key]
+	if err == nil {
+		r = claimReading{pr: p.item.PR, at: e.Now(), read: true}
+		if owner, ok := tracker.Owner(claims, tracker.WorkerRole); ok && owner.Instance != e.St.Instance {
+			r.other = &owner
+		}
+		if e.otherClaims == nil {
+			e.otherClaims = map[string]claimReading{}
+		}
+		e.otherClaims[key] = r
+	}
+	elsewhere := e.workedElsewhere(key)
+	e.mu.Unlock()
+	switch {
+	case elsewhere:
+		e.deferSpawn(p.name, prevPhase, "")
+		e.mu.Lock()
+		if it := e.St.Items[p.item.ID]; it != nil {
+			e.yieldExternal(ctx, it)
+		}
+		e.save()
+		e.mu.Unlock()
+		return false
+	case err != nil && (r.read || r.unknown()):
+		e.deferSpawn(p.name, prevPhase, "claim check failed: "+err.Error())
+		return false
+	}
 	return true
 }
 
@@ -218,43 +311,93 @@ func (e *Engine) lostReview(ctx context.Context, name, prevPhase, itemID string,
 	e.leaveTo(it, owner)
 }
 
-// settlePRClaims takes back our claims on PRs no reviewer of ours is on any
-// more. An entry goes only once a later read shows no active claim.
+// startPRClaim records a reviewer's claim before it is posted. It stays "in
+// flight" until the post returned: until then nobody can tell from the
+// comments whether there is a claim to take back.
+func (e *Engine) startPRClaim(pr int, w who, note string) (tracker.Claim, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.wantedLocked(w.name, "reviewer") {
+		return tracker.Claim{}, false
+	}
+	if e.St.PRClaims == nil {
+		e.St.PRClaims = map[string]state.PRClaim{}
+	}
+	if e.prClaiming == nil {
+		e.prClaiming = map[string]bool{}
+	}
+	e.St.PRClaims[w.name], e.prClaiming[w.name] = state.PRClaim{PR: pr, Session: w.session, At: e.Now()}, true
+	e.save()
+	return e.claimWith(w, "active", note, ""), true
+}
+
+func (e *Engine) prClaimPosted(agent string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.prClaiming, agent)
+}
+
+// settlePRClaims takes back the claims of reviewers that are gone. An entry
+// goes only once a read shows its claim released. It runs without e.mu.
 func (e *Engine) settlePRClaims(ctx context.Context) {
 	cl := e.claimer()
-	if cl == nil || len(e.St.PRClaims) == 0 {
+	if cl == nil {
 		return
 	}
-	reviewed := map[int]bool{}
-	for _, it := range e.St.Items {
-		if e.St.Agents[it.Reviewer] != nil {
-			reviewed[it.PR] = true
+	ctx, cancel := context.WithTimeout(ctx, trackerBudget)
+	defer cancel()
+	e.mu.Lock()
+	gen, login, due := e.offlineGen, e.codeLogin, map[string]state.PRClaim{}
+	for agent, c := range e.St.PRClaims {
+		if e.St.Agents[agent] == nil && !e.prClaiming[agent] {
+			due[agent] = c
 		}
 	}
-	for pr := range e.St.PRClaims {
-		if reviewed[pr] {
-			continue
+	e.mu.Unlock()
+	for agent, c := range due {
+		if ctx.Err() != nil || !e.stillOnline(gen) {
+			return
 		}
-		key := prKey(pr)
-		cs, err := cl.Comments(ctx, "pr", key)
+		settled, err := e.settlePRClaim(ctx, cl, c, login, gen)
 		if err != nil {
-			e.logf("settle claim PR #%d: %v (next time)", pr, err)
-			continue
+			e.logf("settle claim of %s on PR #%d: %v (next time)", agent, c.PR, err)
 		}
-		active := false
-		for _, c := range tracker.ParseClaims(cs) {
-			if c.Instance != e.St.Instance || c.Role != "reviewer" || c.State != "active" ||
-				e.codeLogin != "" && c.Login != "" && !strings.EqualFold(c.Login, e.codeLogin) {
-				continue
-			}
-			active = true
-			c.State, c.Note = "released", "This review session has ended."
-			if err := cl.EditComment(ctx, "pr", key, c.CommentID, tracker.FormatClaim(c)); err != nil {
-				e.logf("settle claim PR #%d: release: %v (next time)", pr, err)
-			}
-		}
-		if !active {
-			delete(e.St.PRClaims, pr)
+		if settled {
+			e.mu.Lock()
+			delete(e.St.PRClaims, agent)
+			e.save()
+			e.mu.Unlock()
 		}
 	}
+}
+
+func (e *Engine) settlePRClaim(ctx context.Context, cl tracker.Claimer, rec state.PRClaim, login string, gen int) (settled bool, err error) {
+	key := prKey(rec.PR)
+	cs, err := cl.Comments(ctx, "pr", key)
+	if err != nil {
+		return false, err
+	}
+	for _, cm := range cs {
+		claims := tracker.ParseClaims([]tracker.Comment{cm})
+		if len(claims) == 0 || login != "" && cm.Author != "" && !strings.EqualFold(cm.Author, login) {
+			continue
+		}
+		c := claims[0]
+		if c.Instance != e.St.Instance || c.Role != "reviewer" || c.Session != rec.Session {
+			continue
+		}
+		released := c
+		released.State, released.Note = "released", "This review session has ended."
+		body, ours := tracker.ReplaceClaim(cm.Body, c, released)
+		switch {
+		case !ours:
+			continue
+		case c.State == "released":
+			return true, nil
+		case !e.stillOnline(gen):
+			return false, nil
+		}
+		return false, cl.EditComment(ctx, "pr", key, cm.ID, body)
+	}
+	return e.Now().Sub(rec.At) > prClaimLanding, nil
 }

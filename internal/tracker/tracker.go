@@ -399,6 +399,17 @@ func FormatClaim(c Claim) string {
 	return h + "\n\n<!-- sup-claim " + string(b) + " -->"
 }
 
+// ReplaceClaim puts next in the place of claim c in a comment's body and keeps
+// what people wrote below it. It refuses a body that does not start with c as
+// FormatClaim wrote it: a quote of the claim, or one edited by hand.
+func ReplaceClaim(body string, c, next Claim) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.ReplaceAll(body, "\r\n", "\n"), FormatClaim(c))
+	if !ok {
+		return "", false
+	}
+	return FormatClaim(next) + rest, true
+}
+
 func ParseClaims(cs []Comment) []Claim {
 	var out []Claim
 	for _, cm := range cs {

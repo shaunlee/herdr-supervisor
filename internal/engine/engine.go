@@ -83,6 +83,7 @@ type Engine struct {
 	depFailedFrom                                         time.Time
 	adoptWait, roleWaitLogged                             map[string]int
 	otherClaims                                           map[string]claimReading
+	prClaiming                                            map[string]bool
 	sweeping, baseSyncDue, baseSyncing, conflictDue       bool
 	conflictScanning, resuming, qaFullWarned, coordSeen   bool
 	trackerOK, saveWarned, draining                       bool

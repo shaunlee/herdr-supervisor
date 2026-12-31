@@ -103,6 +103,7 @@ type Item struct {
 	Task            string        `json:"task,omitempty"`
 	Phase           string        `json:"phase"`
 	PR              int           `json:"pr,omitempty"`
+	ForIssue        string        `json:"for_issue,omitempty"` // external PR: the issue its branch names
 	Worker          string        `json:"worker,omitempty"`
 	Reviewer        string        `json:"reviewer,omitempty"`
 	Rounds          int           `json:"rounds"`
@@ -183,6 +184,12 @@ func (it *Item) Active() bool { return it.Phase != PhaseDone }
 type Seen struct {
 	Class string    `json:"class"`
 	Since time.Time `json:"since"`
+}
+
+type PRClaim struct {
+	PR      int       `json:"pr"`
+	Session string    `json:"session"`
+	At      time.Time `json:"at"`
 }
 
 type ForeignClaim struct {
@@ -291,8 +298,8 @@ type State struct {
 	Coord            CoordRecord                `json:"coord,omitempty"`
 	OwnerWait        map[string]bool            `json:"owner_wait,omitempty"`
 	ClaimSettle      map[string]string          `json:"claim_settle,omitempty"`
-	// PRClaims holds the PRs we posted a reviewer claim on and have not seen released.
-	PRClaims map[int]bool        `json:"pr_claims,omitempty"`
+	// PRClaims holds the claims our reviewers posted on PRs and that we have not seen released, by agent.
+	PRClaims map[string]PRClaim  `json:"pr_claims,omitempty"`
 	QA       map[string]*QATrack `json:"qa,omitempty"`
 	jsonSaver
 }

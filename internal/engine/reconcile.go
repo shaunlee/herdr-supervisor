@@ -63,6 +63,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 	e.sweepOrphans(ctx)
 	if ierr == nil && perr == nil {
 		e.readOtherClaims(ctx, prs)
+		e.settlePRClaims(ctx)
 	}
 
 	e.mu.Lock()
@@ -95,7 +96,6 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.syncPRs(ctx, prs, now)
 		e.retryCloses(ctx)
 		e.settleClaims(ctx)
-		e.settlePRClaims(ctx)
 		e.qaTriggers(ctx, issues)
 		e.startConflictScan(ctx, now)
 		e.checkDeps(ctx, anyOpen, sample)
@@ -381,6 +381,10 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 	for _, p := range prs {
 		if li := linked[p.Number]; li != nil || p.Draft {
 			if li != nil && li.Kind == state.KindPR {
+				li.ForIssue, _ = issueOfBranch(p)
+				if e.yieldExternal(ctx, li) {
+					continue
+				}
 				e.adoptExternal(ctx, li, p)
 			}
 			continue
@@ -430,7 +434,8 @@ func (e *Engine) syncPRs(ctx context.Context, prs []tracker.PR, now time.Time) {
 		key := strconv.Itoa(p.Number)
 		if e.Cfg.Policy.ReviewExternalPRs {
 			if id := "pr-" + key; e.St.Items[id] == nil {
-				e.St.Items[id] = &state.Item{ID: id, Kind: state.KindPR, Key: key, PR: p.Number, Title: p.Title, URL: p.URL,
+				forIssue, _ := issueOfBranch(p)
+				e.St.Items[id] = &state.Item{ID: id, Kind: state.KindPR, Key: key, PR: p.Number, ForIssue: forIssue, Title: p.Title, URL: p.URL,
 					Role: "coder", Phase: state.PhasePROpen, Created: now, Updated: now, Base: e.ownBase(p.BaseRef)}
 			}
 		} else if !e.St.SeenPRs[key] {

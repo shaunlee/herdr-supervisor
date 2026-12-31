@@ -193,6 +193,9 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			return
 		}
 	}
+	if slot == "reviewer" && p.item.ForIssue != "" && yields(&p.item) && e.claimer() != nil && !e.checkExternal(ctx, p, prevPhase) {
+		return
+	}
 	if slot == "reviewer" && p.item.PR > 0 && e.claimer() != nil {
 		note := fmt.Sprintf("Implementer session(s): %s. This review runs in a separate session (enforced by the supervisor).", strings.Join(p.item.WorkerSessions, ", "))
 		if err := e.claimPR(ctx, p.item.PR, who{name, p.role, p.session, p.kind, p.model, p.effort}, note); err != nil {

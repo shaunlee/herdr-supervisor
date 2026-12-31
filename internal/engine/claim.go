@@ -370,19 +370,11 @@ func (e *Engine) claimPR(ctx context.Context, pr int, w who, note string) error 
 		return &assignError{"PR #" + key, err}
 	}
 	w.model = claimModel(w.session, w.model)
-	e.mu.Lock()
-	c := e.claimWith(w, "active", note, "")
-	e.mu.Unlock()
-	if !e.stillWanted(w.name, "reviewer") {
+	c, ok := e.startPRClaim(pr, w, note)
+	if !ok {
 		return errSpawnCancelled
 	}
-	e.mu.Lock()
-	if e.St.PRClaims == nil {
-		e.St.PRClaims = map[int]bool{}
-	}
-	e.St.PRClaims[pr] = true
-	e.save()
-	e.mu.Unlock()
+	defer e.prClaimPosted(w.name)
 	if err := cl.Comment(ctx, "pr", key, tracker.FormatClaim(c)); err != nil {
 		return fmt.Errorf("claim comment on PR #%d: %v", pr, err)
 	}

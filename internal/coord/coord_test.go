@@ -126,6 +126,12 @@ func TestG11LaunchFailsWithoutGuide(t *testing.T) {
 	}
 }
 
+func TestShellWaitBudget(t *testing.T) {
+	if wait := busyRetries * BusyRetry; wait != 15*time.Second {
+		t.Fatalf("a stuck shell is given %s, want 15s", wait)
+	}
+}
+
 func TestLaunchWaitsForShellPrompt(t *testing.T) {
 	oldSettle, oldRetry := settle, BusyRetry
 	settle, BusyRetry = 0, time.Millisecond
