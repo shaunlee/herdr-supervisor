@@ -183,6 +183,14 @@ func (e *Engine) ownerReadDue(r *ownerRecord, prs []int) bool {
 	return slices.ContainsFunc(prs, func(n int) bool { return !r.prs[n] })
 }
 
+// sameNetwork reports whether sup has not gone offline since gen. It holds
+// while sup comes back online too, when claims are checked already.
+func (e *Engine) sameNetwork(gen int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.St.Offline && e.offlineGen == gen
+}
+
 func (e *Engine) stillOnline(gen int) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -200,18 +208,14 @@ func (e *Engine) readOwners(ctx context.Context, prs []tracker.PR) {
 	defer cancel()
 	e.mu.Lock()
 	keys, gen, known := e.issuesToRead(prs), e.offlineGen, e.login != ""
-	unneeded := func(key string) bool {
-		_, needed := keys[key]
-		return !needed && e.activeIssue(key) == nil
-	}
 	for key := range e.owners {
-		if unneeded(key) {
+		if _, needed := keys[key]; !needed && e.activeIssue(key) == nil {
 			delete(e.owners, key)
 		}
 	}
-	for key := range e.St.UnreadableMsgs {
-		if unneeded(key) {
-			e.settleUnreadable(key, "nothing waits for these claims any more")
+	for key, q := range e.St.UnreadableMsgs {
+		if !slices.ContainsFunc(prs, func(p tracker.PR) bool { return p.Number == q.PR }) {
+			e.settleUnreadable(key, "the PR is no longer open")
 		}
 	}
 	var due []string
@@ -262,8 +266,42 @@ func (e *Engine) readOwners(ctx context.Context, prs []tracker.PR) {
 func (e *Engine) linkExternals(prs []tracker.PR) {
 	for _, p := range prs {
 		if it := e.St.Items["pr-"+prKey(p.Number)]; it != nil && it.Kind == state.KindPR {
-			it.ForIssue, _ = issueOfBranch(p)
+			if it.ForIssue, _ = issueOfBranch(p); it.ForIssue == "" {
+				delete(e.St.OwnerWait, it.ID) // no issue, no owner to wait for
+			}
 		}
+	}
+}
+
+// linkBeforeOnline does so before anyone is told to go on: an item saved by an
+// older version does not say which issue it is about.
+func (e *Engine) linkBeforeOnline(ctx context.Context) {
+	if e.claimer() == nil {
+		return
+	}
+	e.mu.Lock()
+	var unlinked []string
+	for _, it := range e.St.Items {
+		if it.Active() && it.Kind == state.KindPR && it.ForIssue == "" && !it.Priority && it.Reviewer != "" {
+			unlinked = append(unlinked, it.ID)
+		}
+	}
+	e.mu.Unlock()
+	if len(unlinked) == 0 {
+		return
+	}
+	prs, err := e.Tracker.ListOpenPRs(ctx)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err == nil {
+		e.linkExternals(prs)
+		return
+	}
+	if e.St.OwnerWait == nil {
+		e.St.OwnerWait = map[string]bool{}
+	}
+	for _, id := range unlinked {
+		e.St.OwnerWait[id] = true
 	}
 }
 
@@ -346,21 +384,22 @@ func (e *Engine) askUnreadable(key string, pr int) {
 		return
 	}
 	if e.St.UnreadableMsgs == nil {
-		e.St.UnreadableMsgs = map[string]int{}
+		e.St.UnreadableMsgs = map[string]state.UnreadableMsg{}
 	}
-	e.St.UnreadableMsgs[key] = e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
+	m := e.msg(state.MsgQuestion, "supervisor", "", fmt.Sprintf(
 		"The claims on issue #%s cannot be read (%v), so nobody here starts on its open PR #%d: another sup may be working on it. It is tried again by itself. "+
 			"If that issue does not exist, start a review with `sup spawn reviewer --pr %d` or close the PR, then `sup ack <this id>`.",
-		key, r.err, pr, pr), true).ID
+		key, r.err, pr, pr), true)
+	e.St.UnreadableMsgs[key] = state.UnreadableMsg{ID: m.ID, PR: pr}
 }
 
 func (e *Engine) settleUnreadable(key, why string) {
-	id, ok := e.St.UnreadableMsgs[key]
+	q, ok := e.St.UnreadableMsgs[key]
 	if !ok {
 		return
 	}
 	delete(e.St.UnreadableMsgs, key)
-	e.closeMsgs(why, func(m *state.Message) bool { return m.ID == id })
+	e.closeMsgs(why, func(m *state.Message) bool { return m.ID == q.ID })
 }
 
 // readBackoff: the claims failed to be read several times in a row, so a

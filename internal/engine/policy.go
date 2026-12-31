@@ -771,6 +771,7 @@ func (e *Engine) GoOnline(ctx context.Context, force bool) (string, error) {
 	e.mu.Unlock()
 
 	e.whoami(ctx)
+	e.linkBeforeOnline(ctx)
 	verified, why := e.claimChecks(ctx)
 	e.heartbeats(ctx)
 

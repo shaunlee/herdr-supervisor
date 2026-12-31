@@ -69,6 +69,10 @@ func (e *Engine) claimWith(w who, st, note, supersedes string) tracker.Claim {
 func (e *Engine) issueClaims(ctx context.Context, cl tracker.Claimer, key string) ([]tracker.Claim, tracker.Issue, error) {
 	for {
 		e.mu.Lock()
+		if e.St.Offline {
+			e.mu.Unlock()
+			return nil, tracker.Issue{}, errSpawnCancelled
+		}
 		ticket, gen := e.startOwnerRead(key)
 		e.mu.Unlock()
 		claims, is, err := e.fetchClaims(ctx, cl, key)
@@ -186,7 +190,7 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 		return true, tracker.Claim{}, 0, nil
 	}
 	e.mu.Lock()
-	known := e.login != ""
+	known, gen := e.login != "", e.offlineGen
 	e.mu.Unlock()
 	if !known {
 		return false, tracker.Claim{}, 0, errNoLogin
@@ -239,6 +243,9 @@ func (e *Engine) claimIssue(ctx context.Context, key string, w who, supersedes s
 			}
 		}
 		claims, is, err = e.issueClaims(ctx, cl, key)
+		if !e.sameNetwork(gen) { // our claim is settled once sup is online
+			return false, tracker.Claim{}, 0, errSpawnCancelled
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -534,6 +541,9 @@ func (e *Engine) claimChecks(ctx context.Context) (verified map[string]bool, why
 		return verified, ""
 	}
 	for _, c := range checks {
+		if !e.sameNetwork(gen) {
+			break
+		}
 		_, is, err := e.issueClaims(ctx, cl, c.key)
 		if err != nil {
 			c.err, why = err, err.Error()

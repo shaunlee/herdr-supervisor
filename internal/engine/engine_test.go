@@ -350,6 +350,7 @@ type fakeTracker struct {
 	closeErr  error           // CloseIssue fails
 	prErr     map[int]error   // GetPR fails for these PRs
 	listErr   error           // ListOpenIssues fails (network down)
+	prListErr error           // ListOpenPRs fails
 	msErr     error           // OpenInMilestone fails
 	openErr   error           // OpenIssues fails
 	msHidden  map[string]int  // open issues of a milestone missing from the list (limits)
@@ -492,6 +493,9 @@ func (t *fakeTracker) ListOpenIssues(context.Context) ([]tracker.Issue, error) {
 func (t *fakeTracker) ListOpenPRs(context.Context) ([]tracker.PR, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.prListErr != nil {
+		return nil, t.prListErr
+	}
 	t.lists++
 	var out []tracker.PR
 	for _, p := range t.prs {

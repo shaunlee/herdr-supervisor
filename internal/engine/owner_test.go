@@ -642,7 +642,7 @@ func TestUnreadableQuestionClosesAfterRestart(t *testing.T) {
 		}
 		x.e.St.UnreadableMsgs, x.e.owners = nil, nil // only what was saved survives
 		var kept struct {
-			UnreadableMsgs map[string]int `json:"unreadable_msgs"`
+			UnreadableMsgs map[string]state.UnreadableMsg `json:"unreadable_msgs"`
 		}
 		if err := json.Unmarshal(saved, &kept); err != nil {
 			t.Fatal(err)
@@ -714,5 +714,129 @@ func TestExternalItemFromOlderVersion(t *testing.T) {
 	x.e.Wait()
 	if it := x.e.St.Items["issue-1"]; it == nil || it.Foreign == nil || it.Reviewer != "" || x.e.St.Agents[reviewer] != nil {
 		t.Fatalf("issue %+v, agents %v", it, x.e.St.Agents)
+	}
+}
+
+// Going offline ends the whole batch, not only the read it interrupts.
+func TestOfflineEndsTheClaimCheckBatch(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	openIssue(x, "1")
+	openIssue(x, "2")
+	x.reconcile()
+	x.c.add(6 * time.Minute)
+	reads := 0
+	ct.onComments = func(string, string) {
+		if reads++; reads == 1 {
+			x.e.GoOffline()
+		}
+	}
+	x.e.claimChecks(context.Background())
+	if _, _, err := x.e.issueClaims(context.Background(), ct, "2"); !errors.Is(err, errSpawnCancelled) || reads != 1 {
+		t.Fatalf("%d reads though offline, err %v", reads, err)
+	}
+}
+
+func TestOfflineWhileConfirmingAClaimWritesNothing(t *testing.T) {
+	x := newHarness(t, nil)
+	ct := withClaims(x)
+	openIssue(x, "1")
+	posted, reads := false, 0
+	ct.afterComment = func(string, string) { posted = true }
+	ct.onComments = func(string, string) {
+		if posted {
+			if reads++; reads == 1 {
+				x.e.GoOffline()
+				ct.mu.Lock()
+				ct.comments["issue/1"] = append([]tracker.Comment{{ID: 0, Author: "shaun", Body: otherClaim(x)}}, ct.comments["issue/1"]...)
+				ct.mu.Unlock()
+			}
+		}
+	}
+	x.e.Reconcile(context.Background())
+	x.e.Wait()
+	ct.onComments = nil
+	if cs := ct.claims("issue", "1"); reads != 1 || len(cs) != 2 {
+		t.Fatalf("%d reads and claims %+v after going offline", reads, cs)
+	}
+	if _, ok := x.e.St.ClaimSettle["1"]; !ok || len(x.e.St.Agents) != 0 {
+		t.Fatalf("claim not kept to settle, or an agent started: %v", x.e.St.Agents)
+	}
+}
+
+// Back online with the claims unreadable, the issue becomes ours to dispatch:
+// the unconfirmed review is not handed over to it.
+func TestUnconfirmedExternalReviewIsNotHandedOver(t *testing.T) {
+	x, ct, reviewer := externalInReview(t)
+	x.e.GoOffline()
+	ct.readErr = errors.New("comments: 500")
+	x.c.add(time.Minute)
+	if _, err := x.e.GoOnline(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	x.tr.issues["1"].Labels = nil
+	for range 2 {
+		x.e.Reconcile(context.Background())
+		x.e.Wait()
+		a := x.e.St.Agents[reviewer]
+		if a == nil || a.ItemID != "pr-10" || !x.e.St.OwnerWait["pr-10"] || len(x.e.St.Agents) != 1 {
+			t.Fatalf("reviewer %+v, waits %v, agents %v", a, x.e.St.OwnerWait, x.e.St.Agents)
+		}
+	}
+	ct.readErr = nil
+	x.c.add(6 * time.Minute)
+	x.reconcile()
+	x.reconcile()
+	if it := x.e.St.Items["issue-1"]; it == nil || it.Reviewer != reviewer || len(x.e.St.OwnerWait) != 0 {
+		t.Fatalf("not handed over once confirmed: %+v, waits %v", it, x.e.St.OwnerWait)
+	}
+}
+
+func TestUnreadableQuestionFollowsItsPR(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Policy.AutoDispatch = false })
+	ct := withClaims(x)
+	openIssue(x, "1")
+	x.tr.prs[10] = &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", Author: "shaun"}
+	ct.readErr = errors.New("tracker down")
+	for range claimReadTries {
+		x.reconcile()
+	}
+	x.tr.prs[10].State = "closed"
+	x.reconcile()
+	q := msgsWith(x, state.MsgQuestion, "cannot be read")
+	if len(q) != 1 || q[0].Closed.IsZero() || x.e.St.Items["issue-1"] == nil {
+		t.Fatalf("PR closed, question: %+v", q)
+	}
+	x.tr.prs[11] = &tracker.PR{Number: 11, State: "open", HeadRef: "sup/issue-1", Author: "shaun"}
+	x.reconcile()
+	if q = msgsWith(x, state.MsgQuestion, "PR #11"); len(q) != 1 || !q[0].Closed.IsZero() {
+		t.Fatalf("the next PR is not asked about: %+v", q)
+	}
+}
+
+// State saved offline by a version that did not note the issue.
+func TestOnlineWithExternalItemFromOlderVersion(t *testing.T) {
+	for _, list := range []error{nil, errors.New("PR list: 500")} {
+		x, ct, reviewer := externalInReview(t)
+		x.h.setStatus(reviewer, "idle")
+		x.poll()
+		prompts := x.h.promptCount(reviewer)
+		x.e.GoOffline()
+		x.e.St.Items["pr-10"].ForIssue, x.e.owners = "", nil
+		ct.add("issue", "1", "shaun", otherClaim(x))
+		x.tr.prListErr = list
+		x.c.add(time.Minute)
+		if _, err := x.e.GoOnline(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+		if x.h.promptCount(reviewer) != prompts {
+			t.Fatalf("told to go on: %s", x.h.lastPrompt(reviewer))
+		}
+		x.tr.prListErr = nil
+		x.reconcile()
+		x.reconcile()
+		if x.e.St.Agents[reviewer] != nil || len(x.e.St.OwnerWait) != 0 {
+			t.Fatalf("list error %v: agents %v, waits %v", list, x.e.St.Agents, x.e.St.OwnerWait)
+		}
 	}
 }

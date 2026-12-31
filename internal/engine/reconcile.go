@@ -672,6 +672,10 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 	if it == nil || !it.Active() || it.PR != 0 || it.Kind != state.KindIssue || it.Foreign != nil || e.St.OwnerWait[it.ID] {
 		return
 	}
+	if e.St.OwnerWait[ext.ID] { // its owner is confirmed first, and no coder starts meanwhile
+		e.adoptWait[it.ID] = p.Number
+		return
+	}
 	if e.foreignPR(p, true) != "" {
 		if e.codeLogin == "" && !p.CrossRepo {
 			e.adoptWait[it.ID] = p.Number
