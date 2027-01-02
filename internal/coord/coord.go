@@ -13,10 +13,27 @@ import (
 
 	"github.com/shaunlee/herdr-supervisor/internal/config"
 	"github.com/shaunlee/herdr-supervisor/internal/herdr"
+	"github.com/shaunlee/herdr-supervisor/internal/ipc"
 	"github.com/shaunlee/herdr-supervisor/internal/roles"
 	"github.com/shaunlee/herdr-supervisor/internal/state"
 	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
+
+var ErrBusy = errors.New("the coordinator is being started or restarted already; wait for it (`sup status`)")
+
+// Lock is held by whoever starts or ends the coordinator of this repo. It fails
+// with ErrBusy while somebody else does.
+func Lock(root string) (unlock func(), err error) {
+	path := config.CoordLockPath(root)
+	f, err := ipc.Lock(path)
+	if errors.Is(err, ipc.ErrLocked) {
+		return nil, ErrBusy
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock %s.lock: %w", path, err)
+	}
+	return func() { f.Close() }, nil
+}
 
 type Herdr interface {
 	AgentGet(ctx context.Context, target string) (herdr.Agent, error)

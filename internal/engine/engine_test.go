@@ -48,6 +48,7 @@ type fakeHerdr struct {
 	runs          map[string][]string          // pane -> commands typed with PaneRun
 	upgradeExit   string                       // exit code the fake upgrade command reports ("" = 0)
 	notReady      map[string]int               // target -> prompts refused with agent_not_ready first
+	onANSI        func()                       // runs (outside the lock) after the screen was read with colours, the last read before typing
 	onNotReady    func(t string)               // runs (outside the lock) after such a refusal
 	closeErr      error                        // PaneClose fails
 	listOmit      map[string]bool              // agents missing from AgentList (a stale sample)
@@ -221,6 +222,9 @@ func (f *fakeHerdr) PaneVisible(ctx context.Context, p string) (string, error) {
 	return f.screens[p], nil
 }
 func (f *fakeHerdr) PaneVisibleANSI(ctx context.Context, p string) (string, error) {
+	if f.onANSI != nil {
+		defer f.onANSI()
+	}
 	return f.PaneVisible(ctx, p)
 }
 func (f *fakeHerdr) PaneShellPID(ctx context.Context, p string) (int, error) {

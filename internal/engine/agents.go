@@ -294,7 +294,7 @@ func (e *Engine) RestartCoordinator(upgrade bool) (string, error) {
 	}
 	unlock, err := e.lockCoord()
 	if err != nil {
-		return "", fmt.Errorf("`sup start` is starting the coordinator; try again when it is done (%v)", err)
+		return "", err
 	}
 	e.startCoordRestart(coordRestart{rec: rec, upgrade: cmd, unlock: unlock})
 	return fmt.Sprintf("coordinator %s: %s scheduled. It waits until %s is idle; messages are held meanwhile (`sup status` shows the step).", rec.Name, what, rec.Name), nil
@@ -459,37 +459,23 @@ func (e *Engine) runCoordRestart(r coordRestart) {
 // quitCoordinator waits until the coordinator is idle and ends it. When it cannot,
 // it says so through stop and returns false.
 func (e *Engine) quitCoordinator(ctx context.Context, r coordRestart, stop func(step string, err error, running bool)) bool {
-	rec, kc := r.rec, r.kind
-	var moved error
+	rec, exit := r.rec, r.kind.ExitCommand
+	var moved, refused error
 	if !waitUntil(ctx, restartIdleWait, func() bool {
-		ag, err := e.Herdr.AgentGet(ctx, rec.Name)
-		if err != nil {
+		var idle bool
+		if idle, moved = e.coordIdleAsRecorded(ctx, r); !idle {
+			return moved != nil
+		}
+		if !e.coordQuietNow(ctx, rec.Pane) {
 			return false
 		}
-		tid := ag.TerminalID
-		if tid == "" && ag.PaneID == rec.Pane {
-			p, perr := e.Herdr.PaneGet(ctx, rec.Pane)
-			if perr != nil {
-				return false
-			}
-			tid = p.TerminalID
+		// Waiting for the lock and reading the screen took time. Nothing may come
+		// between this look and the exit command.
+		if idle, moved = e.coordIdleAsRecorded(ctx, r); !idle {
+			return moved != nil
 		}
-		if ag.PaneID != rec.Pane || tid != rec.Terminal {
-			moved = fmt.Errorf("%s now runs in pane %s, terminal %s (recorded: pane %s, terminal %s)", rec.Name, ag.PaneID, cmp.Or(tid, "unknown"), rec.Pane, rec.Terminal)
-			return true
-		}
-		// Nobody asked for this one: a conversation the human changed to meanwhile is not ended.
-		if r.afterHerdr && (ag.Agent != rec.Kind || !sameSession(rec.Session, ag)) {
-			moved = errors.New("it is not in the session it had any more")
-			return true
-		}
-		if ag.Status != "idle" && ag.Status != "done" {
-			return false
-		}
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.coordPane = ag.PaneID
-		return e.coordQuiet(ctx, e.Now()) == ""
+		refused = e.Herdr.AgentPrompt(ctx, rec.Name, exit)
+		return true
 	}) {
 		stop("waiting for the coordinator to be idle", fmt.Errorf("it stayed busy (or someone was typing to it) for %s", restartIdleWait), true)
 		return false
@@ -498,21 +484,52 @@ func (e *Engine) quitCoordinator(ctx context.Context, r coordRestart, stop func(
 		stop("checking the coordinator's terminal", moved, true)
 		return false
 	}
-
-	e.setRestartStep("quitting the coordinator")
-	if err := e.Herdr.AgentPrompt(ctx, rec.Name, kc.ExitCommand); err != nil {
-		stop("asking the coordinator to quit", err, true)
+	if refused != nil {
+		stop("asking the coordinator to quit", refused, true)
 		return false
 	}
+	e.setRestartStep("waiting for the coordinator to quit")
 	if !waitUntil(ctx, restartExitWait, func() bool {
 		_, err1 := e.Herdr.AgentGet(ctx, rec.Name)
 		_, err2 := e.Herdr.AgentGet(ctx, rec.Pane)
 		return herdr.IsCode(err1, "agent_not_found") && herdr.IsCode(err2, "agent_not_found")
 	}) {
-		stop("waiting for the coordinator to quit", fmt.Errorf("it still runs %s after `%s`", restartExitWait, kc.ExitCommand), true)
+		stop("waiting for the coordinator to quit", fmt.Errorf("it still runs %s after `%s`", restartExitWait, exit), true)
 		return false
 	}
 	return true
+}
+
+// coordIdleAsRecorded also says when it is not the coordinator to restart any more.
+func (e *Engine) coordIdleAsRecorded(ctx context.Context, r coordRestart) (idle bool, moved error) {
+	rec := r.rec
+	ag, err := e.Herdr.AgentGet(ctx, rec.Name)
+	if err != nil {
+		return false, nil
+	}
+	tid := ag.TerminalID
+	if tid == "" && ag.PaneID == rec.Pane {
+		p, err := e.Herdr.PaneGet(ctx, rec.Pane)
+		if err != nil {
+			return false, nil
+		}
+		tid = p.TerminalID
+	}
+	if ag.PaneID != rec.Pane || tid != rec.Terminal {
+		return false, fmt.Errorf("%s now runs in pane %s, terminal %s (recorded: pane %s, terminal %s)", rec.Name, ag.PaneID, cmp.Or(tid, "unknown"), rec.Pane, rec.Terminal)
+	}
+	// Nobody asked for this one: a conversation the human changed to meanwhile is not ended.
+	if r.afterHerdr && (ag.Agent != rec.Kind || !sameSession(rec.Session, ag)) {
+		return false, errors.New("it is not in the session it had any more")
+	}
+	return ag.Status == "idle" || ag.Status == "done", nil
+}
+
+func (e *Engine) coordQuietNow(ctx context.Context, pane string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.coordPane = pane
+	return e.coordQuiet(ctx, e.Now()) == ""
 }
 
 func (e *Engine) coordPlan(ctx context.Context, rec state.CoordRecord) (coord.Plan, error) {

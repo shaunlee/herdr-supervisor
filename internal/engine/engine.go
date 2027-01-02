@@ -116,7 +116,7 @@ type Engine struct {
 	Log         *log.Logger
 	Admit       func() (bool, string, error)
 	HasChildren func(pid int) (bool, error)
-	// CoordLock fails while `sup start` starts the coordinator. Nil: no lock.
+	// CoordLock is coord.Lock for this repo. Nil: no lock.
 	CoordLock func() (unlock func(), err error)
 	Started   func(pid int) (string, error)
 	AfterTick func()

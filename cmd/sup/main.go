@@ -598,11 +598,11 @@ func cmdStart(a args) {
 	if st := daemonStatus(config.SocketPath(root)); st != nil && st.CoordRestart != "" {
 		die("a coordinator restart is in progress (%s); wait for it (`sup status`)", st.CoordRestart)
 	}
-	lock, err := ipc.Lock(config.CoordLockPath(root)) // until the daemon knows about it
+	unlock, err := coord.Lock(root) // until the daemon knows about it
 	if err != nil {
-		die("the coordinator is being started or restarted already (%v); wait for it (`sup status`)", err)
+		die("%v", err)
 	}
-	defer lock.Close()
+	defer unlock()
 	ensureDaemon(ctx, hc, root, startCoordinator(ctx, hc, cfg, root, a))
 	fmt.Println("team is up. Talk to the coordinator; watch workers in the role tabs; `sup status` for an overview.")
 }

@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/shaunlee/herdr-supervisor/internal/coord"
 	"github.com/shaunlee/herdr-supervisor/internal/herdr"
 	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
@@ -25,9 +27,12 @@ func (e *Engine) settleCoordinator(ctx context.Context, ha herdr.Agent) {
 		return
 	}
 	lasts := e.coordDoubtLasts(ha)
-	unlock, err := e.lockCoord()
-	if err != nil {
+	unlock, lockErr := e.lockCoord()
+	if errors.Is(lockErr, coord.ErrBusy) {
 		return // `sup start` is starting one, and tells us when it is done
+	}
+	if lockErr != nil {
+		unlock = func() {}
 	}
 	l := coordPaneOf(rec)
 	l.Pane = ha.PaneID
@@ -38,9 +43,13 @@ func (e *Engine) settleCoordinator(ctx context.Context, ha herdr.Agent) {
 			e.logf("coordinator %s runs in terminal %s now (was %s), its process is the same", rec.Name, ha.TerminalID, rec.Terminal)
 		}
 		e.takeCoordinator(ctx, ha)
-	case err == nil && owner == paneRestarted && ha.TerminalID != "":
+	case err == nil && owner == paneRestarted && ha.TerminalID != "" && (lockErr == nil || lasts):
 		rec.Pane, rec.Terminal, rec.Kind = ha.PaneID, ha.TerminalID, ha.Agent
-		if why := e.cannotRestart(rec); why != "" {
+		why := e.cannotRestart(rec)
+		if lockErr != nil {
+			why = lockErr.Error()
+		}
+		if why != "" {
 			e.takeUnknownCoordinator(ctx, ha, "herdr restarted the coordinator without its role and permissions, and sup cannot restart it properly: "+why)
 			break
 		}
@@ -49,6 +58,8 @@ func (e *Engine) settleCoordinator(ctx context.Context, ha herdr.Agent) {
 		return
 	case err == nil && owner == paneEither && ha.TerminalID != "":
 		e.takeUnknownCoordinator(ctx, ha, "The coordinator runs in a new terminal. If the computer or herdr restarted, it lost its role and permissions: run `sup coordinator restart`.")
+	case lasts && ha.TerminalID == "":
+		e.takeUnknownCoordinator(ctx, ha, fmt.Sprintf("herdr does not say which terminal the coordinator runs in, so whether it is still the one sup started cannot be told, and sup cannot restart it. Look at `herdr agent get %s`: once it shows a terminal_id, `sup coordinator restart` works again.", rec.Name))
 	case lasts:
 		e.takeUnknownCoordinator(ctx, ha, "Whether the coordinator is still the one sup started cannot be told. If it does not act as the coordinator, run `sup coordinator restart`.")
 	}

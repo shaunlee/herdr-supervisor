@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shaunlee/herdr-supervisor/internal/coord"
 	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
 
@@ -193,6 +194,69 @@ func TestCoordinatorSwitchedToAnotherSessionIsNotEnded(t *testing.T) {
 	}
 }
 
+// Something changes after the screen was found quiet: the exit command must not follow.
+func TestCoordinatorChangedRightBeforeTheExitIsNotEnded(t *testing.T) {
+	for _, how := range []string{"other session", "other agent", "other terminal", "working", "unreadable"} {
+		x := coordBack(t, false)
+		changed := false
+		x.h.onANSI = func() {
+			x.h.mu.Lock()
+			defer x.h.mu.Unlock()
+			changed = true
+			a := x.h.agents["tm-coord"]
+			switch how {
+			case "other session":
+				a.AgentSession = session("S2")
+			case "other agent":
+				a.Agent = "codex"
+			case "other terminal":
+				a.TerminalID = "term-9"
+			case "working":
+				a.Status = "working"
+			case "unreadable":
+				x.h.getErr = map[string]error{"tm-coord": errors.New("timeout")}
+			}
+		}
+		x.poll()
+		x.e.Wait()
+		if !changed {
+			t.Fatal("the screen was not read")
+		}
+		if started(x) || slices.Contains(x.h.allPrompts("tm-coord"), "/exit") || timesTold(x, "it keeps running like that") != 1 {
+			t.Fatalf("%s: started %v, prompts %q", how, started(x), x.h.allPrompts("tm-coord"))
+		}
+	}
+}
+
+// A lock that cannot be taken at all is not `sup start` at work: the human is
+// told, and messages are not held for ever.
+func TestCoordinatorLockBroken(t *testing.T) {
+	for _, mended := range []bool{false, true} {
+		x := coordBack(t, false)
+		lockErr := errors.New("permission denied")
+		x.e.CoordLock = func() (func(), error) { return func() {}, lockErr }
+		x.poll()
+		x.e.Wait()
+		if started(x) || x.e.St.Coord.Terminal != "term-0" {
+			t.Fatalf("started %v, record %+v", started(x), x.e.St.Coord)
+		}
+		if mended {
+			lockErr = nil
+		}
+		for range 3 {
+			x.c.add(time.Hour)
+			x.poll()
+			x.e.Wait()
+		}
+		if started(x) != mended || slices.Contains(x.h.allPrompts("tm-coord"), "/exit") != mended {
+			t.Fatalf("mended %v: started %v", mended, started(x))
+		}
+		if !mended && (timesTold(x, "permission denied") != 1 || len(x.h.notes) != 1 || len(x.h.allPrompts("tm-coord")) == 0) {
+			t.Fatalf("told %d times, notified %q, delivered %q", timesTold(x, "permission denied"), x.h.notes, x.h.allPrompts("tm-coord"))
+		}
+	}
+}
+
 // herdr leaves out the terminal first: what is there is not learnt as evidence.
 func TestCoordinatorWithoutTerminalIsNotLearnt(t *testing.T) {
 	for _, lasts := range []bool{false, true} {
@@ -209,6 +273,12 @@ func TestCoordinatorWithoutTerminalIsNotLearnt(t *testing.T) {
 		if lasts {
 			x.c.add(time.Hour)
 			x.poll()
+			if x.e.St.Coord.Terminal != "" || timesTold(x, "once it shows a terminal_id") != 1 || timesTold(x, "run `sup coordinator restart`") != 0 {
+				t.Fatalf("record %+v; advice that cannot work, or none", x.e.St.Coord)
+			}
+			if _, err := x.e.RestartCoordinator(false); err == nil {
+				t.Fatal("restarted without knowing its terminal")
+			}
 		}
 		x.h.agents["tm-coord"].TerminalID = "term-new"
 		for range 3 {
@@ -233,7 +303,7 @@ func TestCoordinatorBeingStartedIsLeftToSupStart(t *testing.T) {
 	var locks atomic.Int32
 	x.e.CoordLock = func() (func(), error) {
 		if busy {
-			return nil, errors.New("locked")
+			return nil, coord.ErrBusy
 		}
 		locks.Add(1)
 		return func() { locks.Add(-1) }, nil
