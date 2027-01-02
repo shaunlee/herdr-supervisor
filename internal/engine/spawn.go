@@ -309,6 +309,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	}
 	if errors.Is(err, errSpawnCancelled) {
 		e.logf("spawn %s cancelled: its item no longer needs it", name)
+		e.leaveBehind(e.itemLabel(&p.item), name) // it may have had its prompt already
 		e.closePane(ctx, name, paneID, term)
 		if wtPath != "" {
 			e.removeWorktree(name, wtPath, "", false, "")
@@ -329,6 +330,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			err = fmt.Errorf("agent record vanished during spawn")
 		}
 		e.logf("spawn %s failed: %v", name, err)
+		e.leaveBehind(e.itemLabel(&p.item), name)
 		e.closePane(ctx, name, paneID, term)
 		if wtPath != "" && branch == "" {
 			e.removeWorktree(name, wtPath, "", false, "")
@@ -449,6 +451,7 @@ func (e *Engine) lostClaim(name, prevPhase, itemID string, owner tracker.Claim) 
 }
 
 func (e *Engine) leaveTo(it *state.Item, owner tracker.Claim) {
+	e.handOverRecords(it)
 	it.Foreign, it.OwnerChecked = toForeign(owner, e.Now()), e.Now()
 	e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
 		"Issue #%s is already claimed by %s; leaving it to them. If that claim goes stale, you will be asked whether to take it over.",

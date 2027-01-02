@@ -1,0 +1,235 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/shaunlee/herdr-supervisor/internal/config"
+	"github.com/shaunlee/herdr-supervisor/internal/state"
+	"github.com/shaunlee/herdr-supervisor/internal/tracker"
+)
+
+func sweepTasks(x *harness) []*state.Item {
+	x.e.mu.Lock()
+	defer x.e.mu.Unlock()
+	var out []*state.Item
+	for _, it := range x.e.St.SortedItems() {
+		if it.SweepOf != "" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func wantOneSweep(t *testing.T, x *harness) *state.Item {
+	t.Helper()
+	got := sweepTasks(x)
+	if len(got) != 1 {
+		t.Fatalf("%d cleanup tasks, want 1", len(got))
+	}
+	return got[0]
+}
+
+// loseExternalReview has another sup claim the issue of the PR under review.
+func loseExternalReview(x *harness, ct *claimTracker) {
+	ct.add("issue", "1", "shaun", otherClaim(x))
+	x.c.add(x.e.Cfg.Timing.OwnerCheck.Duration * 2)
+	x.reconcile()
+	x.reconcile()
+}
+
+func TestReviewerStoppedForAnotherSupIsCleanedUpAfter(t *testing.T) {
+	x, ct, reviewer := externalInReview(t)
+	rec := writeRecord(t, x, reviewer)
+	loseExternalReview(x, ct)
+	if x.e.St.Items["pr-10"] != nil || x.e.St.Agents[reviewer] != nil {
+		t.Fatal("setup: the review was not left to the other sup")
+	}
+	it := wantOneSweep(t, x)
+	if it.Worker == "" {
+		t.Fatalf("no agent cleans up: %+v", it)
+	}
+	p := x.h.lastPrompt(it.Worker)
+	mustContain(t, p, "PR #10")
+	mustContain(t, p, "leave its issue, PR and branch alone")
+	mustContain(t, p, "recorded in "+rec+":")
+	if _, err := x.e.Report(context.Background(), it.Worker, EvCleaned, 0, "nothing"); err == nil {
+		t.Fatal("cleaned accepted while the record is open")
+	}
+	writeFile(t, rec, "- [removed] 4242 node server.js\n")
+	x.report(t, it.Worker, EvCleaned, 0, "stopped 4242")
+	x.reconcile()
+	if it.Phase != state.PhaseDone || exists(rec) || len(sweepTasks(x)) != 1 {
+		t.Fatalf("phase %s, record kept %v", it.Phase, exists(rec))
+	}
+}
+
+func TestNothingLeftBehindStartsNoCleanup(t *testing.T) {
+	x, ct, reviewer := externalInReview(t)
+	rec := writeRecord(t, x, reviewer)
+	writeFile(t, rec, "- [removed] 4242 node server.js\n")
+	loseExternalReview(x, ct)
+	if n := len(sweepTasks(x)); n != 0 || exists(rec) || len(x.e.St.LeftBehind) != 0 {
+		t.Fatalf("%d cleanup tasks, record kept %v, still noted %v", n, exists(rec), x.e.St.LeftBehind)
+	}
+}
+
+// While the pane cannot be closed its agent may still record more.
+func TestCleanupWaitsForThePane(t *testing.T) {
+	x, ct, reviewer := externalInReview(t)
+	writeRecord(t, x, reviewer)
+	x.h.mu.Lock()
+	x.h.closeErr = errors.New("herdr busy")
+	x.h.mu.Unlock()
+	loseExternalReview(x, ct)
+	if n := len(sweepTasks(x)); n != 0 {
+		t.Fatalf("%d cleanup tasks while the pane is open", n)
+	}
+	saved, err := json.Marshal(x.e.St)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept state.State
+	if err := json.Unmarshal(saved, &kept); err != nil {
+		t.Fatal(err)
+	}
+	x.e.mu.Lock()
+	x.e.St.LeftBehind = kept.LeftBehind // a restart in between
+	x.e.mu.Unlock()
+	x.h.mu.Lock()
+	x.h.closeErr = nil
+	x.h.mu.Unlock()
+	x.reconcile()
+	x.reconcile()
+	wantOneSweep(t, x)
+}
+
+func TestSupersededIssueIsCleanedUpAfter(t *testing.T) {
+	x := newHarness(t, func(c *config.Config) { c.Policy.Claims = true })
+	ct := withClaims(x)
+	openIssue(x, "1")
+	x.reconcile()
+	issue := x.e.St.Items["issue-1"]
+	if issue == nil || issue.Worker == "" {
+		t.Fatalf("setup: %+v", issue)
+	}
+	rec := writeRecord(t, x, issue.Worker)
+	x.e.mu.Lock()
+	x.e.supersededBy(context.Background(), issue, tracker.ParseClaims([]tracker.Comment{{Body: otherClaim(x)}})[0])
+	x.e.mu.Unlock()
+	ct.add("issue", "1", "shaun", otherClaim(x))
+	x.reconcile()
+	it := wantOneSweep(t, x)
+	if !strings.Contains(x.h.lastPrompt(it.Worker), rec) || issue.Worker != "" {
+		t.Fatalf("sweep worker %q, issue worker %q", it.Worker, issue.Worker)
+	}
+	if len(issue.WorkerNames) != 0 {
+		t.Fatalf("the issue still hands on records the task takes care of: %q", issue.WorkerNames)
+	}
+}
+
+func TestDroppedIssueIsCleanedUpAfter(t *testing.T) {
+	x := newHarness(t, nil)
+	writeRecord(t, x, "tm-dev-7")
+	x.e.mu.Lock()
+	x.e.St.Items["issue-12"] = &state.Item{ID: "issue-12", Kind: state.KindIssue, Key: "12", Role: "coder", Phase: state.PhaseQueued, WorkerNames: []string{"tm-dev-7"}}
+	x.e.mu.Unlock()
+	x.reconcile()
+	if x.e.St.Items["issue-12"] != nil {
+		t.Fatal("setup: the item was kept")
+	}
+	wantOneSweep(t, x)
+}
+
+// The cleanup is tried once, then the human is told.
+func TestFailedCleanupTaskIsReported(t *testing.T) {
+	x, ct, reviewer := externalInReview(t)
+	rec := writeRecord(t, x, reviewer)
+	loseExternalReview(x, ct)
+	it := wantOneSweep(t, x)
+	x.h.mu.Lock()
+	delete(x.h.agents, it.Worker)
+	x.h.mu.Unlock()
+	x.poll()
+	x.reconcile()
+	x.e.mu.Lock()
+	told := hasMsg(x, state.MsgFYI, rec+" (1 not removed, 0 left on purpose)")
+	x.e.mu.Unlock()
+	if it.Phase != state.PhaseDone || !told || !exists(rec) || len(sweepTasks(x)) != 1 {
+		t.Fatalf("phase %s, told %v, record kept %v", it.Phase, told, exists(rec))
+	}
+}
+
+// An agent whose start is cancelled after its first prompt is on no item's
+// list, and may have created something already.
+func TestAgentCancelledWhileStartingIsCleanedUpAfter(t *testing.T) {
+	x := newHarness(t, nil)
+	openIssue(x, "1")
+	starting := ""
+	x.h.onPrompt = func(_, _ string) {
+		x.h.onPrompt = nil
+		x.e.mu.Lock()
+		it := x.e.St.Items["issue-1"]
+		starting, it.Phase = it.Worker, state.PhaseDone
+		x.e.mu.Unlock()
+		writeRecord(t, x, starting)
+	}
+	x.reconcile()
+	if starting == "" || x.e.St.Agents[starting] != nil {
+		t.Fatalf("setup: the start of %q was not cancelled", starting)
+	}
+	x.reconcile()
+	if it := wantOneSweep(t, x); len(it.WorkerNames) == 0 || it.WorkerNames[0] != starting {
+		t.Fatalf("cleans up after %q, want %q", it.WorkerNames, starting)
+	}
+}
+
+// Stopped while starting, an agent is noted by the item that lost it and by
+// its cancelled start: still one cleanup.
+func TestAgentTakenOverWhileStartingIsCleanedUpOnce(t *testing.T) {
+	x := newHarness(t, nil)
+	openIssue(x, "1")
+	x.h.onPrompt = func(_, _ string) {
+		x.h.onPrompt = nil
+		x.e.mu.Lock()
+		defer x.e.mu.Unlock()
+		it := x.e.St.Items["issue-1"]
+		writeRecord(t, x, it.Worker)
+		x.e.supersededBy(context.Background(), it, tracker.ParseClaims([]tracker.Comment{{Body: otherClaim(x)}})[0])
+		x.e.sweepLeftBehind()
+	}
+	x.reconcile()
+	x.reconcile()
+	x.reconcile()
+	wantOneSweep(t, x)
+}
+
+// The reviewer of a PR that turns out to be our coder's hands its record on
+// to the coder's item.
+func TestReviewerReleasedForOurCoderHandsOnItsRecord(t *testing.T) {
+	x := newHarness(t, nil)
+	openIssue(x, "1")
+	x.reconcile()
+	it := x.e.St.Items["issue-1"]
+	rec := writeRecord(t, x, "tm-rev-7")
+	pr := &tracker.PR{Number: 10, State: "open", HeadRef: "sup/issue-1", BaseRef: "main", Author: "shaun"}
+	x.tr.prs[10] = pr
+	x.e.mu.Lock()
+	x.e.codeLogin = "shaun"
+	ext := &state.Item{ID: "pr-10", Kind: state.KindPR, Key: "10", PR: 10, Role: "coder", Phase: state.PhaseReviewing, Reviewer: "tm-rev-7", ReviewerNames: []string{"tm-rev-7"}}
+	x.e.St.Items["pr-10"] = ext
+	x.e.St.Agents["tm-rev-7"] = &state.Agent{Name: "tm-rev-7", Role: "reviewer", ItemID: "pr-10", Ready: true}
+	x.e.adoptExternal(context.Background(), ext, *pr)
+	gone := x.e.St.Items["pr-10"] == nil && x.e.St.Agents["tm-rev-7"] == nil
+	refused := x.e.unhandledRecord(it.Worker, it, EvCleaned)
+	x.e.mu.Unlock()
+	if !gone {
+		t.Fatal("setup: the PR was not handed to the issue")
+	}
+	if refused == nil || !strings.Contains(refused.Error(), rec) {
+		t.Fatalf("the reviewer's record is lost: %v", refused)
+	}
+}

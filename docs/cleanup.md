@@ -40,7 +40,7 @@ The aim is to remove everything created for development and testing as soon as i
 
 #### Recording
 
-Several agents share the machine, so agents put their agent name into the names of containers, compose projects, databases and test accounts. The moment they create one, they add a line for it to `.supervisor/run/<agent>-resources.md`: what it is and how to remove it (container or project name, path; the port only to identify it; for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints). Once it is gone, the line starts with `[removed]`; if it can't be removed, with `[left: <reason>]`, and the reason is passed on to you.
+Several agents share the machine, so agents put their agent name into the names of containers, compose projects, databases and test accounts. Before they create one, they add a line for it to `.supervisor/run/<agent>-resources.md`: what it is and how to remove it (container or project name, path; the port only to identify it; for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints, added right after it starts). An agent can be stopped halfway through starting its services, and only what is recorded gets cleaned up. Once it is gone, the line starts with `[removed]`; if it can't be removed, with `[left: <reason>]`, and the reason is passed on to you.
 
 #### Removing
 
@@ -58,7 +58,9 @@ When an agent reports the end of its work (`cleaned`, `done`, `merged`, `options
 
 An item keeps track of every agent that worked on it, workers and reviewers separately. The next agent in the same role (the implementing designer after the options, a replacement worker or reviewer), and a worker sent to clean up, get the record paths of the agents before them that have exited, and clean up their unmarked lines too.
 
-If unmarked lines are left when the item ends (because an agent died), sup doesn't end it right away. It starts one agent on a detached checkout of the base branch to sweep them up, without claiming the issue, which is closed by then, and ends the item afterwards. It tries this once: if the sweep agent fails to start or dies, the item ends anyway. Items that are held, claimed by another sup, or waiting for an ownership check skip the sweep and get an FYI instead. Agents in the cleanup phase never claim issues. What isn't recorded isn't deleted, and goes in the report. With no record at all, the agent removes only what clearly belongs to this work (named after its agent or branch, or inside its worktree) and reports the rest.
+If unmarked lines are left when the item ends (because an agent died), sup doesn't end it right away. It starts one agent on a detached checkout of the base branch to sweep them up, without claiming the issue, which is closed by then, and ends the item afterwards. It tries this once: if the sweep agent fails to start or dies, the item ends anyway. If the item itself goes to another sup (its issue is claimed or taken over elsewhere), or is dropped, our agents on it are stopped at once, and the cleanup gets a task of its own: sup remembers the stopped agents across restarts, waits until their panes are gone, and then starts one agent that removes what they recorded on this machine. It leaves the issue, the PR and the branch alone. The same goes for an agent that is stopped while it is still starting. With nothing unmarked, no task is created. If that agent fails too, you get an FYI that names the records.
+
+Items that are held or waiting for an ownership check skip the sweep and get an FYI instead. Agents in the cleanup phase never claim issues. What isn't recorded isn't deleted, and goes in the report. With no record at all, the agent removes only what clearly belongs to this work (named after its agent or branch, or inside its worktree) and reports the rest.
 
 #### What sup deletes itself
 

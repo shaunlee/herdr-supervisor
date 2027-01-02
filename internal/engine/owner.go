@@ -462,6 +462,7 @@ func (e *Engine) giveUpOthersWork(ctx context.Context) {
 
 func (e *Engine) leaveExternal(ctx context.Context, it *state.Item) {
 	e.logf("%s: issue #%s is claimed by another sup; leaving the PR to it", it.ID, it.ForIssue)
+	e.handOverRecords(it)
 	if rv := e.St.Agents[it.Reviewer]; rv != nil {
 		e.release(ctx, rv, "issue claimed by another sup")
 		e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("PR #%d belongs to issue #%s, which another supervisor has claimed. Our reviewer on it was released.", it.PR, it.ForIssue), false)

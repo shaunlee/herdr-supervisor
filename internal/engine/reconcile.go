@@ -113,6 +113,7 @@ func (e *Engine) Reconcile(ctx context.Context) {
 		e.checkDeps(ctx, anyOpen, sample)
 	}
 	e.retryLeftovers(ctx)
+	e.sweepLeftBehind()
 	e.gateDirections(ctx)
 	e.askDueReviews()
 	e.askLessons(ctx)
@@ -301,7 +302,7 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 			e.updateFromIssue(ctx, it, is)
 			if it.Phase == state.PhaseQueued && it.Worker == "" && !it.Priority && it.Takeover == "" {
 				if busy, who := e.assignedElsewhere(is); busy {
-					delete(e.St.Items, id)
+					e.dropItem(it)
 					e.notice("assigned-"+id, e.Cfg.Timing.StaleClaim.Duration, state.MsgFYI, "", fmt.Sprintf(
 						"Issue #%s %q was assigned to %s after it was queued, so it is no longer dispatched. To have the team work on it anyway: `sup takeover issue-%s \"reason\"`.",
 						is.Key, is.Title, who, is.Key), false)
@@ -309,7 +310,7 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 			}
 		}
 	}
-	for id, it := range e.St.Items {
+	for _, it := range e.St.Items {
 		if it.Kind != state.KindIssue || !it.Active() {
 			continue
 		}
@@ -327,7 +328,7 @@ func (e *Engine) syncIssues(ctx context.Context, issues []tracker.Issue, now tim
 					continue
 				}
 			}
-			delete(e.St.Items, id)
+			e.dropItem(it)
 			continue
 		}
 		if anyOpen[it.Key] {
@@ -703,6 +704,8 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 	}
 	e.logf("%s: PR #%d was taken as external (%s); it is this issue's PR", it.ID, p.Number, ext.ID)
 	it.PR = p.Number
+	it.WorkerNames = append(it.WorkerNames, ext.WorkerNames...)
+	it.ReviewerNames = append(it.ReviewerNames, ext.ReviewerNames...)
 	delete(e.St.Notices, "adopt-wait-"+it.ID)
 	if coder := e.St.Agents[it.Worker]; coder != nil && coder.Ready && it.Phase == state.PhaseWorking {
 		if rv := e.St.Agents[ext.Reviewer]; rv != nil {
@@ -718,8 +721,6 @@ func (e *Engine) adoptExternal(ctx context.Context, ext *state.Item, p tracker.P
 		}
 		it.Worker = cmp.Or(it.Worker, ext.Worker)
 		it.WorkerSessions = append(it.WorkerSessions, ext.WorkerSessions...)
-		it.WorkerNames = append(it.WorkerNames, ext.WorkerNames...)
-		it.ReviewerNames = append(it.ReviewerNames, ext.ReviewerNames...)
 		for _, a := range e.St.Agents {
 			if a.ItemID == ext.ID {
 				a.ItemID = it.ID

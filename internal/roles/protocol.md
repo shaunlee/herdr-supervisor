@@ -60,10 +60,13 @@ Rules:
    to delete). Delete them the way rule 9 says.
    Other agents work on this machine at the same time, so put your agent name
    in what you can name (containers, compose projects, databases, test
-   accounts), and the moment you create something, add a line for it to
+   accounts), and **before** you create something, add a line for it to
    `{{.Repo}}/.supervisor/run/{{.Agent}}-resources.md`: what it is and how to
    remove it (container or project name, path, the port only to identify it;
-   for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints).
+   for a process, the line `ps -p <pid> -o pid=,lstart=,command=` prints,
+   added right after it starts). You can be stopped at any moment, also halfway
+   through a script that starts services: give it the names, and record them,
+   before you run it.
    When you remove it, start its line with `[removed]`; when you cannot, with
    `[left: <why>]` (the human is told). Never delete the file: if you exit
    before cleaning up, whoever cleans up after you works from it, and the

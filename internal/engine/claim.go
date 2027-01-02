@@ -612,6 +612,7 @@ func (e *Engine) workingOn(it *state.Item) bool {
 
 func (e *Engine) supersededBy(ctx context.Context, it *state.Item, owner tracker.Claim) {
 	e.logf("%s taken over by %s@%s (%s)", it.ID, owner.Team, owner.Host, owner.Instance)
+	e.handOverRecords(it)
 	for _, n := range []string{it.Worker, it.Reviewer} {
 		if a := e.St.Agents[n]; a != nil {
 			e.release(ctx, a, "claim superseded")

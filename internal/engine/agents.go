@@ -491,7 +491,8 @@ const (
 	markRemoved = "[removed]"
 	markLeft    = "[left:"
 	checkPID    = "Before you stop a recorded PID, run `ps -p <pid> -o pid=,lstart=,command=` and compare with the record: " +
-		"if it differs, that process is gone and the PID is someone else's now, so mark the line `" + markRemoved + "` and stop nothing. "
+		"if it differs, that process is gone and the PID is someone else's now, so mark the line `" + markRemoved + "` and stop nothing. " +
+		"A line is written before its resource is created, so it may name something that never came to exist: mark that `" + markRemoved + "` too. "
 )
 
 var (
@@ -578,16 +579,21 @@ func (e *Engine) unhandledRecord(agent string, it *state.Item, event string) err
 	return nil
 }
 
-func (e *Engine) sweepLeftovers(ctx context.Context, it *state.Item) bool {
-	if it.LeftoverSweep || it.Held || it.Foreign != nil || e.St.OwnerWait[it.ID] {
-		return false
-	}
+func (e *Engine) openRecords(it *state.Item) []string {
 	var open []string
 	for _, n := range itemAgents(it) {
 		if lines, _ := recordLines(e.resourceRecord(n)); len(lines) > 0 {
 			open = append(open, e.resourceRecord(n))
 		}
 	}
+	return open
+}
+
+func (e *Engine) sweepLeftovers(ctx context.Context, it *state.Item) bool {
+	if it.LeftoverSweep || it.Held || it.Foreign != nil || e.St.OwnerWait[it.ID] {
+		return false
+	}
+	open := e.openRecords(it)
 	if len(open) == 0 {
 		return false
 	}
@@ -601,9 +607,13 @@ func (e *Engine) sweepLeftovers(ctx context.Context, it *state.Item) bool {
 }
 
 func (e *Engine) sweepText(it *state.Item, ref string) string {
-	return fmt.Sprintf("The work on %s is over, but agents that worked on it exited without removing what they created. "+
-		"Your only job is to remove that. Do not change the code. Your worktree is a detached checkout for this; leave it clean. %s"+
-		"Then run `sup report cleaned -m \"<what you removed, and what you could not>\"`.", cmp.Or(ref, e.itemLabel(it)), e.resourceRecordsText(it))
+	why := fmt.Sprintf("The work on %s is over, but agents that worked on it exited without removing what they created. ", cmp.Or(ref, e.itemLabel(it)))
+	if it.SweepOf != "" {
+		why = fmt.Sprintf("Agents of ours that worked on %s were stopped before they removed what they created. "+
+			"Others may be working on it now: leave its issue, PR and branch alone. ", it.SweepOf)
+	}
+	return why + fmt.Sprintf("Your only job is to remove that. Do not change the code. Your worktree is a detached checkout for this; leave it clean. %s"+
+		"Then run `sup report cleaned -m \"<what you removed, and what you could not>\"`.", e.resourceRecordsText(it))
 }
 
 func (e *Engine) settleRecords(it *state.Item) {

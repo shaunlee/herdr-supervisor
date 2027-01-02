@@ -123,6 +123,7 @@ type Item struct {
 	WorkerNames     []string      `json:"worker_names,omitempty"`
 	ReviewerNames   []string      `json:"reviewer_names,omitempty"`
 	LeftoverSweep   bool          `json:"leftover_sweep,omitempty"`
+	SweepOf         string        `json:"sweep_of,omitempty"` // the work whose stopped agents this task cleans up after
 	Foreign         *ForeignClaim `json:"foreign,omitempty"`
 	Takeover        string        `json:"takeover,omitempty"`
 	OwnerChecked    time.Time     `json:"owner_checked,omitempty"`
@@ -189,6 +190,12 @@ type Seen struct {
 type UnreadableMsg struct {
 	ID int `json:"id"`
 	PR int `json:"pr"`
+}
+
+// LeftBehind names agents whose resource records nobody has looked at yet.
+type LeftBehind struct {
+	Label  string   `json:"label"`
+	Agents []string `json:"agents"`
 }
 
 type PRClaim struct {
@@ -296,6 +303,7 @@ type State struct {
 	UnhandledSig   string               `json:"unhandled_sig,omitempty"`
 	RoleChosenKept bool                 `json:"role_chosen_kept,omitempty"`
 	Leftovers      []Leftover           `json:"leftovers,omitempty"`
+	LeftBehind     []LeftBehind         `json:"left_behind,omitempty"`
 	Orphans        map[string]Orphan    `json:"orphans,omitempty"`
 	// WorktreeSessions holds the agent sessions to delete once their worktree is gone, by session ID.
 	WorktreeSessions map[string]WorktreeSession `json:"worktree_sessions,omitempty"`
