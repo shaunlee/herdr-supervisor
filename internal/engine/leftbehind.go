@@ -49,53 +49,69 @@ func (e *Engine) beingSwept(agent string) bool {
 // agents left something unmarked. It has its own item, so it neither waits for
 // the work it came from nor touches it.
 func (e *Engine) sweepLeftBehind() {
+	type group struct {
+		label    string
+		agents   []string
+		unmarked bool
+	}
 	var wait []state.LeftBehind
-	var labels []string
-	gone := map[string][]string{}
+	var groups []*group
 	for _, lb := range e.St.LeftBehind {
 		if e.beingSwept(lb.Agent) {
 			continue
 		}
-		if e.St.Agents[lb.Agent] != nil || e.paneLeft(lb.Agent) || !e.recordReadable(lb) {
+		if e.St.Agents[lb.Agent] != nil || e.paneLeft(lb.Agent) {
 			wait = append(wait, lb)
 			continue
 		}
-		if gone[lb.Label] == nil {
-			labels = append(labels, lb.Label)
+		open, _, err := recordLines(e.resourceRecord(lb.Agent))
+		if err != nil {
+			e.askUnreadableRecord(&lb, err)
+			wait = append(wait, lb)
+			continue
 		}
-		gone[lb.Label] = append(gone[lb.Label], lb.Agent)
+		if lb.Asked != 0 {
+			e.closeMsgs("the record can be read again", func(m *state.Message) bool { return m.ID == lb.Asked })
+		}
+		i := slices.IndexFunc(groups, func(g *group) bool { return g.label == lb.Label })
+		if i < 0 {
+			i, groups = len(groups), append(groups, &group{label: lb.Label})
+		}
+		groups[i].agents = append(groups[i].agents, lb.Agent)
+		groups[i].unmarked = groups[i].unmarked || len(open) > 0
 	}
 	e.St.LeftBehind = wait
-	for _, label := range labels {
-		e.sweepAfter(label, gone[label])
+	for _, g := range groups {
+		it := e.cleanupTask(g.label, g.agents)
+		if g.unmarked {
+			e.queueCleanup(it)
+		} else {
+			e.settleRecords(it)
+		}
 	}
 }
 
-func (e *Engine) recordReadable(lb state.LeftBehind) bool {
-	path := e.resourceRecord(lb.Agent)
-	_, _, err := recordLines(path)
-	if err != nil {
-		e.notice("record-"+lb.Agent, e.Cfg.Timing.StaleClaim.Duration, state.MsgFailed, "", fmt.Sprintf(
-			"%s was stopped on %s, and its resource record cannot be read: %v. What it created may still be running. "+
-				"It is tried again by itself; make %s readable, or delete it once what it lists is gone.", lb.Agent, lb.Label, err, path), true)
-		return false
-	}
-	delete(e.St.Notices, "record-"+lb.Agent)
-	return true
-}
-
-func (e *Engine) sweepAfter(label string, agents []string) {
-	now := e.Now()
-	it := &state.Item{Kind: state.KindTask, Role: e.roleFor(nil), Task: "Remove what agents left behind on " + label, SweepOf: label,
-		Phase: state.PhaseCleanup, LeftoverSweep: true, WorkerNames: agents, Created: now, Updated: now}
-	if len(e.openRecords(it)) == 0 {
-		e.settleRecords(it)
+func (e *Engine) askUnreadableRecord(lb *state.LeftBehind, err error) {
+	if lb.Asked != 0 {
 		return
 	}
+	lb.Asked = e.msg(state.MsgFailed, "supervisor", "", fmt.Sprintf(
+		"%s was stopped on %s, and its resource record cannot be read: %v. What it created may still be running. "+
+			"It is tried again by itself, and this closes once it can be read; make %s readable, or delete it once what it lists is gone.",
+		lb.Agent, lb.Label, err, e.resourceRecord(lb.Agent)), true).ID
+}
+
+func (e *Engine) cleanupTask(label string, agents []string) *state.Item {
+	now := e.Now()
+	return &state.Item{Kind: state.KindTask, Role: e.roleFor(nil), Task: "Remove what agents left behind on " + label, SweepOf: label,
+		Phase: state.PhaseCleanup, LeftoverSweep: true, WorkerNames: agents, Created: now, Updated: now}
+}
+
+func (e *Engine) queueCleanup(it *state.Item) {
 	it.Key = strconv.Itoa(e.St.NextTask)
 	it.ID = "task-" + it.Key
 	e.St.NextTask++
 	e.St.Items[it.ID] = it
 	e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
-		"Agents stopped on %s left resources behind. %s removes what they recorded.", label, it.ID), false)
+		"Agents stopped on %s left resources behind. %s removes what they recorded.", it.SweepOf, it.ID), false)
 }

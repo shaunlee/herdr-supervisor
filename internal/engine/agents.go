@@ -512,8 +512,10 @@ func itemAgents(it *state.Item) []string {
 	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(it.WorkerNames, it.ReviewerNames))))
 }
 
+var readRecord = os.ReadFile // replaced in tests
+
 func recordLines(path string) (open, left []string, err error) {
-	b, err := os.ReadFile(path)
+	b, err := readRecord(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}

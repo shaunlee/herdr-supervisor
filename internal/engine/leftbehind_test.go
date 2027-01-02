@@ -299,11 +299,20 @@ func TestUnreadableRecordIsKeptAndTriedAgain(t *testing.T) {
 	if n := len(msgsWith(x, state.MsgFailed, rec)); n != 1 {
 		t.Fatalf("told %d times about the unreadable record, want once", n)
 	}
+	x.c.add(2 * x.e.Cfg.Timing.StaleClaim.Duration)
+	x.reconcile()
+	asked := msgsWith(x, state.MsgFailed, rec)
+	if len(asked) != 1 || !asked[0].Closed.IsZero() {
+		t.Fatalf("%d messages about one record that stays unreadable, want 1 open", len(asked))
+	}
 	if err := os.Chmod(rec, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	x.reconcile()
 	wantOneSweep(t, x)
+	if asked[0].Closed.IsZero() {
+		t.Fatal("the message stays open though the record can be read again")
+	}
 }
 
 func TestItemWithAnUnreadableRecordKeepsIt(t *testing.T) {
@@ -359,5 +368,28 @@ func TestEachStoppedAgentIsCleanedUpOnce(t *testing.T) {
 	}
 	if len(x.e.St.Items) != 2 {
 		t.Fatalf("%d cleanups, want 2", len(x.e.St.Items))
+	}
+}
+
+// What the first read found decides: a record that fails to be read right
+// after it is not taken for a handled one.
+func TestCleanupIsDecidedOnOneRead(t *testing.T) {
+	x := newHarness(t, nil)
+	rec := writeRecord(t, x, "tm-dev-7")
+	x.e.mu.Lock()
+	defer x.e.mu.Unlock()
+	x.e.leaveBehind("issue #1", "tm-dev-7")
+	read := readRecord
+	t.Cleanup(func() { readRecord = read })
+	reads := 0
+	readRecord = func(path string) ([]byte, error) {
+		if reads++; reads > 1 {
+			return nil, errors.New("input/output error")
+		}
+		return read(path)
+	}
+	x.e.sweepLeftBehind()
+	if len(x.e.St.Items) != 1 || !exists(rec) {
+		t.Fatalf("%d cleanup tasks after %d reads, want 1", len(x.e.St.Items), reads)
 	}
 }

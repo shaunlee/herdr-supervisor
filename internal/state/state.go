@@ -197,6 +197,7 @@ type UnreadableMsg struct {
 type LeftBehind struct {
 	Label string `json:"label"`
 	Agent string `json:"agent"`
+	Asked int    `json:"asked,omitempty"` // the message about its record being unreadable
 }
 
 type PRClaim struct {
