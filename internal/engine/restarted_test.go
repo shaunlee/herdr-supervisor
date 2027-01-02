@@ -320,3 +320,86 @@ func TestUnsurePaneHoldsItsWorktree(t *testing.T) {
 		t.Fatalf("not going on once the pane is gone: %+v", x.e.St.Items["issue-1"])
 	}
 }
+
+// Only a shell came back, and the human resumed the conversation in it.
+func TestSessionResumedByAHumanIsLeftAlone(t *testing.T) {
+	for _, label := range []string{"tm-dev-1", ""} {
+		x := startIssue(t)
+		a := *x.e.St.Agents["tm-dev-1"]
+		pane := newTerminal(x, "tm-dev-1", false)
+		p := x.h.panes[pane]
+		p.Label = label
+		x.h.panes[pane] = p
+		x.h.agents["tm-dev-1"].Name = ""
+		if label == "" {
+			if _, err := x.e.Release(context.Background(), a.Name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 3 {
+			x.c.add(time.Hour)
+			x.poll()
+			x.reconcile()
+		}
+		if isClosed(x, pane) || len(x.wt.removed)+len(x.wt.careful) != 0 {
+			t.Fatalf("label %q: closed %v, worktrees removed %v %v", label, x.h.closed, x.wt.removed, x.wt.careful)
+		}
+		if w := x.e.St.Items["issue-1"].Worker; w != a.Name && w != "" {
+			t.Fatalf("label %q: %s works in the same worktree", label, w)
+		}
+		n := 0
+		for _, m := range x.e.St.Messages {
+			if strings.Contains(m.Text, "needs a look") || strings.Contains(m.Text, "was left open") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("label %q: told %d times", label, n)
+		}
+	}
+}
+
+func TestDoubtedAgentGetsNothing(t *testing.T) {
+	x := startIssue(t)
+	pane := newTerminal(x, "tm-dev-1", false)
+	own := x.h.agents["tm-dev-1"].AgentSession
+	x.h.agents["tm-dev-1"].AgentSession = nil
+	x.poll()
+	a, prompts := x.e.St.Agents["tm-dev-1"], x.h.promptCount("tm-dev-1")
+	if _, err := x.e.Tell(context.Background(), a.Name, "go on"); err == nil {
+		t.Fatal("told")
+	}
+	if _, err := x.e.Keys(context.Background(), a.Name, []string{"enter"}); err == nil || len(x.h.keys[a.Name]) != 0 {
+		t.Fatal("keys sent")
+	}
+	x.e.mu.Lock()
+	queued := x.e.handoff(context.Background(), a, "findings")
+	x.e.mu.Unlock()
+	mustContain(t, queued, "queued")
+	if x.h.promptCount(a.Name) != prompts {
+		t.Fatal("prompted")
+	}
+	// it turns out to be a handoff: what was queued goes out
+	x.h.agents[a.Name].AgentSession = own
+	x.h.shells[x.h.panes[pane].TerminalID] = a.ShellPID
+	x.h.setStatus(a.Name, "idle")
+	x.poll()
+	if x.h.lastPrompt(a.Name) != "findings" {
+		t.Fatalf("still held: %q", x.h.lastPrompt(a.Name))
+	}
+}
+
+func TestNoShellPIDDecidesNothing(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		x := startIssue(t)
+		pane := newTerminal(x, "tm-dev-1", false)
+		x.h.shells[x.h.panes[pane].TerminalID] = -1
+		if gone {
+			delete(x.h.agents, "tm-dev-1")
+		}
+		x.poll()
+		if x.e.St.Agents["tm-dev-1"] == nil || isClosed(x, pane) {
+			t.Fatalf("agent gone %v: decided without knowing", gone)
+		}
+	}
+}

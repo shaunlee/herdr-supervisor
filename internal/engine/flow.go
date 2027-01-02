@@ -597,6 +597,9 @@ func (e *Engine) Keys(ctx context.Context, agent string, keys []string) (string,
 	if a == nil {
 		return "", fmt.Errorf("no worker %q", agent)
 	}
+	if why := e.doubted(a); why != "" {
+		return "", errors.New("no keys sent: " + why)
+	}
 	if err := e.Herdr.AgentSendKeys(ctx, a.Name, keys); err != nil {
 		return "", err
 	}

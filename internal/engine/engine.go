@@ -375,6 +375,9 @@ func (e *Engine) vars(agent, role string, it *state.Item) roles.Vars {
 }
 
 func (e *Engine) prompt(ctx context.Context, a *state.Agent, text string) error {
+	if why := e.doubted(a); why != "" {
+		return errors.New("not prompted: " + why)
+	}
 	if err := e.Herdr.AgentPrompt(ctx, a.Name, text); err != nil {
 		e.logf("prompt %s: %v", a.Name, err)
 		return err

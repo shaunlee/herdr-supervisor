@@ -108,11 +108,11 @@ func (e *Engine) paneStillOurs(ctx context.Context, l state.Leftover) (bool, err
 	if err != nil {
 		return false, err
 	}
-	named := ag.Name != "" && ag.Name == l.Agent
+	named, resumed := ag.Name != "" && ag.Name == l.Agent, sameSession(l.Session, ag)
 	switch {
-	case named && !comparable, (named || ag.Name == "") && sameSession(l.Session, ag):
+	case named && (!comparable || resumed):
 		return true, nil
-	case named || labelled || !comparable:
+	case named || labelled || !comparable || resumed: // without the name, a human may have resumed the session
 		return false, errPaneUnsure
 	}
 	return false, nil
@@ -142,7 +142,7 @@ func (e *Engine) knownTerminal(ctx context.Context, a *state.Agent, ha herdr.Age
 	// herdr lists an agent it has yet to resume, before its pane has a process.
 	unstarted := herdr.IsCode(err, "pane_not_found")
 	switch {
-	case err != nil && !unstarted:
+	case !unstarted && (err != nil || pid <= 0):
 		return false
 	case !unstarted && a.ShellPID == 0:
 		e.askRestarted(a, "whether it was restarted cannot be told. If it was (the computer or herdr restarted), it cannot report any more")
@@ -150,6 +150,7 @@ func (e *Engine) knownTerminal(ctx context.Context, a *state.Agent, ha herdr.Age
 	case !unstarted && pid == a.ShellPID:
 		e.logf("%s: its terminal is %s now (was %s), its process is the same", a.Name, ha.TerminalID, a.Terminal)
 		a.Terminal = ha.TerminalID
+		delete(e.terminalDoubt, a.Name)
 		return true
 	case !sameSession(lastSession(a), ha):
 		e.doubtTerminal(a, "it runs in a new terminal, and not in the session it had. It gets no prompts meanwhile")
@@ -169,10 +170,13 @@ func (e *Engine) shellCameBack(ctx context.Context, a *state.Agent) (bool, error
 		return false, err
 	}
 	pid, err := e.Herdr.PaneShellPID(ctx, a.PaneID)
-	if err != nil && !herdr.IsCode(err, "pane_not_found") {
-		return false, err
+	if herdr.IsCode(err, "pane_not_found") {
+		return true, nil
 	}
-	return err != nil || a.ShellPID == 0 || pid != a.ShellPID, nil
+	if err == nil && pid <= 0 {
+		err = errors.New("herdr reports no shell PID")
+	}
+	return err == nil && pid != a.ShellPID, err
 }
 
 // replaceRestarted takes an agent that herdr restarted off its work, which then
@@ -222,6 +226,15 @@ func (e *Engine) doubtTerminal(a *state.Agent, what string) {
 	if e.Now().Sub(since) >= restartDoubtFor {
 		e.askRestarted(a, what)
 	}
+}
+
+// doubted: what runs under a's name may not be the agent we started, and must
+// not be given work.
+func (e *Engine) doubted(a *state.Agent) string {
+	if _, ok := e.terminalDoubt[a.Name]; !ok {
+		return ""
+	}
+	return "whether " + a.Name + " is still the agent sup started is not clear (look at its pane " + a.PaneID + ")"
 }
 
 func restartNotice(agent string) string { return "restarted-" + agent }
