@@ -241,6 +241,7 @@ type CoordRecord struct {
 	Name     string `json:"name,omitempty"`
 	Pane     string `json:"pane,omitempty"`
 	Terminal string `json:"terminal,omitempty"`
+	Shell    string `json:"shell,omitempty"` // its PID and start
 	Kind     string `json:"kind,omitempty"`
 	Session  string `json:"session,omitempty"`
 	Launched bool   `json:"launched,omitempty"`

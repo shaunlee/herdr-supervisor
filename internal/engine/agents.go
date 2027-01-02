@@ -283,11 +283,8 @@ func (e *Engine) RestartCoordinator(upgrade bool) (string, error) {
 		return "", fmt.Errorf("a coordinator restart is already running (%s)", e.coordRestart)
 	case e.draining:
 		return "", fmt.Errorf("the daemon is restarting; try again in a moment")
-	case !rec.Launched || rec.Name == "" || rec.Pane == "" || rec.Terminal == "":
-		return "", fmt.Errorf("coordinator %q was not started by `sup start` (or its pane is unknown), so sup cannot start it again. "+
-			"Quit it, upgrade, and start it again in the same pane: the supervisor re-attaches it", rec.Name)
-	case kc.ExitCommand == "":
-		return "", fmt.Errorf("no exit_command for %s ([agents.%s] exit_command); restart it by hand", rec.Kind, rec.Kind)
+	case e.cannotRestart(rec) != "":
+		return "", errors.New(e.cannotRestart(rec))
 	case upgrade && kc.UpgradeCmd == "":
 		return "", fmt.Errorf("no upgrade_cmd for %s ([agents.%s] upgrade_cmd)", rec.Kind, rec.Kind)
 	}
@@ -295,10 +292,41 @@ func (e *Engine) RestartCoordinator(upgrade bool) (string, error) {
 	if upgrade {
 		cmd, what = kc.UpgradeCmd, "restart with `"+kc.UpgradeCmd+"`"
 	}
-	e.coordRestart = "waiting for the coordinator to be idle"
-	e.wg.Add(1)
-	go e.runCoordRestart(rec, kc, cmd)
+	e.startCoordRestart(coordRestart{rec: rec, upgrade: cmd})
 	return fmt.Sprintf("coordinator %s: %s scheduled. It waits until %s is idle; messages are held meanwhile (`sup status` shows the step).", rec.Name, what, rec.Name), nil
+}
+
+func (e *Engine) cannotRestart(rec state.CoordRecord) string {
+	switch {
+	case !rec.Launched || rec.Name == "" || rec.Pane == "" || rec.Terminal == "":
+		return fmt.Sprintf("coordinator %q was not started by `sup start` (or its pane is unknown), so sup cannot start it again. "+
+			"Quit it, upgrade, and start it again in the same pane: the supervisor re-attaches it", rec.Name)
+	case e.Cfg.Agents[rec.Kind].ExitCommand == "":
+		return fmt.Sprintf("no exit_command for %s ([agents.%s] exit_command); restart it by hand", rec.Kind, rec.Kind)
+	}
+	return ""
+}
+
+type coordRestart struct {
+	rec        state.CoordRecord
+	kind       config.AgentKind
+	upgrade    string // command to run in between
+	afterHerdr bool   // herdr restarted it; nobody asked for this
+	quit       bool   // it is not running any more
+}
+
+// startCoordRestart: call with e.mu held.
+func (e *Engine) startCoordRestart(r coordRestart) {
+	if e.draining {
+		return
+	}
+	r.kind = e.Cfg.Agents[r.rec.Kind]
+	e.coordRestart = "waiting for the coordinator to be idle"
+	if r.afterHerdr {
+		e.logf("coordinator %s was restarted by herdr: starting it again with its role", r.rec.Name)
+	}
+	e.wg.Add(1)
+	go e.runCoordRestart(r)
 }
 
 func (e *Engine) setRestartStep(s string) {
@@ -308,18 +336,26 @@ func (e *Engine) setRestartStep(s string) {
 	e.logf("coordinator restart: %s", s)
 }
 
-func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd string) {
+func (e *Engine) runCoordRestart(r coordRestart) {
 	defer e.wg.Done()
+	rec, kc, cmd := r.rec, r.kind, r.upgrade
 	ctx, cancel := context.WithTimeout(context.Background(), restartIdleWait+restartExitWait+upgradeWait+10*time.Minute)
 	defer cancel()
 	stop := func(step string, err error, running bool) {
 		tail := " The coordinator is NOT running: start it with `sup start` (it resumes in the same pane)."
 		if running {
 			tail = " The coordinator keeps running as it was."
+			if r.afterHerdr {
+				tail = " herdr restarted it without its role and permissions, and it keeps running like that: run `sup coordinator restart`."
+			}
 		}
 		text := fmt.Sprintf("Coordinator restart stopped while %s: %v.%s", step, err, tail)
 		e.mu.Lock()
 		e.coordRestart = ""
+		if r.afterHerdr { // not tried again by itself
+			rec.Shell = ""
+			e.St.Coord = rec
+		}
 		e.logf("%s", text)
 		e.msg(state.MsgFailed, "supervisor", "", text, false)
 		e.save()
@@ -328,51 +364,7 @@ func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd
 		e.Kick()
 	}
 
-	var moved error
-	if !waitUntil(ctx, restartIdleWait, func() bool {
-		ag, err := e.Herdr.AgentGet(ctx, rec.Name)
-		if err != nil {
-			return false
-		}
-		tid := ag.TerminalID
-		if tid == "" && ag.PaneID == rec.Pane {
-			p, perr := e.Herdr.PaneGet(ctx, rec.Pane)
-			if perr != nil {
-				return false
-			}
-			tid = p.TerminalID
-		}
-		if ag.PaneID != rec.Pane || tid != rec.Terminal {
-			moved = fmt.Errorf("%s now runs in pane %s, terminal %s (recorded: pane %s, terminal %s)", rec.Name, ag.PaneID, cmp.Or(tid, "unknown"), rec.Pane, rec.Terminal)
-			return true
-		}
-		if ag.Status != "idle" && ag.Status != "done" {
-			return false
-		}
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.coordPane = ag.PaneID
-		return e.coordQuiet(ctx, e.Now()) == ""
-	}) {
-		stop("waiting for the coordinator to be idle", fmt.Errorf("it stayed busy (or someone was typing to it) for %s", restartIdleWait), true)
-		return
-	}
-	if moved != nil {
-		stop("checking the coordinator's terminal", moved, true)
-		return
-	}
-
-	e.setRestartStep("quitting the coordinator")
-	if err := e.Herdr.AgentPrompt(ctx, rec.Name, kc.ExitCommand); err != nil {
-		stop("asking the coordinator to quit", err, true)
-		return
-	}
-	if !waitUntil(ctx, restartExitWait, func() bool {
-		_, err1 := e.Herdr.AgentGet(ctx, rec.Name)
-		_, err2 := e.Herdr.AgentGet(ctx, rec.Pane)
-		return herdr.IsCode(err1, "agent_not_found") && herdr.IsCode(err2, "agent_not_found")
-	}) {
-		stop("waiting for the coordinator to quit", fmt.Errorf("it still runs %s after `%s`", restartExitWait, kc.ExitCommand), true)
+	if !r.quit && !e.quitCoordinator(ctx, rec, kc, stop) {
 		return
 	}
 
@@ -438,6 +430,9 @@ func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd
 		e.logf("coordinator restart: %s", res.Warn)
 	}
 	text := "You were restarted by `sup coordinator restart`" + upgraded + ". "
+	if r.afterHerdr {
+		text = "herdr was restarted, and you came back without your role and permissions, so the supervisor started you again. "
+	}
 	if res.Resumed {
 		text += "Your conversation was resumed; carry on."
 	} else {
@@ -453,6 +448,59 @@ func (e *Engine) runCoordRestart(rec state.CoordRecord, kc config.AgentKind, cmd
 		_ = e.notify(ctx, "["+e.Cfg.Team+"] coordinator restarted", text)
 	}
 	e.Kick()
+}
+
+// quitCoordinator waits until the coordinator is idle and ends it. When it cannot,
+// it says so through stop and returns false.
+func (e *Engine) quitCoordinator(ctx context.Context, rec state.CoordRecord, kc config.AgentKind, stop func(step string, err error, running bool)) bool {
+	var moved error
+	if !waitUntil(ctx, restartIdleWait, func() bool {
+		ag, err := e.Herdr.AgentGet(ctx, rec.Name)
+		if err != nil {
+			return false
+		}
+		tid := ag.TerminalID
+		if tid == "" && ag.PaneID == rec.Pane {
+			p, perr := e.Herdr.PaneGet(ctx, rec.Pane)
+			if perr != nil {
+				return false
+			}
+			tid = p.TerminalID
+		}
+		if ag.PaneID != rec.Pane || tid != rec.Terminal {
+			moved = fmt.Errorf("%s now runs in pane %s, terminal %s (recorded: pane %s, terminal %s)", rec.Name, ag.PaneID, cmp.Or(tid, "unknown"), rec.Pane, rec.Terminal)
+			return true
+		}
+		if ag.Status != "idle" && ag.Status != "done" {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.coordPane = ag.PaneID
+		return e.coordQuiet(ctx, e.Now()) == ""
+	}) {
+		stop("waiting for the coordinator to be idle", fmt.Errorf("it stayed busy (or someone was typing to it) for %s", restartIdleWait), true)
+		return false
+	}
+	if moved != nil {
+		stop("checking the coordinator's terminal", moved, true)
+		return false
+	}
+
+	e.setRestartStep("quitting the coordinator")
+	if err := e.Herdr.AgentPrompt(ctx, rec.Name, kc.ExitCommand); err != nil {
+		stop("asking the coordinator to quit", err, true)
+		return false
+	}
+	if !waitUntil(ctx, restartExitWait, func() bool {
+		_, err1 := e.Herdr.AgentGet(ctx, rec.Name)
+		_, err2 := e.Herdr.AgentGet(ctx, rec.Pane)
+		return herdr.IsCode(err1, "agent_not_found") && herdr.IsCode(err2, "agent_not_found")
+	}) {
+		stop("waiting for the coordinator to quit", fmt.Errorf("it still runs %s after `%s`", restartExitWait, kc.ExitCommand), true)
+		return false
+	}
+	return true
 }
 
 func (e *Engine) coordPlan(ctx context.Context, rec state.CoordRecord) (coord.Plan, error) {

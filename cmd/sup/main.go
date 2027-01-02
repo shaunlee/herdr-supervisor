@@ -622,10 +622,10 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 	}
 	reuse, reuseTerm := "", ""
 	if old.Launched && old.Pane != "" && old.Terminal != "" {
-		if pn, err := hc.PaneGet(ctx, old.Pane); err == nil && pn.TerminalID == old.Terminal {
+		if pn, err := hc.PaneGet(ctx, old.Pane); err == nil && coordPaneBack(old, pn) {
 			ag, err := hc.AgentGet(ctx, old.Pane)
 			switch {
-			case err == nil && ag.Name == "":
+			case err == nil && ag.Name == "" && pn.TerminalID == old.Terminal:
 				if err := hc.AgentRename(ctx, old.Pane, name); err != nil {
 					die("re-attach the coordinator in pane %s: %v", old.Pane, err)
 				}
@@ -637,11 +637,11 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 				}
 				return &r
 			case err == nil:
-				fmt.Printf("pane %s now runs %s (%s); leaving it alone\n", old.Pane, ag.Name, ag.Agent)
+				fmt.Printf("pane %s now runs %s (%s); leaving it alone\n", old.Pane, cmp.Or(ag.Name, "another agent"), ag.Agent)
 			case paneBusy(ctx, hc, old.Pane):
 				fmt.Printf("pane %s is busy with another command; opening a new coordinator tab\n", old.Pane)
 			default:
-				reuse, reuseTerm = old.Pane, old.Terminal
+				reuse, reuseTerm = old.Pane, pn.TerminalID
 			}
 		}
 	}
@@ -683,6 +683,12 @@ func startCoordinator(ctx context.Context, hc *herdr.Client, cfg *config.Config,
 		fmt.Printf("coordinator %s started in pane %s\n", name, res.Rec.Pane)
 	}
 	return &res.Rec
+}
+
+// coordPaneBack: the coordinator's pane, also after a herdr restart, which gives
+// it a new terminal but keeps the label sup gave it.
+func coordPaneBack(old state.CoordRecord, pn herdr.Pane) bool {
+	return pn.TerminalID == old.Terminal || pn.TerminalID != "" && old.Name != "" && pn.Label == old.Name
 }
 
 func lastCoord(cfg *config.Config) state.CoordRecord {

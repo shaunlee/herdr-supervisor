@@ -255,7 +255,8 @@ func (e *Engine) stillOurAgent(ctx context.Context, a *state.Agent, ha herdr.Age
 		now := l
 		now.Terminal = cmp.Or(ha.TerminalID, a.Terminal)
 		shell, err := e.confirmPane(ctx, now)
-		if errors.Is(err, errPaneUnsure) { // it changed since it was listed
+		if err != nil { // it may have changed since it was listed
+			e.doubtAgent(a, l.Pane, err)
 			return false
 		}
 		a.Shell = shell // unread: the next poll tries again

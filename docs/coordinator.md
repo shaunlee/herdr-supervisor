@@ -26,6 +26,8 @@ You can also restart it by hand. Exit claude in the coordinator's pane, upgrade 
 
 While that runs, messages to the coordinator wait. If a new sup binary is installed in the meantime, the automatic upgrade waits until the restart is over, rather than stopping dispatch while it waits. If any step fails, sup tells you, including whether the coordinator is running at that point. The upgrade command comes only from the config, never from the IPC request, and workers can't run this command.
 
+sup does the same by itself after a reboot or a herdr restart, because herdr brings the coordinator back without its role and permissions. It waits until the coordinator is idle and its input line is empty, then starts it again in the same pane with the same conversation. If only the pane's shell came back, sup starts the coordinator there after about a minute, unless something runs in it; `sup start` does it at once. A coordinator you quit yourself stays ended, and `herdr update --handoff` changes nothing. If sup can't tell whether the coordinator was restarted, or can't restart it, it tells you and leaves it running.
+
 Only coordinators started by `sup start` can be restarted this way. You started a coordinator registered with `sup up` yourself, so sup only reattaches it after you restart it by hand. Agents other than claude have no default `exit_command`; set one under `[agents.<kind>]` if you need it (untested).
 
 ## When sup contacts the coordinator vs. you

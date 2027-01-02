@@ -1105,3 +1105,35 @@ func TestCheckoutAlreadyThereIsNotNew(t *testing.T) {
 		}
 	}
 }
+
+// Before its shell is on record, a pane that herdr cannot tell about is neither
+// read nor typed into, and a doubt that lasts is told.
+func TestUnconfirmedPaneWaitsAndIsTold(t *testing.T) {
+	for _, how := range []string{"another terminal", "no terminal", "timeout", "gone"} {
+		x := startIssue(t)
+		a := x.e.St.Agents["tm-dev-1"]
+		a.Shell = ""
+		x.h.setStatus(a.Name, "blocked")
+		x.h.mu.Lock()
+		x.h.screens[a.PaneID] = "private\nIs this a project you trust?\n❯ No, exit\n  Yes, I trust this folder"
+		p := x.h.panes[a.PaneID]
+		p.TerminalID = "theirs"
+		x.h.panes[a.PaneID] = p
+		switch how {
+		case "no terminal":
+			x.h.hideTerminal = a.PaneID
+		case "timeout":
+			x.h.paneErr = map[string]error{a.PaneID: errors.New("timeout")}
+		case "gone":
+			delete(x.h.panes, a.PaneID)
+		}
+		x.h.mu.Unlock()
+		for range 3 {
+			x.poll()
+			x.c.add(time.Hour)
+		}
+		if a.Shell != "" || len(x.h.keys[a.Name]) != 0 || timesTold(x, "private") != 0 || timesTold(x, "needs a look") != 1 {
+			t.Fatalf("%s: shell %q, keys %v, shown %d, told %d", how, a.Shell, x.h.keys, timesTold(x, "private"), timesTold(x, "needs a look"))
+		}
+	}
+}

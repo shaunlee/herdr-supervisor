@@ -73,35 +73,35 @@ type Worktrees interface {
 }
 
 type Engine struct {
-	mu, spawnMu                                           sync.Mutex
-	wg                                                    sync.WaitGroup
-	removing, retroSpawns, depFailed, newCheckouts        map[string]bool
-	depBadControl                                         map[string]bool
-	removeQueue                                           []state.Leftover
-	lastBaseSync, lastWhoami, lastSweep, lastConflictScan time.Time
-	coordSince, coordStable, holdSince, depsOff           time.Time
-	depFailedFrom                                         time.Time
-	roleWaitLogged                                        map[string]int
-	owners                                                map[string]*ownerRecord
-	ownerTicket                                           int
-	prTried                                               map[int]int
-	prClaiming                                            map[string]bool
-	sweeping, baseSyncDue, baseSyncing, conflictDue       bool
-	conflictScanning, resuming, qaFullWarned, coordSeen   bool
-	trackerOK, saveWarned, draining                       bool
-	baseSkip, coordStatus, coordRestart, coordPane        string
-	coordKind, coordHash, holdWhy, holdLogged             string
-	notifyErr, gateReason, login, codeLogin               string
-	conflictLog, conflictTried                            map[string]string
-	qaAsked, screenCheck, agentDoubt                      map[string]time.Time
-	offlineGen, spawning, depReadable                     int
-	kick                                                  chan struct{}
-	lastIssues                                            []tracker.Issue
-	lastOpen                                              []OpenIssue
-	lastPRs                                               []tracker.PR
-	lastCap                                               capacity.Decision
-	lastSample                                            capacity.Sample
-	saveErr                                               error
+	mu, spawnMu                                             sync.Mutex
+	wg                                                      sync.WaitGroup
+	removing, retroSpawns, depFailed, newCheckouts          map[string]bool
+	depBadControl                                           map[string]bool
+	removeQueue                                             []state.Leftover
+	lastBaseSync, lastWhoami, lastSweep, lastConflictScan   time.Time
+	coordSince, coordStable, coordDoubt, holdSince, depsOff time.Time
+	depFailedFrom                                           time.Time
+	roleWaitLogged                                          map[string]int
+	owners                                                  map[string]*ownerRecord
+	ownerTicket                                             int
+	prTried                                                 map[int]int
+	prClaiming                                              map[string]bool
+	sweeping, baseSyncDue, baseSyncing, conflictDue         bool
+	conflictScanning, resuming, qaFullWarned, coordSeen     bool
+	trackerOK, saveWarned, draining                         bool
+	baseSkip, coordStatus, coordRestart, coordPane          string
+	coordKind, coordHash, holdWhy, holdLogged               string
+	notifyErr, gateReason, login, codeLogin                 string
+	conflictLog, conflictTried                              map[string]string
+	qaAsked, screenCheck, agentDoubt                        map[string]time.Time
+	offlineGen, spawning, depReadable                       int
+	kick                                                    chan struct{}
+	lastIssues                                              []tracker.Issue
+	lastOpen                                                []OpenIssue
+	lastPRs                                                 []tracker.PR
+	lastCap                                                 capacity.Decision
+	lastSample                                              capacity.Sample
+	saveErr                                                 error
 
 	Cfg         *config.Config
 	St          *state.State
