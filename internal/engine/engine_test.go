@@ -55,8 +55,11 @@ type fakeHerdr struct {
 	getErr        map[string]error             // AgentGet fails for these targets
 	shells        map[string]int               // terminal -> shell PID
 	boot          int                          // moves every process start
-	paneErr       map[string]error             // PaneGet fails for these panes
-	pidErr        map[string]error             // PaneShellPID fails for these panes
+	onKeys        func()                       // runs under the lock after keys are sent
+	beforeRename  func(pane string)            // both run outside the lock
+	afterRename   func(pane string)
+	paneErr       map[string]error // PaneGet fails for these panes
+	pidErr        map[string]error // PaneShellPID fails for these panes
 }
 
 func newFakeHerdr() *fakeHerdr {
@@ -205,6 +208,9 @@ func (f *fakeHerdr) AgentSendKeys(ctx context.Context, t string, k []string) err
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys[t] = append(f.keys[t], k)
+	if f.onKeys != nil {
+		f.onKeys()
+	}
 	return nil
 }
 func (f *fakeHerdr) PaneVisible(ctx context.Context, p string) (string, error) {
@@ -308,6 +314,12 @@ func (f *fakeHerdr) PaneClose(ctx context.Context, p string) error {
 	return nil
 }
 func (f *fakeHerdr) PaneRename(ctx context.Context, p, l string) error {
+	if f.beforeRename != nil {
+		f.beforeRename(p)
+	}
+	if f.afterRename != nil {
+		defer f.afterRename(p)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if x, ok := f.panes[p]; ok {

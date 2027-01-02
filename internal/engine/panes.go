@@ -126,7 +126,7 @@ func (e *Engine) identify(ctx context.Context, l state.Leftover) (paneOwner, err
 		}
 		restarted = paneRestarted
 	}
-	labelled := p.Label != "" && p.Label == l.Agent
+	labelled := p.Label != "" && p.Label == l.Agent && !l.NoLabel
 	inside := slices.ContainsFunc(append([]string{l.Worktree}, l.Holds...), func(dir string) bool { return within(dir, p.Cwd) || within(dir, p.ForegroundCwd) })
 	ag, err := e.Herdr.AgentGet(ctx, l.Pane)
 	if herdr.IsCode(err, "agent_not_found") {
@@ -199,6 +199,25 @@ func (e *Engine) shellIn(ctx context.Context, pane string) (string, error) {
 	return fmt.Sprintf("%d %s", pid, started), nil
 }
 
+// confirmPane returns the shell of a pane that still has its recorded terminal.
+// The terminal is looked at last: terminals are never reused, so the shell, and
+// a label set before, are that terminal's too, and not of a pane that got its ID.
+func (e *Engine) confirmPane(ctx context.Context, l state.Leftover) (string, error) {
+	shell, shellErr := e.shellIn(ctx, l.Pane)
+	p, err := e.Herdr.PaneGet(ctx, l.Pane)
+	switch {
+	case herdr.IsCode(err, "pane_not_found"):
+		return "", errPaneUnsure
+	case err != nil:
+		return "", err
+	case l.Terminal != "" && p.TerminalID != "" && p.TerminalID != l.Terminal:
+		return "", errPaneUnsure
+	case shellErr != nil || l.Terminal == "" || p.TerminalID == "":
+		return "", nil
+	}
+	return shell, nil
+}
+
 // sameTerminal: a terminal missing on either side proves nothing.
 func sameTerminal(recorded string, ha herdr.Agent) bool {
 	return recorded != "" && recorded == ha.TerminalID
@@ -234,7 +253,7 @@ func (e *Engine) stillOurAgent(ctx context.Context, a *state.Agent, ha herdr.Age
 	delete(e.agentDoubt, a.Name)
 	delete(e.St.Notices, doubtNotice(a.Name)) // a later doubt is told again
 	if a.Shell == "" {
-		a.Shell, _ = e.shellIn(ctx, a.PaneID) // unread: the next poll tries again
+		a.Shell, _ = e.confirmPane(ctx, e.paneOf(a)) // unread: the next poll tries again
 	}
 	return true
 }
@@ -306,23 +325,12 @@ func (e *Engine) readPane(ctx context.Context, l state.Leftover, lines int) (str
 // holding is the pane left open whose agent may still work in the checkout.
 func (e *Engine) holding(path string) (state.Leftover, bool) {
 	i := slices.IndexFunc(e.St.Leftovers, func(l state.Leftover) bool {
-		return l.Pane != "" && (l.HoldsFrom == state.HoldsUnread && !e.newCheckout(path) || l.Worktree == path || slices.Contains(l.Holds, path))
+		return l.Pane != "" && (l.HoldsFrom == state.HoldsUnread && !e.newCheckouts[path] || l.Worktree == path || slices.Contains(l.Holds, path))
 	})
 	if path == "" || i < 0 {
 		return state.Leftover{}, false
 	}
 	return e.St.Leftovers[i], true
-}
-
-// newCheckout: made for an agent that is starting now. Names are never reused,
-// so no earlier agent was ever in it.
-func (e *Engine) newCheckout(path string) bool {
-	for _, a := range e.St.Agents {
-		if !a.Ready && e.WT.Path(a.Name) == path {
-			return true
-		}
-	}
-	return false
 }
 
 // holdOlder: a record from before Holds does not say which checkout the agent

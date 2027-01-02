@@ -998,3 +998,99 @@ func TestUnknownCheckoutDoesNotStopNewWork(t *testing.T) {
 		t.Fatal("the reason is not told")
 	}
 }
+
+// Before anything about the new pane is recorded, its ID goes to an empty shell
+// of somebody else's, and stays there.
+func TestPaneReusedRightAfterItWasMade(t *testing.T) {
+	for _, when := range []string{"before the label", "after the label", "before the label, herdr silent"} {
+		x := newHarness(t, nil)
+		x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+		made := ""
+		taken := func(pane string) {
+			if made == "" {
+				made = pane
+				takeOver(x, pane)
+				if strings.HasSuffix(when, "silent") {
+					x.h.paneErr = map[string]error{pane: errors.New("timeout")}
+				}
+			}
+		}
+		if when == "after the label" {
+			x.h.afterRename = taken
+		} else {
+			x.h.beforeRename = taken
+		}
+		starts := 0
+		x.h.onStart = func(string) { starts++ }
+		x.reconcile()
+		x.h.paneErr = nil
+		for range 3 {
+			x.poll()
+			x.reconcile()
+		}
+		if made == "" || starts != 0 || isClosed(x, made) {
+			t.Fatalf("%s: pane %q, %d starts, closed %v", when, made, starts, x.h.closed)
+		}
+		if timesTold(x, "Could not start") != 1 || len(x.e.St.Leftovers) != 0 {
+			t.Fatalf("%s: told %d, leftovers %+v", when, timesTold(x, "Could not start"), x.e.St.Leftovers)
+		}
+	}
+}
+
+// The same when an older record gets its shell filled in.
+func TestShellOfAReusedPaneIsNotRecorded(t *testing.T) {
+	x := startIssue(t)
+	a := x.e.St.Agents["tm-dev-1"]
+	a.Shell = ""
+	setLabel(x, a.PaneID, "")
+	x.h.mu.Lock()
+	p := x.h.panes[a.PaneID]
+	p.TerminalID = "theirs" // since the agents were listed
+	x.h.panes[a.PaneID] = p
+	x.h.mu.Unlock()
+	x.poll()
+	if a.Shell != "" {
+		t.Fatalf("recorded %q", a.Shell)
+	}
+}
+
+// An agent that moved to another pane while starting is answered by what that
+// pane shows, not by what its old one does.
+func TestStartupDialogIsReadWhereTheAgentIs(t *testing.T) {
+	x := newHarness(t, nil)
+	x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+	x.h.startStatus = "blocked"
+	x.h.onStart = func(name string) {
+		x.h.mu.Lock()
+		defer x.h.mu.Unlock()
+		a := x.h.agents[name]
+		x.h.screens[a.PaneID] = "private"
+		moved := x.h.panes[a.PaneID]
+		moved.PaneID = "w1:p77"
+		x.h.panes[moved.PaneID] = moved
+		x.h.screens[moved.PaneID] = "Is this a project you trust?\n❯ No, exit\n  Yes, I trust this folder"
+		a.PaneID = moved.PaneID
+		x.h.onKeys = func() { a.Status = "idle" }
+	}
+	x.reconcile()
+	if len(x.h.keys["tm-dev-1"]) != 1 || x.e.St.Agents["tm-dev-1"] == nil {
+		t.Fatalf("keys %v", x.h.keys)
+	}
+}
+
+// A checkout that is already there is not new, whatever its name.
+func TestCheckoutAlreadyThereIsNotNew(t *testing.T) {
+	x := newHarness(t, nil)
+	dir := t.TempDir()
+	x.e.St.Leftovers = []state.Leftover{{Agent: "tm-old-1", Pane: "w1:p9", HoldsFrom: state.HoldsUnread}}
+	for path, held := range map[string]bool{dir: true, dir + "/none": false} {
+		forget := x.e.noteNewCheckout(path)
+		if _, got := x.e.holding(path); got != held {
+			t.Fatalf("%s: held %v, want %v", path, got, held)
+		}
+		forget()
+		if _, got := x.e.holding(path); !got {
+			t.Fatalf("%s: still new after the start", path)
+		}
+	}
+}

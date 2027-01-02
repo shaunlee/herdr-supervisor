@@ -281,6 +281,7 @@ type Leftover struct {
 	Session   string    `json:"session,omitempty"`
 	Holds     []string  `json:"holds,omitempty"` // checkouts nobody else gets while the pane is open
 	HoldsFrom string    `json:"holds_from,omitempty"`
+	NoLabel   bool      `json:"no_label,omitempty"` // the label may have been put on somebody else's pane
 	Worktree  string    `json:"worktree,omitempty"`
 	Branch    string    `json:"branch,omitempty"`
 	Delete    bool      `json:"delete,omitempty"`

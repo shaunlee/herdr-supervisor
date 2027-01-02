@@ -75,7 +75,7 @@ type Worktrees interface {
 type Engine struct {
 	mu, spawnMu                                           sync.Mutex
 	wg                                                    sync.WaitGroup
-	removing, retroSpawns, depFailed                      map[string]bool
+	removing, retroSpawns, depFailed, newCheckouts        map[string]bool
 	depBadControl                                         map[string]bool
 	removeQueue                                           []state.Leftover
 	lastBaseSync, lastWhoami, lastSweep, lastConflictScan time.Time

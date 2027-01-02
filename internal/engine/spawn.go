@@ -242,6 +242,9 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	var paneID, tabID, term, wtPath, branch string
 	var pane state.Leftover
 	err := rerr
+	if path := e.WT.Path(name); err == nil {
+		defer e.noteNewCheckout(path)()
+	}
 	if err == nil && postponeIfBusy(e.WT.Path(name), "", false) {
 		return
 	}
@@ -253,11 +256,14 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	}
 	if err == nil {
 		if paneID, tabID, term, err = e.placePane(ctx, p, wtPath); err == nil {
-			shell, _ := e.shellIn(ctx, paneID) // unread: the next poll fills it in
-			pane = state.Leftover{Agent: name, Pane: paneID, Terminal: term, Shell: shell, Session: p.session, Holds: e.ownCheckouts(wtPath)}
+			pane = state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Holds: e.ownCheckouts(wtPath)}
+			pane.Shell, err = e.confirmPane(ctx, pane)
+			pane.NoLabel = err != nil
+		}
+		if err == nil {
 			e.mu.Lock()
 			if a := e.St.Agents[name]; a != nil {
-				a.PaneID, a.TabID, a.Terminal, a.Shell, a.Worktree, a.Branch = paneID, tabID, term, shell, wtPath, branch
+				a.PaneID, a.TabID, a.Terminal, a.Shell, a.Worktree, a.Branch = paneID, tabID, term, pane.Shell, wtPath, branch
 				e.recordSession(p.session, p.kind, wtPath)
 				if tabID != "" {
 					e.St.Tabs[p.role] = tabID
@@ -679,6 +685,25 @@ func (e *Engine) newPane(ctx context.Context, p spawnPlan, cwd string) (herdr.Pa
 	return root, tab.TabID, nil
 }
 
+// noteNewCheckout notes, until the returned func runs, that no earlier agent can
+// be in the checkout about to be made: nothing is there yet.
+func (e *Engine) noteNewCheckout(path string) func() {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return func() {}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.newCheckouts == nil {
+		e.newCheckouts = map[string]bool{}
+	}
+	e.newCheckouts[path] = true
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		delete(e.newCheckouts, path)
+	}
+}
+
 func (e *Engine) firstPrompt(ctx context.Context, pane state.Leftover, build func() (string, error)) error {
 	var err error
 	for tries := 0; tries < 10; tries++ {
@@ -791,7 +816,7 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, pane state.Leftover) (
 					return "", nil
 				}
 			case "blocked":
-				screen, _ := e.Herdr.PaneVisible(ctx, paneID)
+				screen, _ := e.Herdr.PaneVisible(ctx, ag.PaneID)
 				if e.autoKeys(ctx, p.name, p.kind, screen) {
 					blockedSince = time.Time{}
 				} else if blockedSince.IsZero() {
