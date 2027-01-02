@@ -85,9 +85,7 @@ func (e *Engine) Poll(ctx context.Context) {
 			e.coordSeen, e.coordStatus, e.coordPane, e.coordKind = true, ha.Status, ha.PaneID, ha.Agent
 		} else {
 			e.coordStatus = "missing"
-			if e.coordRestart == "" {
-				e.coordShellBack(ctx)
-			}
+			e.coordDoubt = coordDoubt{}
 		}
 	}
 
@@ -395,7 +393,7 @@ func (e *Engine) deliverOnce(ctx context.Context, now time.Time) string {
 	if e.coordRestart != "" {
 		return "coordinator restart in progress (" + e.coordRestart + ")"
 	}
-	if !e.coordDoubt.IsZero() {
+	if !e.coordDoubt.since.IsZero() {
 		return "finding out whether herdr restarted the coordinator"
 	}
 	if !e.coordSeen {

@@ -73,35 +73,36 @@ type Worktrees interface {
 }
 
 type Engine struct {
-	mu, spawnMu                                             sync.Mutex
-	wg                                                      sync.WaitGroup
-	removing, retroSpawns, depFailed, newCheckouts          map[string]bool
-	depBadControl                                           map[string]bool
-	removeQueue                                             []state.Leftover
-	lastBaseSync, lastWhoami, lastSweep, lastConflictScan   time.Time
-	coordSince, coordStable, coordDoubt, holdSince, depsOff time.Time
-	depFailedFrom                                           time.Time
-	roleWaitLogged                                          map[string]int
-	owners                                                  map[string]*ownerRecord
-	ownerTicket                                             int
-	prTried                                                 map[int]int
-	prClaiming                                              map[string]bool
-	sweeping, baseSyncDue, baseSyncing, conflictDue         bool
-	conflictScanning, resuming, qaFullWarned, coordSeen     bool
-	trackerOK, saveWarned, draining                         bool
-	baseSkip, coordStatus, coordRestart, coordPane          string
-	coordKind, coordHash, holdWhy, holdLogged               string
-	notifyErr, gateReason, login, codeLogin                 string
-	conflictLog, conflictTried                              map[string]string
-	qaAsked, screenCheck, agentDoubt                        map[string]time.Time
-	offlineGen, spawning, depReadable                       int
-	kick                                                    chan struct{}
-	lastIssues                                              []tracker.Issue
-	lastOpen                                                []OpenIssue
-	lastPRs                                                 []tracker.PR
-	lastCap                                                 capacity.Decision
-	lastSample                                              capacity.Sample
-	saveErr                                                 error
+	mu, spawnMu                                           sync.Mutex
+	wg                                                    sync.WaitGroup
+	removing, retroSpawns, depFailed, newCheckouts        map[string]bool
+	depBadControl                                         map[string]bool
+	removeQueue                                           []state.Leftover
+	lastBaseSync, lastWhoami, lastSweep, lastConflictScan time.Time
+	coordSince, coordStable, holdSince, depsOff           time.Time
+	depFailedFrom                                         time.Time
+	roleWaitLogged                                        map[string]int
+	owners                                                map[string]*ownerRecord
+	ownerTicket                                           int
+	prTried                                               map[int]int
+	prClaiming                                            map[string]bool
+	sweeping, baseSyncDue, baseSyncing, conflictDue       bool
+	conflictScanning, resuming, qaFullWarned, coordSeen   bool
+	trackerOK, saveWarned, draining                       bool
+	baseSkip, coordStatus, coordRestart, coordPane        string
+	coordKind, coordHash, holdWhy, holdLogged             string
+	notifyErr, gateReason, login, codeLogin               string
+	conflictLog, conflictTried                            map[string]string
+	coordDoubt                                            coordDoubt
+	qaAsked, screenCheck, agentDoubt                      map[string]time.Time
+	offlineGen, spawning, depReadable                     int
+	kick                                                  chan struct{}
+	lastIssues                                            []tracker.Issue
+	lastOpen                                              []OpenIssue
+	lastPRs                                               []tracker.PR
+	lastCap                                               capacity.Decision
+	lastSample                                            capacity.Sample
+	saveErr                                               error
 
 	Cfg         *config.Config
 	St          *state.State
@@ -115,15 +116,17 @@ type Engine struct {
 	Log         *log.Logger
 	Admit       func() (bool, string, error)
 	HasChildren func(pid int) (bool, error)
-	Started     func(pid int) (string, error)
-	AfterTick   func()
-	Teams       func() []registry.Team
-	Host        string
-	CPU         func(rootPID int) (time.Duration, error)
-	Priority    int
-	SupBin      string
-	Socket      string
-	Home        struct{ Pane, Terminal string }
+	// CoordLock fails while `sup start` starts the coordinator. Nil: no lock.
+	CoordLock func() (unlock func(), err error)
+	Started   func(pid int) (string, error)
+	AfterTick func()
+	Teams     func() []registry.Team
+	Host      string
+	CPU       func(rootPID int) (time.Duration, error)
+	Priority  int
+	SupBin    string
+	Socket    string
+	Home      struct{ Pane, Terminal string }
 }
 
 func (e *Engine) notify(ctx context.Context, title, body string) error {
@@ -187,6 +190,7 @@ func (e *Engine) SetCoordinator(rec state.CoordRecord) (string, error) {
 	defer e.save()
 	old := e.St.Coord.Name
 	e.St.Coord, e.coordStatus, e.coordSeen, e.coordPane, e.coordKind = rec, "", false, "", ""
+	e.coordDoubt = coordDoubt{}
 	e.logf("coordinator %q -> %q", old, rec.Name)
 	e.Kick()
 	return fmt.Sprintf("daemon now uses coordinator %s (was %q)", rec.Name, old), nil

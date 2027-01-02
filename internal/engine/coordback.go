@@ -20,92 +20,76 @@ func coordPaneOf(rec state.CoordRecord) state.Leftover {
 // stays as it is: it is the evidence.
 func (e *Engine) settleCoordinator(ctx context.Context, ha herdr.Agent) {
 	rec := e.St.Coord
-	if !rec.Launched || rec.Terminal == "" || ha.TerminalID == "" || rec.Terminal == ha.TerminalID {
+	if !rec.Launched || rec.Terminal == "" || rec.Terminal == ha.TerminalID {
 		e.takeCoordinator(ctx, ha)
 		return
+	}
+	lasts := e.coordDoubtLasts(ha)
+	unlock, err := e.lockCoord()
+	if err != nil {
+		return // `sup start` is starting one, and tells us when it is done
 	}
 	l := coordPaneOf(rec)
 	l.Pane = ha.PaneID
 	owner, err := e.identify(ctx, l)
 	switch {
 	case err == nil && owner == paneSame:
-		e.logf("coordinator %s runs in terminal %s now (was %s), its process is the same", rec.Name, ha.TerminalID, rec.Terminal)
+		if ha.TerminalID != "" {
+			e.logf("coordinator %s runs in terminal %s now (was %s), its process is the same", rec.Name, ha.TerminalID, rec.Terminal)
+		}
 		e.takeCoordinator(ctx, ha)
-	case err == nil && owner == paneRestarted:
-		e.coordDoubt = time.Time{}
+	case err == nil && owner == paneRestarted && ha.TerminalID != "":
 		rec.Pane, rec.Terminal, rec.Kind = ha.PaneID, ha.TerminalID, ha.Agent
 		if why := e.cannotRestart(rec); why != "" {
-			e.takeCoordinator(ctx, ha)
-			e.askCoordRestart(ctx, "herdr restarted the coordinator without its role and permissions, and sup cannot restart it properly: "+why)
-			return
+			e.takeUnknownCoordinator(ctx, ha, "herdr restarted the coordinator without its role and permissions, and sup cannot restart it properly: "+why)
+			break
 		}
-		e.startCoordRestart(coordRestart{rec: rec, afterHerdr: true})
-	case err == nil && owner == paneEither:
-		e.takeCoordinator(ctx, ha)
-		e.askCoordRestart(ctx, "The coordinator runs in a new terminal. If the computer or herdr restarted, it lost its role and permissions: run `sup coordinator restart`.")
-	case e.coordDoubtLasts():
-		e.takeCoordinator(ctx, ha)
-		e.askCoordRestart(ctx, "The coordinator runs in a new terminal and not in the session it had. If it does not act as the coordinator, run `sup coordinator restart`.")
+		e.coordDoubt = coordDoubt{}
+		e.startCoordRestart(coordRestart{rec: rec, afterHerdr: true, unlock: unlock})
+		return
+	case err == nil && owner == paneEither && ha.TerminalID != "":
+		e.takeUnknownCoordinator(ctx, ha, "The coordinator runs in a new terminal. If the computer or herdr restarted, it lost its role and permissions: run `sup coordinator restart`.")
+	case lasts:
+		e.takeUnknownCoordinator(ctx, ha, "Whether the coordinator is still the one sup started cannot be told. If it does not act as the coordinator, run `sup coordinator restart`.")
 	}
+	unlock()
 }
 
 func (e *Engine) takeCoordinator(ctx context.Context, ha herdr.Agent) {
-	e.coordDoubt = time.Time{}
-	if rec := &e.St.Coord; rec.Terminal != ha.TerminalID && ha.TerminalID != "" {
-		rec.Shell = ""
-	}
+	e.coordDoubt = coordDoubt{}
 	e.noteCoordinator(ha)
 	if rec := &e.St.Coord; rec.Launched && rec.Shell == "" {
 		rec.Shell, _ = e.confirmPane(ctx, coordPaneOf(*rec)) // unread: the next poll tries again
 	}
 }
 
-// coordShellBack: herdr restarted and brought back only the coordinator's shell.
-// It is left alone for a while: herdr may still resume the agent, and the human
-// may be running `sup start`.
-func (e *Engine) coordShellBack(ctx context.Context) {
-	rec := e.St.Coord
-	owner, err := paneGone, error(nil)
-	if rec.Shell != "" && e.cannotRestart(rec) == "" {
-		owner, err = e.identify(ctx, coordPaneOf(rec))
-	}
-	if err != nil || owner != paneRestarted {
-		e.coordDoubt = time.Time{}
-		return
-	}
-	if !e.coordDoubtLasts() {
-		return
-	}
-	e.coordDoubt = time.Time{}
-	p, err := e.Herdr.PaneGet(ctx, rec.Pane)
-	if err != nil || p.TerminalID == "" || !e.shellIdle(ctx, rec.Pane) {
-		return // somebody uses it: the human is told that the coordinator is missing
-	}
-	rec.Terminal = p.TerminalID
-	e.startCoordRestart(coordRestart{rec: rec, afterHerdr: true, quit: true})
-}
-
-func (e *Engine) shellIdle(ctx context.Context, pane string) bool {
-	if e.HasChildren == nil {
-		return false
-	}
-	pid, err := e.Herdr.PaneShellPID(ctx, pane)
-	if err != nil || pid <= 0 {
-		return false
-	}
-	busy, err := e.HasChildren(pid)
-	return err == nil && !busy
-}
-
-func (e *Engine) coordDoubtLasts() bool {
-	if e.coordDoubt.IsZero() {
-		e.coordDoubt = e.Now()
-	}
-	return e.Now().Sub(e.coordDoubt) >= doubtFor
-}
-
-func (e *Engine) askCoordRestart(ctx context.Context, text string) {
+// takeUnknownCoordinator starts the record over: what it held was of another process.
+func (e *Engine) takeUnknownCoordinator(ctx context.Context, ha herdr.Agent, text string) {
+	e.St.Coord.Terminal, e.St.Coord.Shell = "", ""
+	e.takeCoordinator(ctx, ha)
 	e.logf("%s", text)
 	e.msgNow("supervisor", "", text+" This is for the human: tell them.")
 	_ = e.notify(ctx, fmt.Sprintf("[%s] coordinator needs a look", e.Cfg.Team), text)
+}
+
+// coordDoubt is since when it is unclear who runs in that terminal.
+type coordDoubt struct {
+	since          time.Time
+	pane, terminal string
+}
+
+func (e *Engine) coordDoubtLasts(ha herdr.Agent) bool {
+	if d := e.coordDoubt; d.since.IsZero() || d.pane != ha.PaneID || d.terminal != ha.TerminalID {
+		e.coordDoubt = coordDoubt{since: e.Now(), pane: ha.PaneID, terminal: ha.TerminalID}
+	}
+	return e.Now().Sub(e.coordDoubt.since) >= doubtFor
+}
+
+// lockCoord keeps `sup start` and the daemon from starting or ending the
+// coordinator at the same time.
+func (e *Engine) lockCoord() (unlock func(), err error) {
+	if e.CoordLock == nil {
+		return func() {}, nil
+	}
+	return e.CoordLock()
 }

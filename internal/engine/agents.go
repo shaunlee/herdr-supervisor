@@ -292,7 +292,11 @@ func (e *Engine) RestartCoordinator(upgrade bool) (string, error) {
 	if upgrade {
 		cmd, what = kc.UpgradeCmd, "restart with `"+kc.UpgradeCmd+"`"
 	}
-	e.startCoordRestart(coordRestart{rec: rec, upgrade: cmd})
+	unlock, err := e.lockCoord()
+	if err != nil {
+		return "", fmt.Errorf("`sup start` is starting the coordinator; try again when it is done (%v)", err)
+	}
+	e.startCoordRestart(coordRestart{rec: rec, upgrade: cmd, unlock: unlock})
 	return fmt.Sprintf("coordinator %s: %s scheduled. It waits until %s is idle; messages are held meanwhile (`sup status` shows the step).", rec.Name, what, rec.Name), nil
 }
 
@@ -312,12 +316,13 @@ type coordRestart struct {
 	kind       config.AgentKind
 	upgrade    string // command to run in between
 	afterHerdr bool   // herdr restarted it; nobody asked for this
-	quit       bool   // it is not running any more
+	unlock     func()
 }
 
 // startCoordRestart: call with e.mu held.
 func (e *Engine) startCoordRestart(r coordRestart) {
 	if e.draining {
+		r.unlock()
 		return
 	}
 	r.kind = e.Cfg.Agents[r.rec.Kind]
@@ -338,7 +343,8 @@ func (e *Engine) setRestartStep(s string) {
 
 func (e *Engine) runCoordRestart(r coordRestart) {
 	defer e.wg.Done()
-	rec, kc, cmd := r.rec, r.kind, r.upgrade
+	defer r.unlock()
+	rec, cmd := r.rec, r.upgrade
 	ctx, cancel := context.WithTimeout(context.Background(), restartIdleWait+restartExitWait+upgradeWait+10*time.Minute)
 	defer cancel()
 	stop := func(step string, err error, running bool) {
@@ -364,7 +370,7 @@ func (e *Engine) runCoordRestart(r coordRestart) {
 		e.Kick()
 	}
 
-	if !r.quit && !e.quitCoordinator(ctx, rec, kc, stop) {
+	if !e.quitCoordinator(ctx, r, stop) {
 		return
 	}
 
@@ -452,7 +458,8 @@ func (e *Engine) runCoordRestart(r coordRestart) {
 
 // quitCoordinator waits until the coordinator is idle and ends it. When it cannot,
 // it says so through stop and returns false.
-func (e *Engine) quitCoordinator(ctx context.Context, rec state.CoordRecord, kc config.AgentKind, stop func(step string, err error, running bool)) bool {
+func (e *Engine) quitCoordinator(ctx context.Context, r coordRestart, stop func(step string, err error, running bool)) bool {
+	rec, kc := r.rec, r.kind
 	var moved error
 	if !waitUntil(ctx, restartIdleWait, func() bool {
 		ag, err := e.Herdr.AgentGet(ctx, rec.Name)
@@ -469,6 +476,11 @@ func (e *Engine) quitCoordinator(ctx context.Context, rec state.CoordRecord, kc 
 		}
 		if ag.PaneID != rec.Pane || tid != rec.Terminal {
 			moved = fmt.Errorf("%s now runs in pane %s, terminal %s (recorded: pane %s, terminal %s)", rec.Name, ag.PaneID, cmp.Or(tid, "unknown"), rec.Pane, rec.Terminal)
+			return true
+		}
+		// Nobody asked for this one: a conversation the human changed to meanwhile is not ended.
+		if r.afterHerdr && (ag.Agent != rec.Kind || !sameSession(rec.Session, ag)) {
+			moved = errors.New("it is not in the session it had any more")
 			return true
 		}
 		if ag.Status != "idle" && ag.Status != "done" {

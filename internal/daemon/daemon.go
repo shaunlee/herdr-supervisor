@@ -61,6 +61,13 @@ func Build(root string, hc *herdr.Client) (*engine.Engine, error) {
 		e.SupBin, _ = filepath.EvalSymlinks(exe)
 	}
 	e.Socket, e.Priority, e.HasChildren = config.SocketPath(root), cfg.Priority(), proc.HasChildren
+	e.CoordLock = func() (func(), error) {
+		f, err := ipc.Lock(config.CoordLockPath(root))
+		if err != nil {
+			return nil, err
+		}
+		return func() { f.Close() }, nil
+	}
 	e.Host, _ = os.Hostname()
 	l := cfg.Limits
 	gate := capacity.NewGate(filepath.Join(filepath.Dir(registry.Dir()), "capacity.json"), capacity.Limits{MaxLoad: l.MaxLoad, MaxMem: l.MaxMem, AgentMemMB: l.AgentMemMB})

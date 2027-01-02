@@ -567,6 +567,9 @@ func DefaultsTOML(root string) string {
 	return buf.String()
 }
 
+// CoordLockPath is held by whoever starts or restarts the coordinator.
+func CoordLockPath(root string) string { return SocketPath(root) + "-coord" }
+
 func SocketPath(root string) string {
 	h := sha1.Sum([]byte(root))
 	return filepath.Join(StateBase(), TeamName(filepath.Base(root))+"-"+hex.EncodeToString(h[:4])+".sock")

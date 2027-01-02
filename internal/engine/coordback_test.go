@@ -3,10 +3,10 @@ package engine
 import (
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/shaunlee/herdr-supervisor/internal/herdr"
 	"github.com/shaunlee/herdr-supervisor/internal/state"
 )
 
@@ -15,7 +15,6 @@ import (
 func coordBack(t *testing.T, keepShell bool) *harness {
 	t.Helper()
 	x := coordHarness(t)
-	x.e.HasChildren = func(int) (bool, error) { return false, nil }
 	x.h.agents["tm-coord"].AgentSession = session("S1")
 	setLabel(x, "w1:p0", "tm-coord")
 	x.poll()
@@ -142,59 +141,162 @@ func TestCoordinatorWithLateSession(t *testing.T) {
 		x.c.add(time.Hour)
 		x.poll()
 		x.e.Wait()
-		if started(x) != comes || !comes && timesTold(x, "not in the session it had") != 1 {
+		if started(x) != comes || !comes && timesTold(x, "is still the one sup started cannot be told") != 1 {
 			t.Fatalf("session comes %v: started %v", comes, started(x))
 		}
 	}
 }
 
-func TestCoordinatorShellLeftByAHerdrRestart(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		mut  func(x *harness)
-		want bool
-	}{
-		{"idle shell", func(x *harness) {}, true},
-		{"shell in use", func(x *harness) { x.e.HasChildren = func(int) (bool, error) { return true, nil } }, false},
-		{"not our label", func(x *harness) { setLabel(x, "w1:p0", "mine") }, false},
-		{"older record", func(x *harness) { x.e.St.Coord.Shell = "" }, false},
-		{"resumed by hand", func(x *harness) {
-			x.h.agents["hand"] = &herdr.Agent{Agent: "claude", Status: "idle", PaneID: "w1:p0", TerminalID: "term-new", AgentSession: session("S1")}
-		}, false},
-	} {
+// Only its shell came back: that is for `sup start`, and the human is told.
+func TestCoordinatorShellAloneIsNotStarted(t *testing.T) {
+	x := coordBack(t, false)
+	x.h.agents["tm-coord"].AgentSession = nil
+	x.poll() // in doubt, and then it is gone
+	delete(x.h.agents, "tm-coord")
+	x.e.mu.Lock()
+	x.e.msgNow("supervisor", "", "hello coordinator")
+	x.e.mu.Unlock()
+	for range 2 {
+		x.c.add(time.Hour)
+		x.poll()
+		x.e.Wait()
+	}
+	if started(x) || len(x.h.runs) != 0 || len(x.h.notes) == 0 {
+		t.Fatalf("started %v, typed %v, notified %q", started(x), x.h.runs, x.h.notes)
+	}
+}
+
+// The human changes to another conversation while the restart waits.
+func TestCoordinatorSwitchedToAnotherSessionIsNotEnded(t *testing.T) {
+	for _, now := range []string{"S2", ""} {
 		x := coordBack(t, false)
+		x.h.setStatus("tm-coord", "working")
+		x.poll()
+		if x.e.coordRestart == "" {
+			t.Fatal("no restart scheduled")
+		}
 		x.h.mu.Lock()
-		delete(x.h.agents, "tm-coord")
+		x.h.agents["tm-coord"].AgentSession = session(now)
+		x.h.agents["tm-coord"].Status = "idle"
 		x.h.mu.Unlock()
-		c.mut(x)
+		x.e.Wait()
+		for range 3 {
+			x.poll()
+			x.e.Wait()
+		}
+		if started(x) || slices.Contains(x.h.allPrompts("tm-coord"), "/exit") || timesTold(x, "not in the session it had any more") != 1 {
+			t.Fatalf("session %q: started %v, prompts %q", now, started(x), x.h.allPrompts("tm-coord"))
+		}
+		if now != "" && x.e.St.Coord.Session != now {
+			t.Fatalf("record %+v", x.e.St.Coord)
+		}
+	}
+}
+
+// herdr leaves out the terminal first: what is there is not learnt as evidence.
+func TestCoordinatorWithoutTerminalIsNotLearnt(t *testing.T) {
+	for _, lasts := range []bool{false, true} {
+		x := coordBack(t, false)
+		x.h.agents["tm-coord"].AgentSession = session("S2")
+		x.h.agents["tm-coord"].TerminalID = ""
 		x.e.mu.Lock()
 		x.e.msgNow("supervisor", "", "hello coordinator")
 		x.e.mu.Unlock()
 		x.poll()
-		x.e.Wait()
-		if started(x) {
-			t.Fatalf("%s: started at once", c.name)
+		if x.e.St.Coord.Session != "S1" || len(x.h.allPrompts("tm-coord")) != 0 {
+			t.Fatalf("record %+v, prompts %q", x.e.St.Coord, x.h.allPrompts("tm-coord"))
 		}
-		x.c.add(2 * time.Minute)
+		if lasts {
+			x.c.add(time.Hour)
+			x.poll()
+		}
+		x.h.agents["tm-coord"].TerminalID = "term-new"
+		for range 3 {
+			x.poll()
+			x.e.Wait()
+			x.c.add(time.Hour)
+		}
+		if started(x) || slices.Contains(x.h.allPrompts("tm-coord"), "/exit") || x.e.St.Coord.Terminal != "term-new" {
+			t.Fatalf("lasts %v: started %v, record %+v", lasts, started(x), x.e.St.Coord)
+		}
+		if timesTold(x, "This is for the human") != 1 {
+			t.Fatalf("lasts %v: told %d times", lasts, timesTold(x, "This is for the human"))
+		}
+	}
+}
+
+// `sup start` works on it: the daemon neither ends what it just started nor
+// learns from it, until `sup start` says what it made.
+func TestCoordinatorBeingStartedIsLeftToSupStart(t *testing.T) {
+	x := coordBack(t, false)
+	busy := true
+	var locks atomic.Int32
+	x.e.CoordLock = func() (func(), error) {
+		if busy {
+			return nil, errors.New("locked")
+		}
+		locks.Add(1)
+		return func() { locks.Add(-1) }, nil
+	}
+	for range 3 {
 		x.poll()
 		x.e.Wait()
-		if started(x) != c.want {
-			t.Fatalf("%s: started %v", c.name, started(x))
-		}
-		if c.want {
-			if a := x.h.startArgs["tm-coord"]; a[0] != "--resume" || a[1] != "S1" || slices.Contains(x.h.allPrompts("tm-coord"), "/exit") || len(x.h.tabs) != 0 {
-				t.Fatalf("args %q, prompts %q, tabs %v", a, x.h.allPrompts("tm-coord"), x.h.tabs)
-			}
-		} else if len(x.h.notes) != 1 {
-			t.Fatalf("%s: the human is not told that it is missing: %q", c.name, x.h.notes)
-		}
+		x.c.add(time.Hour)
+	}
+	if started(x) || x.e.St.Coord.Terminal != "term-0" {
+		t.Fatalf("started %v, record %+v", started(x), x.e.St.Coord)
+	}
+	if _, err := x.e.RestartCoordinator(false); err == nil {
+		t.Fatal("restarted while `sup start` runs")
+	}
+	if _, err := x.e.SetCoordinator(state.CoordRecord{Name: "tm-coord", Pane: "w1:p0", Terminal: "term-new", Kind: "claude", Session: "S1", Launched: true}); err != nil {
+		t.Fatal(err)
+	}
+	if x.e.coordDoubt != (coordDoubt{}) {
+		t.Fatal("still in doubt about what `sup start` made")
+	}
+	busy = false
+	x.poll()
+	x.e.Wait()
+	if started(x) {
+		t.Fatal("restarted what `sup start` made")
+	}
+	x.h.setStatus("tm-coord", "working") // it waits
+	if _, err := x.e.RestartCoordinator(false); err != nil {
+		t.Fatal(err)
+	}
+	if locks.Load() != 1 {
+		t.Fatal("a restart does not hold the lock")
+	}
+	x.h.setStatus("tm-coord", "idle")
+	x.e.Wait()
+	if !started(x) || locks.Load() != 0 {
+		t.Fatalf("started %v, locks held %d", started(x), locks.Load())
+	}
+}
+
+// A minute of doubt about one terminal says nothing about the next.
+func TestCoordinatorDoubtStartsOverWithTheTerminal(t *testing.T) {
+	x := coordBack(t, false)
+	x.h.agents["tm-coord"].AgentSession = nil
+	x.poll()
+	x.c.add(50 * time.Second)
+	x.h.mu.Lock()
+	p := x.h.panes["w1:p0"]
+	p.TerminalID, x.h.agents["tm-coord"].TerminalID = "term-3", "term-3"
+	x.h.panes["w1:p0"] = p
+	x.h.mu.Unlock()
+	x.poll()
+	x.c.add(50 * time.Second)
+	x.poll()
+	if x.e.St.Coord.Terminal != "term-0" {
+		t.Fatal("taken in too soon")
 	}
 }
 
 // The human quit it: same terminal, so it stays ended.
 func TestCoordinatorEndedByTheHumanStaysEnded(t *testing.T) {
 	x := coordHarness(t)
-	x.e.HasChildren = func(int) (bool, error) { return false, nil }
 	setLabel(x, "w1:p0", "tm-coord")
 	x.poll()
 	delete(x.h.agents, "tm-coord")
