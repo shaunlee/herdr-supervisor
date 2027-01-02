@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -231,5 +232,132 @@ func TestReviewerReleasedForOurCoderHandsOnItsRecord(t *testing.T) {
 	}
 	if refused == nil || !strings.Contains(refused.Error(), rec) {
 		t.Fatalf("the reviewer's record is lost: %v", refused)
+	}
+}
+
+// The daemon stops after an agent got its first prompt and before the agent
+// was noted as started: the restart discards it, and cleans up after it.
+func TestHalfStartedAgentIsCleanedUpAfterARestart(t *testing.T) {
+	for _, closeFails := range []bool{false, true} {
+		x := newHarness(t, nil)
+		openIssue(x, "1")
+		var saved []byte
+		starting := ""
+		x.h.onPrompt = func(_, _ string) {
+			x.h.onPrompt = nil
+			x.e.mu.Lock()
+			defer x.e.mu.Unlock()
+			starting = x.e.St.Items["issue-1"].Worker
+			saved, _ = json.Marshal(x.e.St)
+		}
+		x.reconcile()
+		var st state.State
+		if err := json.Unmarshal(saved, &st); err != nil || st.Agents[starting] == nil || st.Agents[starting].Ready {
+			t.Fatalf("setup: %q not half-started: %v", starting, err)
+		}
+		writeRecord(t, x, starting)
+		x.e.mu.Lock()
+		x.e.St.Agents, x.e.St.Items, x.e.St.LeftBehind, x.e.St.Leftovers = st.Agents, st.Items, st.LeftBehind, st.Leftovers
+		x.e.mu.Unlock()
+		if closeFails {
+			x.h.mu.Lock()
+			x.h.closeErr = errors.New("herdr busy")
+			x.h.mu.Unlock()
+		}
+		x.e.Recover(context.Background())
+		if closeFails {
+			x.reconcile()
+			if n := len(sweepTasks(x)); n != 0 {
+				t.Fatalf("%d cleanup tasks while the pane is open", n)
+			}
+			x.h.mu.Lock()
+			x.h.closeErr = nil
+			x.h.mu.Unlock()
+		}
+		x.reconcile()
+		x.reconcile()
+		if it := wantOneSweep(t, x); len(it.WorkerNames) == 0 || it.WorkerNames[0] != starting {
+			t.Fatalf("cleans up after %q, want %q", it.WorkerNames, starting)
+		}
+	}
+}
+
+// A record that cannot be read is not an empty one.
+func TestUnreadableRecordIsKeptAndTriedAgain(t *testing.T) {
+	x, ct, reviewer := externalInReview(t)
+	rec := writeRecord(t, x, reviewer)
+	if err := os.Chmod(rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(rec); err == nil {
+		t.Skip("running as a user who can read everything")
+	}
+	loseExternalReview(x, ct)
+	if !exists(rec) || len(sweepTasks(x)) != 0 {
+		t.Fatalf("record kept %v, %d cleanup tasks", exists(rec), len(sweepTasks(x)))
+	}
+	if n := len(msgsWith(x, state.MsgFailed, rec)); n != 1 {
+		t.Fatalf("told %d times about the unreadable record, want once", n)
+	}
+	if err := os.Chmod(rec, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	x.reconcile()
+	wantOneSweep(t, x)
+}
+
+func TestItemWithAnUnreadableRecordKeepsIt(t *testing.T) {
+	x := newHarness(t, nil)
+	rec := writeRecord(t, x, "tm-dev-7")
+	if err := os.Chmod(rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(rec); err == nil {
+		t.Skip("running as a user who can read everything")
+	}
+	it := &state.Item{ID: "task-9", Kind: state.KindTask, Key: "9", Role: "coder", Phase: state.PhaseCleanup, WorkerNames: []string{"tm-dev-7"}}
+	x.e.mu.Lock()
+	defer x.e.mu.Unlock()
+	x.e.St.Items[it.ID] = it
+	if err := x.e.unhandledRecord("tm-dev-8", it, EvCleaned); err == nil {
+		t.Fatal("cleaned accepted with a record nobody could read")
+	}
+	x.e.finish(context.Background(), it)
+	if !exists(rec) || !hasMsg(x, state.MsgFYI, rec+" (cannot be read") {
+		t.Fatalf("record kept %v, or nobody was told", exists(rec))
+	}
+}
+
+// One agent whose pane stays open does not have the others cleaned up after twice.
+func TestEachStoppedAgentIsCleanedUpOnce(t *testing.T) {
+	x := newHarness(t, nil)
+	recA := writeRecord(t, x, "tm-dev-7")
+	writeRecord(t, x, "tm-rev-7")
+	x.e.mu.Lock()
+	defer x.e.mu.Unlock()
+	x.e.St.Leftovers = []state.Leftover{{Agent: "tm-rev-7", Pane: "w1:p77"}}
+	x.e.leaveBehind("issue #1", "tm-dev-7", "tm-rev-7")
+	x.e.leaveBehind("issue #1", "tm-dev-7")
+	x.e.sweepLeftBehind()
+	var first *state.Item
+	for _, it := range x.e.St.Items {
+		first = it
+	}
+	if len(x.e.St.Items) != 1 || len(first.WorkerNames) != 1 || first.WorkerNames[0] != "tm-dev-7" {
+		t.Fatalf("first cleanup: %+v", first)
+	}
+	x.e.finishAsIs(context.Background(), first) // it failed: the record stays open
+	if !exists(recA) {
+		t.Fatal("setup: the record went")
+	}
+	x.e.St.Leftovers = nil
+	x.e.sweepLeftBehind()
+	for _, it := range x.e.St.Items {
+		if it != first && strings.Join(it.WorkerNames, " ") != "tm-rev-7" {
+			t.Fatalf("second cleanup goes after %q", it.WorkerNames)
+		}
+	}
+	if len(x.e.St.Items) != 2 {
+		t.Fatalf("%d cleanups, want 2", len(x.e.St.Items))
 	}
 }

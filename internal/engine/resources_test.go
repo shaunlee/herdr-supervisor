@@ -424,7 +424,7 @@ func TestRecordLinesReadListMarkers(t *testing.T) {
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	open, left := recordLines(p)
+	open, left, _ := recordLines(p)
 	if strings.Join(open, "|") != "e|f" || strings.Join(left, "|") != "[left: shared] b" {
 		t.Fatalf("open %q left %q", open, left)
 	}

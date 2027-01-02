@@ -192,10 +192,11 @@ type UnreadableMsg struct {
 	PR int `json:"pr"`
 }
 
-// LeftBehind names agents whose resource records nobody has looked at yet.
+// LeftBehind is an agent whose resource record nobody has looked at yet, and
+// the work it was on.
 type LeftBehind struct {
-	Label  string   `json:"label"`
-	Agents []string `json:"agents"`
+	Label string `json:"label"`
+	Agent string `json:"agent"`
 }
 
 type PRClaim struct {

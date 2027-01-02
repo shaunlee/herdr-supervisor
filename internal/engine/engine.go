@@ -532,6 +532,7 @@ func (e *Engine) Recover(ctx context.Context) {
 		}
 		e.logf("recover: discarding half-started agent %s", a.Name)
 		e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
+		e.leaveBehind(cmp.Or(e.itemLabel(e.itemOf(a)), a.Name), a.Name) // it may have had its prompt already
 		if it := e.itemOf(a); it != nil {
 			if it.Worker == a.Name {
 				it.Worker = ""

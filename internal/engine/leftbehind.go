@@ -12,12 +12,13 @@ import (
 // recorded is looked at once their panes are gone: until then they may still
 // create and record more.
 func (e *Engine) leaveBehind(label string, agents ...string) {
-	agents = slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(agents))), func(n string) bool { return n == "" })
-	if len(agents) == 0 {
-		return
+	for _, n := range agents {
+		if n == "" || slices.ContainsFunc(e.St.LeftBehind, func(lb state.LeftBehind) bool { return lb.Agent == n }) {
+			continue
+		}
+		e.St.LeftBehind = append(e.St.LeftBehind, state.LeftBehind{Label: label, Agent: n})
+		e.Kick()
 	}
-	e.St.LeftBehind = append(e.St.LeftBehind, state.LeftBehind{Label: label, Agents: agents})
-	e.Kick()
 }
 
 // handOverRecords takes the cleanup off an item whose work is not ours any
@@ -44,33 +45,57 @@ func (e *Engine) beingSwept(agent string) bool {
 	return false
 }
 
-// sweepLeftBehind queues one cleanup task for each group of agents that left
-// something unmarked. It has its own item, so it neither waits for the work it
-// came from nor touches it.
+// sweepLeftBehind queues one cleanup task per piece of work whose stopped
+// agents left something unmarked. It has its own item, so it neither waits for
+// the work it came from nor touches it.
 func (e *Engine) sweepLeftBehind() {
 	var wait []state.LeftBehind
+	var labels []string
+	gone := map[string][]string{}
 	for _, lb := range e.St.LeftBehind {
-		if slices.ContainsFunc(lb.Agents, func(n string) bool { return e.St.Agents[n] != nil || e.paneLeft(n) }) {
+		if e.beingSwept(lb.Agent) {
+			continue
+		}
+		if e.St.Agents[lb.Agent] != nil || e.paneLeft(lb.Agent) || !e.recordReadable(lb) {
 			wait = append(wait, lb)
 			continue
 		}
-		lb.Agents = slices.DeleteFunc(lb.Agents, e.beingSwept)
-		if len(lb.Agents) == 0 {
-			continue
+		if gone[lb.Label] == nil {
+			labels = append(labels, lb.Label)
 		}
-		now := e.Now()
-		it := &state.Item{Kind: state.KindTask, Role: e.roleFor(nil), Task: "Remove what agents left behind on " + lb.Label, SweepOf: lb.Label,
-			Phase: state.PhaseCleanup, LeftoverSweep: true, WorkerNames: lb.Agents, Created: now, Updated: now}
-		if len(e.openRecords(it)) == 0 {
-			e.settleRecords(it)
-			continue
-		}
-		it.Key = strconv.Itoa(e.St.NextTask)
-		it.ID = "task-" + it.Key
-		e.St.NextTask++
-		e.St.Items[it.ID] = it
-		e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
-			"Agents stopped on %s left resources behind. %s removes what they recorded.", lb.Label, it.ID), false)
+		gone[lb.Label] = append(gone[lb.Label], lb.Agent)
 	}
 	e.St.LeftBehind = wait
+	for _, label := range labels {
+		e.sweepAfter(label, gone[label])
+	}
+}
+
+func (e *Engine) recordReadable(lb state.LeftBehind) bool {
+	path := e.resourceRecord(lb.Agent)
+	_, _, err := recordLines(path)
+	if err != nil {
+		e.notice("record-"+lb.Agent, e.Cfg.Timing.StaleClaim.Duration, state.MsgFailed, "", fmt.Sprintf(
+			"%s was stopped on %s, and its resource record cannot be read: %v. What it created may still be running. "+
+				"It is tried again by itself; make %s readable, or delete it once what it lists is gone.", lb.Agent, lb.Label, err, path), true)
+		return false
+	}
+	delete(e.St.Notices, "record-"+lb.Agent)
+	return true
+}
+
+func (e *Engine) sweepAfter(label string, agents []string) {
+	now := e.Now()
+	it := &state.Item{Kind: state.KindTask, Role: e.roleFor(nil), Task: "Remove what agents left behind on " + label, SweepOf: label,
+		Phase: state.PhaseCleanup, LeftoverSweep: true, WorkerNames: agents, Created: now, Updated: now}
+	if len(e.openRecords(it)) == 0 {
+		e.settleRecords(it)
+		return
+	}
+	it.Key = strconv.Itoa(e.St.NextTask)
+	it.ID = "task-" + it.Key
+	e.St.NextTask++
+	e.St.Items[it.ID] = it
+	e.msg(state.MsgFYI, "supervisor", it.ID, fmt.Sprintf(
+		"Agents stopped on %s left resources behind. %s removes what they recorded.", label, it.ID), false)
 }

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -490,9 +491,11 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 const (
 	markRemoved = "[removed]"
 	markLeft    = "[left:"
-	checkPID    = "Before you stop a recorded PID, run `ps -p <pid> -o pid=,lstart=,command=` and compare with the record: " +
+	checkOwner  = "Before you stop a recorded PID, run `ps -p <pid> -o pid=,lstart=,command=` and compare with the record: " +
 		"if it differs, that process is gone and the PID is someone else's now, so mark the line `" + markRemoved + "` and stop nothing. " +
-		"A line is written before its resource is created, so it may name something that never came to exist: mark that `" + markRemoved + "` too. "
+		"A line is written before its resource is created, so it may name something that never came to exist: mark that `" + markRemoved + "` too. " +
+		"A recorded name alone does not prove whose it is: remove a container, network or volume only when it carries the label `sup.agent=<the agent the record belongs to>`, belongs to a compose project named after that agent, or has the ID recorded for it, " +
+		"and anything else only when its name holds that agent's name. Otherwise, and for a process recorded without its `ps` line, leave it and mark the line `" + markLeft + " not certainly ours]`. "
 )
 
 var (
@@ -509,10 +512,13 @@ func itemAgents(it *state.Item) []string {
 	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(it.WorkerNames, it.ReviewerNames))))
 }
 
-func recordLines(path string) (open, left []string) {
+func recordLines(path string) (open, left []string, err error) {
 	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
 	for _, l := range strings.Split(string(b), "\n") {
 		bare := strings.TrimSpace(listMark.ReplaceAllString(l, ""))
@@ -524,7 +530,7 @@ func recordLines(path string) (open, left []string) {
 			open = append(open, bare)
 		}
 	}
-	return open, left
+	return open, left, nil
 }
 
 func (e *Engine) resourceRecords(names []string, self string) []string {
@@ -544,7 +550,7 @@ func (e *Engine) resourceRecordsText(it *state.Item) string {
 	if found := e.resourceRecords(itemAgents(it), ""); len(found) > 0 {
 		return "What the earlier agents created is recorded in " + strings.Join(found, ", ") + ": remove what is listed there and not marked, " +
 			"by the PID or name it gives, and start each line you handled with `" + markRemoved + "` (or `" + markLeft + " <why>]` when you cannot remove it). " +
-			checkPID + "Don't stop or delete anything those records don't list, and never by a pattern or a port; name what you found unlisted in your report. " + keep
+			checkOwner + "Don't stop or delete anything those records don't list, and never by a pattern or a port; name what you found unlisted in your report. " + keep
 	}
 	return "There is no record of what the earlier agents created. Remove only what is certainly this work's (named after its agent or branch, or inside its worktree), " +
 		"never by a pattern or a port (other agents run on this machine), and name everything you were unsure of in your report instead of removing it. " + keep
@@ -555,7 +561,7 @@ func (e *Engine) earlierRecordsNote(found []string) string {
 		return ""
 	}
 	return " Earlier workers on this item recorded what they created in " + strings.Join(found, ", ") +
-		": what is not marked there is yours to clean up too, by the PID or name it gives (start each line you handled with `" + markRemoved + "`). " + checkPID
+		": what is not marked there is yours to clean up too, by the PID or name it gives (start each line you handled with `" + markRemoved + "`). " + checkOwner
 }
 
 func (e *Engine) unhandledRecord(agent string, it *state.Item, event string) error {
@@ -570,7 +576,11 @@ func (e *Engine) unhandledRecord(agent string, it *state.Item, event string) err
 		predecessors = itemAgents(it)
 	}
 	for _, path := range append([]string{e.resourceRecord(agent)}, e.resourceRecords(predecessors, agent)...) {
-		if open, _ := recordLines(path); len(open) > 0 {
+		open, _, err := recordLines(path)
+		if err != nil {
+			return fmt.Errorf("the resource record cannot be read: %w. Make it readable, or `sup ask`; then report `%s` again", err, event)
+		}
+		if len(open) > 0 {
 			return fmt.Errorf("%d line(s) of %s are not marked handled, e.g. %q. Remove each by the PID or name it gives and start its line with `%s`, "+
 				"or with `%s <why>]` when you cannot remove it (the human is told). Then report `%s` again",
 				len(open), path, oneLine(open[0], 80), markRemoved, markLeft, event)
@@ -582,7 +592,7 @@ func (e *Engine) unhandledRecord(agent string, it *state.Item, event string) err
 func (e *Engine) openRecords(it *state.Item) []string {
 	var open []string
 	for _, n := range itemAgents(it) {
-		if lines, _ := recordLines(e.resourceRecord(n)); len(lines) > 0 {
+		if lines, _, _ := recordLines(e.resourceRecord(n)); len(lines) > 0 {
 			open = append(open, e.resourceRecord(n))
 		}
 	}
@@ -623,7 +633,11 @@ func (e *Engine) settleRecords(it *state.Item) {
 		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		open, left := recordLines(path)
+		open, left, err := recordLines(path)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("%s (cannot be read: %v)", path, err))
+			continue
+		}
 		if len(open)+len(left) == 0 {
 			if err := os.Remove(path); err != nil {
 				e.logf("resource record %s: %v", path, err)
