@@ -56,6 +56,8 @@ type fakeHerdr struct {
 	shells        map[string]int               // terminal -> shell PID
 	boot          int                          // moves every process start
 	onKeys        func()                       // runs under the lock after keys are sent
+	hideTerminal  string                       // PaneGet reports no terminal for this pane
+	noTerminal    bool                         // new panes are returned without their terminal
 	beforeRename  func(pane string)            // both run outside the lock
 	afterRename   func(pane string)
 	paneErr       map[string]error // PaneGet fails for these panes
@@ -256,6 +258,9 @@ func (f *fakeHerdr) PaneGet(ctx context.Context, p string) (herdr.Pane, error) {
 		return herdr.Pane{}, err
 	}
 	if x, ok := f.panes[p]; ok {
+		if p == f.hideTerminal {
+			x.TerminalID = ""
+		}
 		return x, nil
 	}
 	return herdr.Pane{}, &herdr.Error{Code: "pane_not_found"}
@@ -284,7 +289,7 @@ func (f *fakeHerdr) PaneSplit(ctx context.Context, target, dir, cwd string, env 
 	}
 	np := f.newPane(t.TabID)
 	f.recordEnv(np.PaneID, env)
-	return np, nil
+	return f.asReturned(np), nil
 }
 func (f *fakeHerdr) PaneLayout(ctx context.Context, p string) (herdr.Layout, error) {
 	f.mu.Lock()
@@ -337,7 +342,14 @@ func (f *fakeHerdr) TabCreate(ctx context.Context, ws, label, cwd string, env ma
 	f.tabWS = append(f.tabWS, ws)
 	np := f.newPane(id)
 	f.recordEnv(np.PaneID, env)
-	return herdr.Tab{TabID: id, Label: label}, np, nil
+	return herdr.Tab{TabID: id, Label: label}, f.asReturned(np), nil
+}
+
+func (f *fakeHerdr) asReturned(p herdr.Pane) herdr.Pane {
+	if f.noTerminal {
+		p.TerminalID = ""
+	}
+	return p
 }
 
 // recordEnv keeps a pane's creation env. Caller holds f.mu.

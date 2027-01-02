@@ -1002,7 +1002,7 @@ func TestUnknownCheckoutDoesNotStopNewWork(t *testing.T) {
 // Before anything about the new pane is recorded, its ID goes to an empty shell
 // of somebody else's, and stays there.
 func TestPaneReusedRightAfterItWasMade(t *testing.T) {
-	for _, when := range []string{"before the label", "after the label", "before the label, herdr silent"} {
+	for _, when := range []string{"before the label", "after the label", "before the label, herdr silent", "before the label, no terminal told", "no terminal from the start"} {
 		x := newHarness(t, nil)
 		x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
 		made := ""
@@ -1010,8 +1010,11 @@ func TestPaneReusedRightAfterItWasMade(t *testing.T) {
 			if made == "" {
 				made = pane
 				takeOver(x, pane)
-				if strings.HasSuffix(when, "silent") {
+				switch {
+				case strings.HasSuffix(when, "silent"):
 					x.h.paneErr = map[string]error{pane: errors.New("timeout")}
+				case strings.HasSuffix(when, "no terminal told"):
+					x.h.hideTerminal = pane
 				}
 			}
 		}
@@ -1020,10 +1023,11 @@ func TestPaneReusedRightAfterItWasMade(t *testing.T) {
 		} else {
 			x.h.beforeRename = taken
 		}
+		x.h.noTerminal = when == "no terminal from the start"
 		starts := 0
 		x.h.onStart = func(string) { starts++ }
 		x.reconcile()
-		x.h.paneErr = nil
+		x.h.paneErr, x.h.hideTerminal = nil, ""
 		for range 3 {
 			x.poll()
 			x.reconcile()
@@ -1031,7 +1035,12 @@ func TestPaneReusedRightAfterItWasMade(t *testing.T) {
 		if made == "" || starts != 0 || isClosed(x, made) {
 			t.Fatalf("%s: pane %q, %d starts, closed %v", when, made, starts, x.h.closed)
 		}
-		if timesTold(x, "Could not start") != 1 || len(x.e.St.Leftovers) != 0 {
+		// Without a terminal on record there is nothing to tell it is not ours: the human is asked.
+		left := 0
+		if x.h.noTerminal {
+			left = 1
+		}
+		if timesTold(x, "Could not start") != 1 || len(x.e.St.Leftovers) != left || timesTold(x, "was left open") != left {
 			t.Fatalf("%s: told %d, leftovers %+v", when, timesTold(x, "Could not start"), x.e.St.Leftovers)
 		}
 	}
@@ -1043,14 +1052,16 @@ func TestShellOfAReusedPaneIsNotRecorded(t *testing.T) {
 	a := x.e.St.Agents["tm-dev-1"]
 	a.Shell = ""
 	setLabel(x, a.PaneID, "")
+	x.h.setStatus(a.Name, "blocked")
 	x.h.mu.Lock()
+	x.h.screens[a.PaneID] = "private"
 	p := x.h.panes[a.PaneID]
 	p.TerminalID = "theirs" // since the agents were listed
 	x.h.panes[a.PaneID] = p
 	x.h.mu.Unlock()
 	x.poll()
-	if a.Shell != "" {
-		t.Fatalf("recorded %q", a.Shell)
+	if a.Shell != "" || timesTold(x, "private") != 0 || len(x.h.keys[a.Name]) != 0 {
+		t.Fatalf("recorded %q, screen shown %d times, keys %v", a.Shell, timesTold(x, "private"), x.h.keys)
 	}
 }
 

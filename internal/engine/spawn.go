@@ -629,13 +629,7 @@ func (e *Engine) placePane(ctx context.Context, p spawnPlan, cwd string) (paneID
 	if err != nil {
 		return "", "", "", err
 	}
-	term = pn.TerminalID
-	if term == "" {
-		if got, gerr := e.Herdr.PaneGet(ctx, pn.PaneID); gerr == nil {
-			term = got.TerminalID
-		}
-	}
-	return pn.PaneID, tabID, term, nil
+	return pn.PaneID, tabID, pn.TerminalID, nil
 }
 
 func (e *Engine) newPane(ctx context.Context, p spawnPlan, cwd string) (herdr.Pane, string, error) {

@@ -210,9 +210,11 @@ func (e *Engine) confirmPane(ctx context.Context, l state.Leftover) (string, err
 		return "", errPaneUnsure
 	case err != nil:
 		return "", err
-	case l.Terminal != "" && p.TerminalID != "" && p.TerminalID != l.Terminal:
+	case l.Terminal == "" || p.TerminalID == "":
+		return "", fmt.Errorf("herdr does not say which terminal pane %s holds", l.Pane)
+	case p.TerminalID != l.Terminal:
 		return "", errPaneUnsure
-	case shellErr != nil || l.Terminal == "" || p.TerminalID == "":
+	case shellErr != nil: // the pane is confirmed all the same
 		return "", nil
 	}
 	return shell, nil
@@ -249,12 +251,18 @@ func (e *Engine) stillOurAgent(ctx context.Context, a *state.Agent, ha herdr.Age
 			}
 		}
 	}
+	if a.Shell == "" {
+		now := l
+		now.Terminal = cmp.Or(ha.TerminalID, a.Terminal)
+		shell, err := e.confirmPane(ctx, now)
+		if errors.Is(err, errPaneUnsure) { // it changed since it was listed
+			return false
+		}
+		a.Shell = shell // unread: the next poll tries again
+	}
 	a.PaneID, a.Terminal = ha.PaneID, cmp.Or(ha.TerminalID, a.Terminal)
 	delete(e.agentDoubt, a.Name)
 	delete(e.St.Notices, doubtNotice(a.Name)) // a later doubt is told again
-	if a.Shell == "" {
-		a.Shell, _ = e.confirmPane(ctx, e.paneOf(a)) // unread: the next poll tries again
-	}
 	return true
 }
 
