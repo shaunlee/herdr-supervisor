@@ -16,7 +16,10 @@ import (
 
 const doubtFor = time.Minute
 
-var errPaneUnsure = errors.New("whose pane it is cannot be told")
+var (
+	errPaneUnsure = errors.New("whose pane it is cannot be told")
+	errNotReached = errors.New("not proven to be the agent sup started")
+)
 
 func (e *Engine) paneOf(a *state.Agent) state.Leftover {
 	return state.Leftover{Agent: a.Name, Pane: a.PaneID, Terminal: a.Terminal, Shell: a.Shell, Session: lastSession(a),
@@ -86,13 +89,15 @@ type paneOwner int
 
 const (
 	paneGone      paneOwner = iota // closed, or somebody else's
-	paneSame                       // what we started still runs in it
+	paneSame                       // the agent we started still runs in it
+	paneExited                     // its shell is the one we started, with no agent in it
 	paneRestarted                  // ours, but herdr started it again
 	paneEither                     // ours; an older record cannot tell whether it was restarted
 	paneUnsure
 )
 
-// identify is the only judge of whose pane it is. Its terminal proves it, but
+// identify is the only judge of whose pane it is, and of who is in it: a human
+// may have started an agent of their own in ours. Its terminal proves it, but
 // herdr gives every pane a new terminal when it restarts (and resumes the agent
 // in it) or hands over to a new server (and keeps the process). Then the shell
 // process proves it, or the agent's name with its session, or, when only a
@@ -108,7 +113,7 @@ func (e *Engine) identify(ctx context.Context, l state.Leftover) (paneOwner, err
 	}
 	comparable := l.Terminal != "" && p.TerminalID != ""
 	if comparable && p.TerminalID == l.Terminal {
-		return paneSame, nil
+		return e.occupant(ctx, l)
 	}
 	restarted := paneEither
 	if l.Shell != "" {
@@ -117,12 +122,12 @@ func (e *Engine) identify(ctx context.Context, l state.Leftover) (paneOwner, err
 			return paneUnsure, err
 		}
 		if shell == l.Shell {
-			return paneSame, nil
+			return e.occupant(ctx, l)
 		}
 		restarted = paneRestarted
 	}
 	labelled := p.Label != "" && p.Label == l.Agent
-	inside := slices.ContainsFunc(l.Holds, func(dir string) bool { return within(dir, p.Cwd) || within(dir, p.ForegroundCwd) })
+	inside := slices.ContainsFunc(append([]string{l.Worktree}, l.Holds...), func(dir string) bool { return within(dir, p.Cwd) || within(dir, p.ForegroundCwd) })
 	ag, err := e.Herdr.AgentGet(ctx, l.Pane)
 	if herdr.IsCode(err, "agent_not_found") {
 		switch {
@@ -144,6 +149,19 @@ func (e *Engine) identify(ctx context.Context, l state.Leftover) (paneOwner, err
 		return paneUnsure, nil
 	}
 	return paneGone, nil
+}
+
+func (e *Engine) occupant(ctx context.Context, l state.Leftover) (paneOwner, error) {
+	ag, err := e.Herdr.AgentGet(ctx, l.Pane)
+	switch {
+	case herdr.IsCode(err, "agent_not_found"):
+		return paneExited, nil
+	case err != nil:
+		return paneUnsure, err
+	case ag.Name != l.Agent:
+		return paneUnsure, nil
+	}
+	return paneSame, nil
 }
 
 func within(dir, path string) bool {
@@ -182,8 +200,8 @@ func (e *Engine) shellIn(ctx context.Context, pane string) (string, error) {
 }
 
 // sameTerminal: a terminal missing on either side proves nothing.
-func sameTerminal(a *state.Agent, ha herdr.Agent) bool {
-	return a.Terminal != "" && a.Terminal == ha.TerminalID
+func sameTerminal(recorded string, ha herdr.Agent) bool {
+	return recorded != "" && recorded == ha.TerminalID
 }
 
 // stillOurAgent tells whether the agent found under a's name is the one we
@@ -192,11 +210,11 @@ func sameTerminal(a *state.Agent, ha herdr.Agent) bool {
 func (e *Engine) stillOurAgent(ctx context.Context, a *state.Agent, ha herdr.Agent) bool {
 	l := e.paneOf(a)
 	l.Pane = ha.PaneID
-	if !sameTerminal(a, ha) {
+	if !sameTerminal(a.Terminal, ha) {
 		owner, err := e.identify(ctx, l)
 		switch {
-		case err == nil && owner == paneGone:
-			e.doubtAgent(a, l.Pane, errors.New("herdr lists it, but not its pane"))
+		case err == nil && (owner == paneGone || owner == paneExited):
+			e.doubtAgent(a, l.Pane, errors.New("herdr lists it, but does not find it in its pane"))
 			return false
 		case err != nil || owner == paneUnsure:
 			e.doubtAgent(a, l.Pane, err)
@@ -222,36 +240,54 @@ func (e *Engine) stillOurAgent(ctx context.Context, a *state.Agent, ha herdr.Age
 }
 
 // agentMissing: no agent has a's name any more.
-func (e *Engine) agentMissing(ctx context.Context, a *state.Agent, inPane herdr.Agent) {
+func (e *Engine) agentMissing(ctx context.Context, a *state.Agent) {
 	l := e.paneOf(a)
 	switch owner, err := e.identify(ctx, l); {
 	case err != nil || owner == paneUnsure:
 		e.doubtAgent(a, l.Pane, err)
 	case owner == paneRestarted:
 		e.replaceRestarted(ctx, a, l)
-	case owner == paneEither: // it is back
+	case owner == paneEither, owner == paneSame: // it is back
 	default:
-		e.agentDied(ctx, a, inPane, owner == paneSame)
+		e.agentDied(ctx, a, owner == paneExited)
 	}
 }
 
 // reach finds a's agent, and refuses one that is not proven to be what we
 // started: nothing is typed into it or learnt from it. Poll finds out which it is.
 func (e *Engine) reach(ctx context.Context, a *state.Agent) (herdr.Agent, error) {
-	ha, err := e.Herdr.AgentGet(ctx, a.Name)
-	if err != nil || sameTerminal(a, ha) {
-		return ha, err
+	return e.reachIn(ctx, e.paneOf(a))
+}
+
+func (e *Engine) reachIn(ctx context.Context, l state.Leftover) (herdr.Agent, error) {
+	ha, err := e.Herdr.AgentGet(ctx, l.Agent)
+	if err == nil && sameTerminal(l.Terminal, ha) {
+		return ha, nil
 	}
-	l := e.paneOf(a)
-	l.Pane = ha.PaneID
+	if err == nil {
+		var owner paneOwner
+		l.Pane = ha.PaneID
+		if owner, err = e.identify(ctx, l); err == nil && owner != paneSame {
+			err = errPaneUnsure
+		}
+	}
+	if err != nil {
+		return herdr.Agent{}, fmt.Errorf("%s (pane %s): %w: %w", l.Agent, l.Pane, errNotReached, err)
+	}
+	return ha, nil
+}
+
+// startingPane: the pane made for an agent may be closed, and its ID used again,
+// while the agent is being started.
+func (e *Engine) startingPane(ctx context.Context, l state.Leftover) error {
 	owner, err := e.identify(ctx, l)
-	if err == nil && owner != paneSame {
+	if err == nil && owner != paneSame && owner != paneExited {
 		err = errPaneUnsure
 	}
 	if err != nil {
-		return herdr.Agent{}, fmt.Errorf("whether %s (pane %s) is still the agent sup started is being checked: %w", a.Name, l.Pane, err)
+		return fmt.Errorf("pane %s made for %s: %w", l.Pane, l.Agent, err)
 	}
-	return ha, nil
+	return nil
 }
 
 // readPane shows a pane's screen only while it is the agent's: in an unsure one
@@ -270,12 +306,23 @@ func (e *Engine) readPane(ctx context.Context, l state.Leftover, lines int) (str
 // holding is the pane left open whose agent may still work in the checkout.
 func (e *Engine) holding(path string) (state.Leftover, bool) {
 	i := slices.IndexFunc(e.St.Leftovers, func(l state.Leftover) bool {
-		return l.Pane != "" && (l.HoldsFrom == state.HoldsUnread || l.Worktree == path || slices.Contains(l.Holds, path))
+		return l.Pane != "" && (l.HoldsFrom == state.HoldsUnread && !e.newCheckout(path) || l.Worktree == path || slices.Contains(l.Holds, path))
 	})
 	if path == "" || i < 0 {
 		return state.Leftover{}, false
 	}
 	return e.St.Leftovers[i], true
+}
+
+// newCheckout: made for an agent that is starting now. Names are never reused,
+// so no earlier agent was ever in it.
+func (e *Engine) newCheckout(path string) bool {
+	for _, a := range e.St.Agents {
+		if !a.Ready && e.WT.Path(a.Name) == path {
+			return true
+		}
+	}
+	return false
 }
 
 // holdOlder: a record from before Holds does not say which checkout the agent

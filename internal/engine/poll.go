@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -96,7 +97,7 @@ func (e *Engine) Poll(ctx context.Context) {
 			case err == nil:
 				ha = cur
 			case herdr.IsCode(err, "agent_not_found"):
-				e.agentMissing(ctx, a, byPane[a.PaneID])
+				e.agentMissing(ctx, a)
 				continue
 			default:
 				continue
@@ -141,7 +142,7 @@ func (e *Engine) Poll(ctx context.Context) {
 	e.save()
 }
 
-func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent, paneOurs bool) {
+func (e *Engine) agentDied(ctx context.Context, a *state.Agent, paneOurs bool) {
 	it, screen := e.itemOf(a), "(its pane is gone)"
 	if paneOurs {
 		t, _ := e.Herdr.PaneRead(ctx, a.PaneID, 40)
@@ -153,9 +154,7 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 		e.msg(state.MsgFYI, a.Name, a.ItemID, fmt.Sprintf("%s, removing what agents left on %s, exited unexpectedly; %s is done without it.\nLast screen:\n%s",
 			a.Name, label, it.ID, screen), false)
 		workerLeft(it)
-		if pane.PaneID == "" {
-			e.closePane(ctx, e.paneOf(a))
-		}
+		e.closePane(ctx, e.paneOf(a))
 		e.forgetAgent(a, true)
 		e.finish(ctx, it)
 		return
@@ -181,9 +180,7 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 			it.Held, it.HeldWhy = true, "worker died; decide via sup unhold/spawn"
 		}
 	}
-	if pane.PaneID == "" {
-		e.closePane(ctx, e.paneOf(a))
-	}
+	e.closePane(ctx, e.paneOf(a))
 	e.forgetAgent(a, a.Branch == "")
 	e.Kick()
 }
@@ -276,17 +273,15 @@ func (e *Engine) handleIdle(ctx context.Context, a *state.Agent, now time.Time) 
 	}
 	it := e.itemOf(a)
 	if a.Nudges < e.Cfg.Timing.MaxNudges {
-		if _, err := e.reach(ctx, a); err != nil {
-			e.logf("nudge %s: %v (not counted)", a.Name, err)
-			return
-		}
-		a.Nudges++
-		e.logf("nudge %s (%d)", a.Name, a.Nudges)
-		n := a.Nudges
-		_ = e.prompt(ctx, a, "[supervisor] You stopped without reporting. If your current step is finished, run the matching "+
+		n := a.Nudges + 1
+		e.logf("nudge %s (%d)", a.Name, n)
+		err := e.prompt(ctx, a, "[supervisor] You stopped without reporting. If your current step is finished, run the matching "+
 			"`sup report <event>` now. If you need a decision, or wait for someone to look at or confirm something, run `sup ask \"...\"`: "+
 			"a progress report tells nobody. Otherwise, continue working on: "+e.itemLabel(it)+".")
-		a.Nudges = n
+		// One that herdr refuses counts: an agent that takes no prompts is reported in the end.
+		if !errors.Is(err, errNotReached) {
+			a.Nudges = n
+		}
 		return
 	}
 	a.Expecting = false

@@ -27,6 +27,7 @@ var (
 	resumeArgs        = map[string]bool{"--resume": true, "-r": true, "--continue": true, "--fork-session": true, "resume": true,
 		"fork": true, "--fork": true, "--session": true, "--conversation": true, "--last": true}
 	firstPromptRetry = time.Second
+	startRetry       = 2 * time.Second
 )
 
 func (e *Engine) agentName(role string) string {
@@ -215,6 +216,9 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 			if claim {
 				msg = fmt.Sprintf("%s waits: its branch %s is checked out at %s, where %s may still be working (pane %s could not be closed or identified). Close that pane; the work starts once it is gone and the checkout is cleaned up.", p.item.ID, branch, path, heldBy, heldPane)
 			}
+			if l, _ := e.holding(path); l.HoldsFrom == state.HoldsUnread {
+				msg = fmt.Sprintf("%s waits: herdr does not say where %s worked, whose pane %s was left open, so no earlier checkout is used again meanwhile. It is asked again by itself; closing that pane ends it at once.", p.item.ID, heldBy, heldPane)
+			}
 			e.notice("pane-wt-"+path, time.Hour, state.MsgFailed, p.item.ID, msg, true)
 		}
 		e.mu.Unlock()
@@ -236,6 +240,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	}
 
 	var paneID, tabID, term, wtPath, branch string
+	var pane state.Leftover
 	err := rerr
 	if err == nil && postponeIfBusy(e.WT.Path(name), "", false) {
 		return
@@ -249,6 +254,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	if err == nil {
 		if paneID, tabID, term, err = e.placePane(ctx, p, wtPath); err == nil {
 			shell, _ := e.shellIn(ctx, paneID) // unread: the next poll fills it in
+			pane = state.Leftover{Agent: name, Pane: paneID, Terminal: term, Shell: shell, Session: p.session, Holds: e.ownCheckouts(wtPath)}
 			e.mu.Lock()
 			if a := e.St.Agents[name]; a != nil {
 				a.PaneID, a.TabID, a.Terminal, a.Shell, a.Worktree, a.Branch = paneID, tabID, term, shell, wtPath, branch
@@ -262,7 +268,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 		}
 	}
 	if err == nil {
-		if sess, lerr := e.launch(ctx, p, paneID); lerr != nil {
+		if sess, lerr := e.launch(ctx, p, pane); lerr != nil {
 			err = lerr
 		} else if sess != "" {
 			p.session = sess
@@ -277,7 +283,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 		mark = e.inlineMark(ctx, p.item.PR)
 	}
 	if err == nil {
-		err = e.firstPrompt(ctx, name, func() (string, error) {
+		err = e.firstPrompt(ctx, pane, func() (string, error) {
 			e.mu.Lock()
 			if !e.wantedLocked(name, slot) {
 				e.mu.Unlock()
@@ -311,7 +317,8 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	if errors.Is(err, errSpawnCancelled) {
 		e.logf("spawn %s cancelled: its item no longer needs it", name)
 		e.leaveBehind(e.itemLabel(&p.item), name) // it may have had its prompt already
-		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Holds: e.ownCheckouts(wtPath), Since: e.Now()})
+		pane.Session, pane.Since = p.session, e.Now()
+		e.closePane(ctx, pane)
 		if wtPath != "" {
 			e.removeWorktree(name, wtPath, "", false, "")
 		}
@@ -332,7 +339,8 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 		}
 		e.logf("spawn %s failed: %v", name, err)
 		e.leaveBehind(e.itemLabel(&p.item), name)
-		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Holds: e.ownCheckouts(wtPath), Since: e.Now()})
+		pane.Session, pane.Since = p.session, e.Now()
+		e.closePane(ctx, pane)
 		if wtPath != "" && branch == "" {
 			e.removeWorktree(name, wtPath, "", false, "")
 		}
@@ -671,14 +679,17 @@ func (e *Engine) newPane(ctx context.Context, p spawnPlan, cwd string) (herdr.Pa
 	return root, tab.TabID, nil
 }
 
-func (e *Engine) firstPrompt(ctx context.Context, name string, build func() (string, error)) error {
+func (e *Engine) firstPrompt(ctx context.Context, pane state.Leftover, build func() (string, error)) error {
 	var err error
 	for tries := 0; tries < 10; tries++ {
 		text, berr := build()
 		if berr != nil {
 			return berr
 		}
-		if err = e.Herdr.AgentPrompt(ctx, name, text); err == nil || !herdr.IsCode(err, "agent_not_ready") {
+		if _, err = e.reachIn(ctx, pane); err != nil {
+			return err
+		}
+		if err = e.Herdr.AgentPrompt(ctx, pane.Agent, text); err == nil || !herdr.IsCode(err, "agent_not_ready") {
 			return err
 		}
 		select {
@@ -703,7 +714,8 @@ func resumeArg(kind string, args []string) string {
 	return ""
 }
 
-func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string, error) {
+func (e *Engine) launch(ctx context.Context, p spawnPlan, pane state.Leftover) (string, error) {
+	paneID := pane.Pane
 	kc, pk := e.Cfg.Agents[p.kind], e.pick(p.role)
 	pk.Agent = p.kind
 	args := e.agentArgs(pk, p.r.Args)
@@ -730,6 +742,9 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string
 		args = append(args, kc.RoleFlag, f)
 	}
 	for tries := 0; ; tries++ {
+		if err := e.startingPane(ctx, pane); err != nil {
+			return "", err
+		}
 		err := e.Herdr.AgentStart(ctx, p.name, p.kind, paneID, args, 15*time.Second)
 		if err == nil || herdr.IsCode(err, "agent_not_ready") {
 			break
@@ -740,7 +755,7 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-time.After(2 * time.Second):
+		case <-time.After(startRetry):
 		}
 	}
 	deadline := e.Now().Add(e.Cfg.Timing.StartupWait.Duration)
@@ -751,6 +766,9 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string
 			if pid, err := e.Herdr.PaneShellPID(ctx, paneID); err == nil && pid > 0 {
 				if alive, err := e.HasChildren(pid); err == nil && !alive {
 					if gone++; gone >= 3 {
+						if err := e.startingPane(ctx, pane); err != nil {
+							return "", err
+						}
 						screen, _ := e.Herdr.PaneVisible(ctx, paneID)
 						return "", fmt.Errorf("%s exited right after starting:\n%s", p.kind, herdr.ScreenTail(screen, 15))
 					}
@@ -759,7 +777,11 @@ func (e *Engine) launch(ctx context.Context, p spawnPlan, paneID string) (string
 				}
 			}
 		}
-		if ag, err := e.Herdr.AgentGet(ctx, p.name); err == nil {
+		ag, err := e.reachIn(ctx, pane)
+		if errors.Is(err, errPaneUnsure) {
+			return "", err
+		}
+		if err == nil {
 			switch ag.Status {
 			case "idle", "done":
 				if !ag.LaunchPending {

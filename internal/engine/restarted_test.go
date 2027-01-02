@@ -828,3 +828,173 @@ func TestNudgeThatCouldNotBeSentIsNotCounted(t *testing.T) {
 		t.Fatalf("nudges %d, prompts %d", a.Nudges, x.h.promptCount(a.Name)-prompts)
 	}
 }
+
+// The release had its checkout to remove, so the record names it, and holds
+// nothing else; the human has since resumed the conversation in that pane.
+func TestOlderLeftoverWithWorktreeIsKeptForAHuman(t *testing.T) {
+	x := startIssue(t)
+	a := *x.e.St.Agents["tm-dev-1"]
+	var old state.Leftover
+	if err := json.Unmarshal([]byte(`{"agent":"tm-dev-1","pane":"`+a.PaneID+`","terminal":"`+a.Terminal+`","worktree":"`+a.Worktree+`","branch":"`+a.Branch+`","delete":true,"since":"2026-01-01T00:00:00Z","tries":1}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	delete(x.e.St.Agents, a.Name)
+	delete(x.e.St.Items, "issue-1")
+	x.tr.issues = map[string]*tracker.Issue{}
+	x.e.St.Leftovers = []state.Leftover{old}
+	pane := a.PaneID
+	x.h.mu.Lock()
+	p := x.h.panes[pane]
+	p.TerminalID, p.Label, p.Cwd = "term-x", "mine now", a.Worktree
+	x.h.panes[pane] = p
+	ha := x.h.agents[a.Name]
+	ha.Name, ha.TerminalID, ha.AgentSession = "", "term-x", session(a.Session)
+	x.h.mu.Unlock()
+	x.e.Recover(context.Background())
+	for range 3 {
+		x.reconcile()
+	}
+	if isClosed(x, pane) || len(x.wt.careful)+len(x.wt.removed) != 0 {
+		t.Fatalf("closed %v, removed %v", x.h.closed, x.wt.removed)
+	}
+	_ = x.h.PaneClose(context.Background(), pane)
+	x.reconcile()
+	if len(x.wt.careful) != 1 {
+		t.Fatalf("not removed once the pane is closed: %+v", x.e.St.Leftovers)
+	}
+}
+
+// The agent quit and its shell stayed: same terminal, or same shell after a handoff.
+func TestAgentQuitInItsOwnShell(t *testing.T) {
+	for _, handoff := range []bool{false, true} {
+		for _, human := range []bool{false, true} {
+			x := startIssue(t)
+			a := *x.e.St.Agents["tm-dev-1"]
+			if handoff {
+				newTerminal(x, a.Name, true)
+			}
+			x.h.screens[a.PaneID] = "private"
+			if human { // resumed it by hand
+				x.h.agents[a.Name].Name, x.h.agents[a.Name].AgentSession = "", session(a.Session)
+			} else {
+				delete(x.h.agents, a.Name)
+			}
+			if out, err := x.e.Read(context.Background(), a.Name, 0); err == nil {
+				t.Fatalf("handoff %v human %v: shown %q", handoff, human, out)
+			}
+			for range 3 {
+				x.poll()
+				x.reconcile()
+				x.c.add(time.Hour)
+			}
+			worker := x.e.St.Items["issue-1"].Worker
+			if !human {
+				if !isClosed(x, a.PaneID) || worker == a.Name || worker == "" {
+					t.Fatalf("handoff %v: closed %v, worker %q", handoff, x.h.closed, worker)
+				}
+				continue
+			}
+			if isClosed(x, a.PaneID) || worker != a.Name || timesTold(x, "private") != 0 || timesTold(x, "needs a look") != 1 {
+				t.Fatalf("handoff %v: closed %v, worker %q, asked %d times", handoff, x.h.closed, worker, timesTold(x, "needs a look"))
+			}
+			if _, err := x.e.Release(context.Background(), a.Name); err != nil {
+				t.Fatal(err)
+			}
+			if isClosed(x, a.PaneID) {
+				t.Fatalf("handoff %v: the human's conversation was closed", handoff)
+			}
+		}
+	}
+}
+
+// takeOver gives the pane ID to somebody else's terminal, agent and all.
+func takeOver(x *harness, pane string) {
+	x.h.mu.Lock()
+	defer x.h.mu.Unlock()
+	p := x.h.panes[pane]
+	p.TerminalID, p.Label = "theirs", ""
+	x.h.panes[pane] = p
+	for _, a := range x.h.agents {
+		if a.PaneID == pane {
+			a.TerminalID, a.AgentSession = "theirs", session("theirs")
+		}
+	}
+	x.h.screens[pane] = "private\nIs this a project you trust?\n❯ No, exit\n  Yes, I trust this folder"
+}
+
+func TestStartStopsWhenItsPaneIsReused(t *testing.T) {
+	oldPrompt, oldStart := firstPromptRetry, startRetry
+	firstPromptRetry, startRetry = time.Millisecond, time.Millisecond
+	defer func() { firstPromptRetry, startRetry = oldPrompt, oldStart }()
+	for _, when := range []string{"shell busy", "getting ready", "first prompt"} {
+		x := newHarness(t, nil)
+		x.tr.issues["1"] = &tracker.Issue{Key: "1", State: "open"}
+		pane, starts := "", 0
+		taken := func() {
+			for id, p := range x.h.panes {
+				if p.Label == "tm-dev-1" {
+					pane = id
+				}
+			}
+			takeOver(x, pane)
+		}
+		switch when {
+		case "shell busy":
+			x.h.startErr = &herdr.Error{Code: "agent_pane_busy"}
+			x.h.onStart = func(string) { starts++; x.h.startErr = nil; taken() }
+		case "getting ready":
+			x.h.startStatus = "blocked"
+			x.h.onStart = func(string) { starts++; taken() }
+		case "first prompt":
+			x.h.notReady = map[string]int{"tm-dev-1": 1}
+			x.h.onStart = func(string) { starts++ }
+			x.h.onNotReady = func(string) { taken() }
+		}
+		x.reconcile()
+		if starts != 1 || x.h.promptCount("tm-dev-1") != 0 || len(x.h.keys["tm-dev-1"]) != 0 || isClosed(x, pane) {
+			t.Fatalf("%s: %d starts, %d prompts, keys %v, closed %v", when, starts, x.h.promptCount("tm-dev-1"), x.h.keys, x.h.closed)
+		}
+		if timesTold(x, "private") != 0 || timesTold(x, "Could not start") != 1 {
+			t.Fatalf("%s: screen shown %d, told %d", when, timesTold(x, "private"), timesTold(x, "Could not start"))
+		}
+	}
+}
+
+// An agent that herdr refuses to prompt is reported in the end.
+func TestRefusedNudgesCount(t *testing.T) {
+	x := startIssue(t)
+	a := x.e.St.Agents["tm-dev-1"]
+	x.h.setStatus(a.Name, "idle")
+	x.h.notReady = map[string]int{a.Name: 1000}
+	for range x.e.Cfg.Timing.MaxNudges + 2 {
+		x.c.add(time.Hour)
+		x.poll()
+	}
+	if timesTold(x, "has not reported after") != 1 {
+		t.Fatal("never reported")
+	}
+}
+
+// While it is unknown where an older pane works, new work starts all the same,
+// and work with an earlier checkout says what it waits for.
+func TestUnknownCheckoutDoesNotStopNewWork(t *testing.T) {
+	x := startIssue(t)
+	a := olderLeftover(t, x)
+	x.e.St.Items["issue-1"].WorkerNames = nil
+	x.wt.reuse = map[string]string{a.Branch: x.e.Cfg.WorktreeDir() + "/inherited"}
+	x.h.paneErr = map[string]error{a.PaneID: errors.New("timeout")}
+	x.e.Recover(context.Background())
+	if _, err := x.e.Hold(context.Background(), "issue-1", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	x.tr.issues["2"] = &tracker.Issue{Key: "2", State: "open"}
+	for range 2 {
+		x.reconcile()
+	}
+	if x.e.St.Items["issue-2"].Worker == "" || x.e.St.Items["issue-1"].Worker != "" {
+		t.Fatalf("issue 2 worker %q, issue 1 worker %q", x.e.St.Items["issue-2"].Worker, x.e.St.Items["issue-1"].Worker)
+	}
+	if timesTold(x, "herdr does not say where tm-dev-1 worked") != 1 {
+		t.Fatal("the reason is not told")
+	}
+}
