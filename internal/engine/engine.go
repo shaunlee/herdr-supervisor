@@ -93,7 +93,7 @@ type Engine struct {
 	coordKind, coordHash, holdWhy, holdLogged             string
 	notifyErr, gateReason, login, codeLogin               string
 	conflictLog, conflictTried                            map[string]string
-	qaAsked, screenCheck, terminalDoubt                   map[string]time.Time
+	qaAsked, screenCheck, agentDoubt                      map[string]time.Time
 	offlineGen, spawning, depReadable                     int
 	kick                                                  chan struct{}
 	lastIssues                                            []tracker.Issue
@@ -115,6 +115,7 @@ type Engine struct {
 	Log         *log.Logger
 	Admit       func() (bool, string, error)
 	HasChildren func(pid int) (bool, error)
+	Started     func(pid int) (string, error)
 	AfterTick   func()
 	Teams       func() []registry.Team
 	Host        string
@@ -140,7 +141,7 @@ func New(cfg *config.Config, st *state.State, rs map[string]*roles.Role, tr trac
 	return &Engine{
 		Cfg: cfg, St: st, Book: state.NewBook(""), Roles: rs, Tracker: tr, Herdr: hd, WT: wt,
 		Sample: capacity.Now, Now: time.Now, Log: log.New(os.Stderr, "", log.LstdFlags),
-		kick: make(chan struct{}, 1), screenCheck: map[string]time.Time{}, CPU: proc.TreeCPU,
+		kick: make(chan struct{}, 1), screenCheck: map[string]time.Time{}, CPU: proc.TreeCPU, Started: proc.Started,
 		conflictLog: map[string]string{}, conflictTried: map[string]string{},
 	}
 }
@@ -375,10 +376,11 @@ func (e *Engine) vars(agent, role string, it *state.Item) roles.Vars {
 }
 
 func (e *Engine) prompt(ctx context.Context, a *state.Agent, text string) error {
-	if why := e.doubted(a); why != "" {
-		return errors.New("not prompted: " + why)
+	err := e.mayReach(ctx, a)
+	if err == nil {
+		err = e.Herdr.AgentPrompt(ctx, a.Name, text)
 	}
-	if err := e.Herdr.AgentPrompt(ctx, a.Name, text); err != nil {
+	if err != nil {
 		e.logf("prompt %s: %v", a.Name, err)
 		return err
 	}
@@ -529,6 +531,7 @@ func (e *Engine) Recover(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
+	e.holdOlderLeftovers(ctx)
 	for _, a := range e.St.SortedAgents() {
 		if a.Ready {
 			continue

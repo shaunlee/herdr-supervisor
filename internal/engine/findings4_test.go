@@ -864,6 +864,7 @@ func TestR11SessionUnknownMeansFullReview(t *testing.T) {
 	x.h.mu.Lock()
 	x.h.getErr = nil
 	x.h.mu.Unlock()
+	x.poll() // it was queued: nothing is typed into an agent herdr cannot tell about
 	p := x.h.lastPrompt("tm-rev-1")
 	if strings.Contains(p, "incrementally") {
 		t.Fatalf("incremental with the session unknown:\n%s", p)

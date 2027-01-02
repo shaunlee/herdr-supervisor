@@ -705,8 +705,6 @@ func (e *Engine) holdPrompt(a *state.Agent) string {
 		return "the supervisor is offline"
 	case a != nil && e.St.OwnerWait[a.ItemID]:
 		return "who owns its item is not confirmed since the network came back"
-	case a != nil:
-		return e.doubted(a)
 	}
 	return ""
 }

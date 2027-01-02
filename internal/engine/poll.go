@@ -96,22 +96,13 @@ func (e *Engine) Poll(ctx context.Context) {
 			case err == nil:
 				ha = cur
 			case herdr.IsCode(err, "agent_not_found"):
-				if back, err := e.shellCameBack(ctx, a); err != nil {
-					continue
-				} else if back {
-					e.replaceRestarted(ctx, a)
-					continue
-				}
-				e.agentDied(ctx, a, byPane[a.PaneID])
+				e.agentMissing(ctx, a, byPane[a.PaneID])
 				continue
 			default:
 				continue
 			}
 		}
-		if ha.PaneID != a.PaneID {
-			a.PaneID = ha.PaneID
-		}
-		if !e.knownTerminal(ctx, a, ha) {
+		if !e.stillOurAgent(ctx, a, ha) {
 			continue
 		}
 		e.noteSession(a, ha)
@@ -150,9 +141,10 @@ func (e *Engine) Poll(ctx context.Context) {
 	e.save()
 }
 
-func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent) {
-	it, screen := e.itemOf(a), ""
-	if t, err := e.Herdr.PaneRead(ctx, a.PaneID, 40); err == nil {
+func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent, paneOurs bool) {
+	it, screen := e.itemOf(a), "(its pane is gone)"
+	if paneOurs {
+		t, _ := e.Herdr.PaneRead(ctx, a.PaneID, 40)
 		screen = herdr.ScreenTail(t, 15)
 	}
 	e.logf("agent %s gone (pane %s)", a.Name, a.PaneID)
@@ -215,8 +207,8 @@ func (e *Engine) noteSession(a *state.Agent, ha herdr.Agent) {
 func (e *Engine) forgetAgent(a *state.Agent, removeWorktree bool) {
 	delete(e.St.Agents, a.Name)
 	delete(e.screenCheck, a.Name)
-	delete(e.terminalDoubt, a.Name)
-	delete(e.St.Notices, restartNotice(a.Name))
+	delete(e.agentDoubt, a.Name)
+	delete(e.St.Notices, doubtNotice(a.Name))
 	if !e.paneLeft(a.Name) {
 		e.dropScratch(a.Name)
 	}

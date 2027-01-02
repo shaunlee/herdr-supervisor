@@ -54,6 +54,7 @@ type fakeHerdr struct {
 	paneEnv       map[string]map[string]string // pane -> env it was created with
 	getErr        map[string]error             // AgentGet fails for these targets
 	shells        map[string]int               // terminal -> shell PID
+	boot          int                          // moves every process start
 	pidErr        map[string]error             // PaneShellPID fails for these panes
 }
 
@@ -220,6 +221,12 @@ func (f *fakeHerdr) PaneShellPID(ctx context.Context, p string) (int, error) {
 		return 0, err
 	}
 	return f.shellOf(f.panes[p].TerminalID), nil
+}
+
+func (f *fakeHerdr) started(pid int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fmt.Sprintf("boot %d", f.boot), nil
 }
 
 // shellOf gives every terminal a shell of its own. Caller holds f.mu.
@@ -845,6 +852,7 @@ func newHarness(t *testing.T, mut func(*config.Config)) *harness {
 	}
 	c := &clock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	e.Now = c.now
+	e.Started = func(pid int) (string, error) { return h.started(pid) }
 	e.Sample = func() (capacity.Sample, error) {
 		return capacity.Sample{NCPU: 8, Load1: 1, LoadRatio: 0.125, MemTotalMB: 32000, MemAvailMB: 24000, MemUsed: 0.25}, nil
 	}

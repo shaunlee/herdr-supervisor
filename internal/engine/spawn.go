@@ -248,10 +248,10 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	}
 	if err == nil {
 		if paneID, tabID, term, err = e.placePane(ctx, p, wtPath); err == nil {
-			shell, _ := e.Herdr.PaneShellPID(ctx, paneID) // unread: the next poll fills it in
+			shell, _ := e.shellIn(ctx, paneID) // unread: the next poll fills it in
 			e.mu.Lock()
 			if a := e.St.Agents[name]; a != nil {
-				a.PaneID, a.TabID, a.Terminal, a.ShellPID, a.Worktree, a.Branch = paneID, tabID, term, shell, wtPath, branch
+				a.PaneID, a.TabID, a.Terminal, a.Shell, a.Worktree, a.Branch = paneID, tabID, term, shell, wtPath, branch
 				e.recordSession(p.session, p.kind, wtPath)
 				if tabID != "" {
 					e.St.Tabs[p.role] = tabID
