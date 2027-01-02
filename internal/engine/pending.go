@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shaunlee/herdr-supervisor/internal/herdr"
 	"github.com/shaunlee/herdr-supervisor/internal/state"
 	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
@@ -97,46 +97,6 @@ func (e *Engine) retryCloses(ctx context.Context) {
 	}
 }
 
-func (e *Engine) closePane(ctx context.Context, agent, pane, term string) {
-	if pane == "" {
-		return
-	}
-	l := state.Leftover{Agent: agent, Pane: pane, Terminal: term, Since: e.Now()}
-	ours, unsure, err := e.paneStillOurs(ctx, l)
-	switch {
-	case err != nil:
-		e.logf("close pane %s: cannot tell what it holds: %v (will retry)", pane, err)
-		e.recordLeftover(l, err)
-	case unsure:
-		e.logf("pane %s of %s: which terminal it holds cannot be told; not closing it", pane, agent)
-		e.St.Leftovers = append(e.St.Leftovers, l)
-	case !ours:
-		e.logf("pane %s of %s is gone or holds another terminal now: not closing it", pane, agent)
-	default:
-		if err := e.Herdr.PaneClose(ctx, pane); err != nil && !herdr.IsCode(err, "pane_not_found") {
-			e.logf("close pane %s: %v (will retry)", pane, err)
-			e.recordLeftover(l, err)
-		}
-	}
-}
-
-func (e *Engine) paneStillOurs(ctx context.Context, l state.Leftover) (ours, unsure bool, err error) {
-	p, err := e.Herdr.PaneGet(ctx, l.Pane)
-	if herdr.IsCode(err, "pane_not_found") {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, err
-	}
-	if l.Terminal != "" && p.TerminalID != "" {
-		return p.TerminalID == l.Terminal, false, nil
-	}
-	if ag, err := e.Herdr.AgentGet(ctx, l.Pane); err == nil && ag.Name == l.Agent && ag.Name != "" {
-		return true, false, nil
-	}
-	return false, true, nil
-}
-
 func orphanPane(o state.Orphan) (pane, agent string) {
 	if o.Pane != "" {
 		return o.Pane, o.Agent
@@ -153,7 +113,7 @@ func (e *Engine) paneHeld(path string) (pane, agent string) {
 		return "", ""
 	}
 	for _, l := range e.St.Leftovers {
-		if l.Pane != "" && l.Unsure && l.Worktree == path {
+		if l.Pane != "" && (l.Hold == path || l.Unsure && l.Worktree == path) {
 			return l.Pane, l.Agent
 		}
 	}
@@ -168,17 +128,30 @@ func (e *Engine) removeWorktree(agent, path, branch string, del bool, mergedSHA 
 	if path == "" || path == e.Cfg.Root {
 		return
 	}
-	for i := range e.St.Leftovers {
-		if l := &e.St.Leftovers[i]; l.Agent == agent && l.Pane != "" && l.Worktree == "" {
-			l.Worktree, l.Branch, l.Delete, l.MergedSHA = path, branch, del, mergedSHA
-			e.logf("worktree %s waits until pane %s is closed", path, l.Pane)
-			return
-		}
-	}
 	e.removeAsync(state.Leftover{Agent: agent, Worktree: path, Branch: branch, Delete: del, MergedSHA: mergedSHA, Since: e.Now()})
 }
 
+// waitsForPane: a checkout is not removed while a pane that may still have an
+// agent working in it is open.
+func (e *Engine) waitsForPane(l state.Leftover) bool {
+	for i := range e.St.Leftovers {
+		p := &e.St.Leftovers[i]
+		if p.Pane == "" || p.Worktree != "" && p.Worktree != l.Worktree || p.Agent != l.Agent && p.Hold != l.Worktree {
+			continue
+		}
+		if p.Worktree == "" {
+			p.Worktree, p.Branch, p.Delete, p.MergedSHA = l.Worktree, l.Branch, l.Delete || l.Careful, l.MergedSHA
+			e.logf("worktree %s waits until pane %s is closed", l.Worktree, p.Pane)
+		}
+		return true
+	}
+	return false
+}
+
 func (e *Engine) removeAsync(l state.Leftover) {
+	if e.waitsForPane(l) {
+		return
+	}
 	if e.removing[l.Worktree] {
 		return
 	}
@@ -292,26 +265,21 @@ func (e *Engine) retryLeftovers(ctx context.Context) {
 			keep = append(keep, l)
 			continue
 		}
-		ours, unsure, err := e.paneStillOurs(ctx, l)
-		if err == nil && !ours {
-			e.logf("pane %s of %s is gone or holds another terminal now: not closing it", l.Pane, leftoverName(l))
-		} else if err == nil {
-			err = e.Herdr.PaneClose(ctx, l.Pane)
-		}
-		if err == nil && unsure {
+		err := e.closeIfOurs(ctx, l)
+		if errors.Is(err, errPaneUnsure) {
 			if !l.Unsure {
 				l.Unsure = true
-				kept := ""
-				if l.Worktree != "" {
-					kept = fmt.Sprintf(" Its worktree %s is kept too, and not given to anyone else.", l.Worktree)
+				kept, path := "", cmp.Or(l.Worktree, l.Hold)
+				if path != "" {
+					kept = fmt.Sprintf(" Its worktree %s is kept too, and not given to anyone else.", path)
 				}
-				e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Pane %s (from %s) could not be closed earlier, and which terminal it holds now cannot be told. "+
-					"It was not closed: if it is still %s's, the human (not an agent) closes it by hand; cleanup goes on once it is gone.%s", l.Pane, l.Agent, l.Agent, kept), false)
+				e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Pane %s (from %s) was left open: whether it is still %s's cannot be told (herdr gives a pane a new terminal when it restarts). "+
+					"The human (not an agent) looks at it and closes it by hand if so; cleanup goes on once it is gone.%s", l.Pane, l.Agent, l.Agent, kept), false)
 			}
 			keep = append(keep, l)
 			continue
 		}
-		if err == nil || herdr.IsCode(err, "pane_not_found") {
+		if err == nil {
 			e.logf("cleanup of %s done on retry", leftoverName(l))
 			if e.St.Agents[l.Agent] == nil {
 				e.dropScratch(l.Agent)

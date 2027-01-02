@@ -248,9 +248,10 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	}
 	if err == nil {
 		if paneID, tabID, term, err = e.placePane(ctx, p, wtPath); err == nil {
+			shell, _ := e.Herdr.PaneShellPID(ctx, paneID) // unread: the next poll fills it in
 			e.mu.Lock()
 			if a := e.St.Agents[name]; a != nil {
-				a.PaneID, a.TabID, a.Terminal, a.Worktree, a.Branch = paneID, tabID, term, wtPath, branch
+				a.PaneID, a.TabID, a.Terminal, a.ShellPID, a.Worktree, a.Branch = paneID, tabID, term, shell, wtPath, branch
 				e.recordSession(p.session, p.kind, wtPath)
 				if tabID != "" {
 					e.St.Tabs[p.role] = tabID
@@ -310,7 +311,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	if errors.Is(err, errSpawnCancelled) {
 		e.logf("spawn %s cancelled: its item no longer needs it", name)
 		e.leaveBehind(e.itemLabel(&p.item), name) // it may have had its prompt already
-		e.closePane(ctx, name, paneID, term)
+		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Hold: e.ownCheckout(wtPath), Since: e.Now()})
 		if wtPath != "" {
 			e.removeWorktree(name, wtPath, "", false, "")
 		}
@@ -331,7 +332,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 		}
 		e.logf("spawn %s failed: %v", name, err)
 		e.leaveBehind(e.itemLabel(&p.item), name)
-		e.closePane(ctx, name, paneID, term)
+		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Hold: e.ownCheckout(wtPath), Since: e.Now()})
 		if wtPath != "" && branch == "" {
 			e.removeWorktree(name, wtPath, "", false, "")
 		}

@@ -52,8 +52,9 @@ These came out of multiple review rounds hitting new edge cases in the same area
   - Before posting an active claim, record the issue in `St.ClaimSettle` and save state.
   - On each reconcile, `settleClaims` reads back claims for issues we are no longer working on; if our latest claim is still active, it posts `released`, then removes the entry only after reading back confirmation.
   - Checks at write time are only the first line of defense; do not try to plug every race window at write time.
-- **Always close panes through `closePane`**: herdr reuses pane IDs for new terminals.
-  - Record the terminal at spawn (`Agent.Terminal`) and backfill it on each poll; close the pane only after confirming it still holds that terminal.
-  - If you cannot confirm, leave the pane open and hand it to `retryLeftovers`.
-  - Never call `Herdr.PaneClose` anywhere outside `closePane` and `retryLeftovers` (both verify `paneStillOurs` first).
+- **Always close panes through `closePane`** (`internal/engine/panes.go`): herdr reuses pane IDs for new terminals, and gives every pane a new terminal when it restarts or hands over to a new server.
+  - `paneStillOurs` is the only judge of whose pane it is: the terminal recorded at spawn, else the shell's PID (a handoff keeps it), else the agent's name with its session, else, with no agent in the pane, the label. Do not add a second check elsewhere.
+  - If it cannot tell, leave the pane open and hand it to `retryLeftovers`. Until that pane is gone its worktree (`Leftover.Hold`) is neither removed nor given to another agent.
+  - Never call `Herdr.PaneClose` anywhere outside `closeIfOurs`.
+- **Replace an agent that herdr restarted, never adopt it**: herdr resumes it without our environment, role, model and permissions. Close its pane first and only then forget it, so two agents never share a worktree. Same shell PID means a handoff: keep the agent.
 - **When reviews keep turning up new edge cases in the same area, or a fix introduces regressions, propose a redesign instead of patching one more case.**

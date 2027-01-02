@@ -505,7 +505,7 @@ func (e *Engine) release(ctx context.Context, a *state.Agent, why string) {
 	a.Releasing = true
 	it := e.itemOf(a)
 	keep := it != nil && it.Active() && it.Phase != state.PhaseCleanup && a.Branch != ""
-	e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
+	e.closePane(ctx, e.paneOf(a))
 	if it != nil {
 		if it.Worker == a.Name {
 			workerLeft(it)

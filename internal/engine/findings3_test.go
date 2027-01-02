@@ -14,11 +14,12 @@ import (
 	"github.com/shaunlee/herdr-supervisor/internal/tracker"
 )
 
+// setPaneTerminal puts another terminal in the pane, one without our label.
 func setPaneTerminal(x *harness, pane, term string) {
 	x.h.mu.Lock()
 	defer x.h.mu.Unlock()
 	p := x.h.panes[pane]
-	p.PaneID, p.TerminalID = pane, term
+	p.PaneID, p.TerminalID, p.Label = pane, term, ""
 	x.h.panes[pane] = p
 }
 
@@ -44,6 +45,9 @@ func TestF17PaneCloseRetryNeedsSameTerminal(t *testing.T) {
 		x.h.mu.Unlock()
 		if reused {
 			setPaneTerminal(x, pane, "term-b") // someone else's terminal got the id
+			x.h.mu.Lock()
+			delete(x.h.agents, "tm-dev-1")
+			x.h.mu.Unlock()
 		}
 		x.reconcile()
 		closed := false

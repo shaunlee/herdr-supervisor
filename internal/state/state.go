@@ -64,6 +64,7 @@ type Agent struct {
 	PaneID       string    `json:"pane_id"`
 	TabID        string    `json:"tab_id"`
 	Terminal     string    `json:"terminal,omitempty"`
+	ShellPID     int       `json:"shell_pid,omitempty"`
 	Worktree     string    `json:"worktree,omitempty"`
 	Branch       string    `json:"branch,omitempty"`
 	ItemID       string    `json:"item_id,omitempty"`
@@ -270,6 +271,9 @@ type Leftover struct {
 	Agent     string    `json:"agent"`
 	Pane      string    `json:"pane,omitempty"`
 	Terminal  string    `json:"terminal,omitempty"`
+	ShellPID  int       `json:"shell_pid,omitempty"`
+	Session   string    `json:"session,omitempty"`
+	Hold      string    `json:"hold,omitempty"` // checkout nobody else gets while the pane is open
 	Worktree  string    `json:"worktree,omitempty"`
 	Branch    string    `json:"branch,omitempty"`
 	Delete    bool      `json:"delete,omitempty"`

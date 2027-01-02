@@ -289,7 +289,7 @@ func (e *Engine) qaPrompt(it *state.Item, t state.QATrack, wt string) string {
 			"Its issues have been worked on since. Re-check those findings first, then the flows they touch, and look for regressions. "+
 			"Re-check the rest only where the fixes changed it.\n", t.LastResult, short(t.LastSHA), clip(t.LastReport, 4000))
 	}
-	if it.Respawns > 0 {
+	if it.Respawns > 0 || len(it.WorkerSessions) > 0 {
 		b.WriteString("\nA previous qa agent on this task exited. Before filing anything, look for the `QA: ` issues it already filed, so nothing is filed twice.\n")
 	}
 	fmt.Fprintf(&b, "\nFollow your role. Report with `sup report done -F <file>`; the report must contain the lines\n"+

@@ -96,6 +96,12 @@ func (e *Engine) Poll(ctx context.Context) {
 			case err == nil:
 				ha = cur
 			case herdr.IsCode(err, "agent_not_found"):
+				if back, err := e.shellCameBack(ctx, a); err != nil {
+					continue
+				} else if back {
+					e.replaceRestarted(ctx, a)
+					continue
+				}
 				e.agentDied(ctx, a, byPane[a.PaneID])
 				continue
 			default:
@@ -105,16 +111,8 @@ func (e *Engine) Poll(ctx context.Context) {
 		if ha.PaneID != a.PaneID {
 			a.PaneID = ha.PaneID
 		}
-		if ha.TerminalID != "" && ha.Name == a.Name {
-			if a.Terminal == "" {
-				a.Terminal = ha.TerminalID
-			} else if a.Terminal != ha.TerminalID && !e.termWarned[a.Name] {
-				if e.termWarned == nil {
-					e.termWarned = map[string]bool{}
-				}
-				e.termWarned[a.Name] = true
-				e.logf("%s runs in terminal %s, not %s as recorded at spawn: keeping the record", a.Name, ha.TerminalID, a.Terminal)
-			}
+		if !e.knownTerminal(ctx, a, ha) {
+			continue
 		}
 		e.noteSession(a, ha)
 		if ha.Status != a.Status || ha.StateChangeSeq != a.StatusSeq {
@@ -164,7 +162,7 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 			a.Name, label, it.ID, screen), false)
 		workerLeft(it)
 		if pane.PaneID == "" {
-			e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
+			e.closePane(ctx, e.paneOf(a))
 		}
 		e.forgetAgent(a, true)
 		e.finish(ctx, it)
@@ -192,7 +190,7 @@ func (e *Engine) agentDied(ctx context.Context, a *state.Agent, pane herdr.Agent
 		}
 	}
 	if pane.PaneID == "" {
-		e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
+		e.closePane(ctx, e.paneOf(a))
 	}
 	e.forgetAgent(a, a.Branch == "")
 	e.Kick()
@@ -217,6 +215,8 @@ func (e *Engine) noteSession(a *state.Agent, ha herdr.Agent) {
 func (e *Engine) forgetAgent(a *state.Agent, removeWorktree bool) {
 	delete(e.St.Agents, a.Name)
 	delete(e.screenCheck, a.Name)
+	delete(e.terminalDoubt, a.Name)
+	delete(e.St.Notices, restartNotice(a.Name))
 	if !e.paneLeft(a.Name) {
 		e.dropScratch(a.Name)
 	}

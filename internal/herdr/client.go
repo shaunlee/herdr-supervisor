@@ -172,6 +172,7 @@ type Pane struct {
 	ForegroundCwd string `json:"foreground_cwd"`
 	TerminalID    string `json:"terminal_id"`
 	AgentStatus   string `json:"agent_status"`
+	Label         string `json:"label"`
 }
 
 type Tab struct {

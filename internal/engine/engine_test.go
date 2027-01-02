@@ -53,6 +53,8 @@ type fakeHerdr struct {
 	listOmit      map[string]bool              // agents missing from AgentList (a stale sample)
 	paneEnv       map[string]map[string]string // pane -> env it was created with
 	getErr        map[string]error             // AgentGet fails for these targets
+	shells        map[string]int               // terminal -> shell PID
+	pidErr        map[string]error             // PaneShellPID fails for these panes
 }
 
 func newFakeHerdr() *fakeHerdr {
@@ -211,7 +213,25 @@ func (f *fakeHerdr) PaneVisible(ctx context.Context, p string) (string, error) {
 func (f *fakeHerdr) PaneVisibleANSI(ctx context.Context, p string) (string, error) {
 	return f.PaneVisible(ctx, p)
 }
-func (f *fakeHerdr) PaneShellPID(ctx context.Context, p string) (int, error) { return 4242, nil }
+func (f *fakeHerdr) PaneShellPID(ctx context.Context, p string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.pidErr[p]; err != nil {
+		return 0, err
+	}
+	return f.shellOf(f.panes[p].TerminalID), nil
+}
+
+// shellOf gives every terminal a shell of its own. Caller holds f.mu.
+func (f *fakeHerdr) shellOf(term string) int {
+	if f.shells == nil {
+		f.shells = map[string]int{}
+	}
+	if f.shells[term] == 0 {
+		f.shells[term] = 4242 + len(f.shells)
+	}
+	return f.shells[term]
+}
 func (f *fakeHerdr) PaneRead(ctx context.Context, p string, n int) (string, error) {
 	return f.PaneVisible(ctx, p)
 }
@@ -276,7 +296,15 @@ func (f *fakeHerdr) PaneClose(ctx context.Context, p string) error {
 	f.closed = append(f.closed, p)
 	return nil
 }
-func (f *fakeHerdr) PaneRename(ctx context.Context, p, l string) error { return nil }
+func (f *fakeHerdr) PaneRename(ctx context.Context, p, l string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if x, ok := f.panes[p]; ok {
+		x.Label = l
+		f.panes[p] = x
+	}
+	return nil
+}
 func (f *fakeHerdr) TabCreate(ctx context.Context, ws, label, cwd string, env map[string]string) (herdr.Tab, herdr.Pane, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

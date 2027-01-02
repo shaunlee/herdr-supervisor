@@ -75,7 +75,7 @@ type Worktrees interface {
 type Engine struct {
 	mu, spawnMu                                           sync.Mutex
 	wg                                                    sync.WaitGroup
-	removing, termWarned, retroSpawns, depFailed          map[string]bool
+	removing, retroSpawns, depFailed                      map[string]bool
 	depBadControl                                         map[string]bool
 	removeQueue                                           []state.Leftover
 	lastBaseSync, lastWhoami, lastSweep, lastConflictScan time.Time
@@ -93,7 +93,7 @@ type Engine struct {
 	coordKind, coordHash, holdWhy, holdLogged             string
 	notifyErr, gateReason, login, codeLogin               string
 	conflictLog, conflictTried                            map[string]string
-	qaAsked, screenCheck                                  map[string]time.Time
+	qaAsked, screenCheck, terminalDoubt                   map[string]time.Time
 	offlineGen, spawning, depReadable                     int
 	kick                                                  chan struct{}
 	lastIssues                                            []tracker.Issue
@@ -531,7 +531,7 @@ func (e *Engine) Recover(ctx context.Context) {
 			continue
 		}
 		e.logf("recover: discarding half-started agent %s", a.Name)
-		e.closePane(ctx, a.Name, a.PaneID, a.Terminal)
+		e.closePane(ctx, e.paneOf(a))
 		e.leaveBehind(cmp.Or(e.itemLabel(e.itemOf(a)), a.Name), a.Name) // it may have had its prompt already
 		if it := e.itemOf(a); it != nil {
 			if it.Worker == a.Name {

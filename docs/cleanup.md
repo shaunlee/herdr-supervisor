@@ -70,6 +70,12 @@ When an item ends, sup deletes resource records in which every line is `[removed
 
 Agents never delete anything under `.supervisor/run/` (scratch, screenshots, reports, resource records), not even during cleanup; resource records only get marked. The coordinator turns down any `rm` aimed at `.supervisor/run/`. Reports (`researcher`, `qa`, `ux-audit`) are deliverables and are kept for good. A designer builds its option prototypes in new subdirectories under `$SUP_SCRATCH`, which sup deletes on release, and stops the servers and browsers it started before reporting `options`, because there is no cleanup phase after options.
 
+### When herdr restarts
+
+After a reboot or a herdr restart, herdr reopens the panes and resumes each agent's conversation, but without what sup started it with: its identity (so it can't report), its role, its model and its permissions. sup closes such an agent and starts a new one in the same worktree, so uncommitted changes are kept; the old conversation isn't carried over. This doesn't count as an agent dying, and an item on hold gets its new agent after `sup unhold`. `herdr update --handoff` keeps the agents running, and sup leaves them alone.
+
+sup closes a pane only when it can tell that the pane is still its agent's. If it can't, the pane stays open, its worktree is neither removed nor given to another agent, and the coordinator gets an FYI asking you to look at the pane. Once you close it, the rest goes on by itself.
+
 ### Orphan and parked worktrees
 
 - `.supervisor/worktrees/` is scanned every hour. A worktree no agent and no active item uses is noted; if it is still unused 24 hours later, it is removed following the attic rules below. This catches leftovers from older versions and crashes. Worktrees left in place because they had local changes are not touched again; they are yours to decide on.
