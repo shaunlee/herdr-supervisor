@@ -110,11 +110,11 @@ func TestCleanupHandoffNamesEarlierRecords(t *testing.T) {
 	x := newHarness(t, nil)
 	rec := writeRecord(t, x, "tm-dev-7")
 	own := writeRecord(t, x, "tm-dev-9")
-	x.h.agents["tm-dev-9"] = &herdr.Agent{Name: "tm-dev-9", Status: "idle", PaneID: "w1:p9"}
+	x.h.agents["tm-dev-9"] = &herdr.Agent{Name: "tm-dev-9", Status: "idle", PaneID: "w1:p9", TerminalID: "term-9"}
 	x.e.mu.Lock()
 	x.e.St.Items["issue-12"] = &state.Item{ID: "issue-12", Kind: state.KindIssue, Key: "12", Role: "coder", Phase: state.PhaseCleanup, PR: 4,
 		Worker: "tm-dev-9", WorkerNames: []string{"tm-dev-7", "tm-dev-9"}}
-	a := &state.Agent{Name: "tm-dev-9", Role: "coder", ItemID: "issue-12", Ready: true, PaneID: "w1:p9"}
+	a := &state.Agent{Name: "tm-dev-9", Role: "coder", ItemID: "issue-12", Ready: true, PaneID: "w1:p9", Terminal: "term-9"}
 	x.e.St.Agents["tm-dev-9"] = a
 	x.e.cleanupHandoff(context.Background(), a, "[supervisor] PR #4 was merged. Clean up.")
 	x.e.mu.Unlock()

@@ -154,6 +154,9 @@ func (e *Engine) worktreesInUse() (func(name string) bool, error) {
 	}
 	for _, l := range e.St.Leftovers {
 		names[l.Agent], names[filepath.Base(l.Worktree)] = true, true
+		for _, p := range l.Holds {
+			names[filepath.Base(p)] = true
+		}
 	}
 	checkouts, err := os.ReadDir(e.Cfg.WorktreeDir())
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

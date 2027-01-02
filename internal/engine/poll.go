@@ -276,6 +276,10 @@ func (e *Engine) handleIdle(ctx context.Context, a *state.Agent, now time.Time) 
 	}
 	it := e.itemOf(a)
 	if a.Nudges < e.Cfg.Timing.MaxNudges {
+		if _, err := e.reach(ctx, a); err != nil {
+			e.logf("nudge %s: %v (not counted)", a.Name, err)
+			return
+		}
 		a.Nudges++
 		e.logf("nudge %s (%d)", a.Name, a.Nudges)
 		n := a.Nudges

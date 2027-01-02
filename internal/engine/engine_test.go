@@ -55,6 +55,7 @@ type fakeHerdr struct {
 	getErr        map[string]error             // AgentGet fails for these targets
 	shells        map[string]int               // terminal -> shell PID
 	boot          int                          // moves every process start
+	paneErr       map[string]error             // PaneGet fails for these panes
 	pidErr        map[string]error             // PaneShellPID fails for these panes
 }
 
@@ -245,6 +246,9 @@ func (f *fakeHerdr) PaneRead(ctx context.Context, p string, n int) (string, erro
 func (f *fakeHerdr) PaneGet(ctx context.Context, p string) (herdr.Pane, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.paneErr[p]; err != nil {
+		return herdr.Pane{}, err
+	}
 	if x, ok := f.panes[p]; ok {
 		return x, nil
 	}

@@ -376,7 +376,7 @@ func (e *Engine) vars(agent, role string, it *state.Item) roles.Vars {
 }
 
 func (e *Engine) prompt(ctx context.Context, a *state.Agent, text string) error {
-	err := e.mayReach(ctx, a)
+	_, err := e.reach(ctx, a)
 	if err == nil {
 		err = e.Herdr.AgentPrompt(ctx, a.Name, text)
 	}
@@ -531,7 +531,9 @@ func (e *Engine) Recover(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.save()
-	e.holdOlderLeftovers(ctx)
+	for i, l := range e.St.Leftovers {
+		e.St.Leftovers[i] = e.holdOlder(ctx, l)
+	}
 	for _, a := range e.St.SortedAgents() {
 		if a.Ready {
 			continue

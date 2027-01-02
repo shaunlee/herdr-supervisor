@@ -311,7 +311,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 	if errors.Is(err, errSpawnCancelled) {
 		e.logf("spawn %s cancelled: its item no longer needs it", name)
 		e.leaveBehind(e.itemLabel(&p.item), name) // it may have had its prompt already
-		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Hold: e.ownCheckout(wtPath), Since: e.Now()})
+		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Holds: e.ownCheckouts(wtPath), Since: e.Now()})
 		if wtPath != "" {
 			e.removeWorktree(name, wtPath, "", false, "")
 		}
@@ -332,7 +332,7 @@ func (e *Engine) runSpawn(name, slot, prevPhase, ws string) {
 		}
 		e.logf("spawn %s failed: %v", name, err)
 		e.leaveBehind(e.itemLabel(&p.item), name)
-		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Hold: e.ownCheckout(wtPath), Since: e.Now()})
+		e.closePane(ctx, state.Leftover{Agent: name, Pane: paneID, Terminal: term, Session: p.session, Holds: e.ownCheckouts(wtPath), Since: e.Now()})
 		if wtPath != "" && branch == "" {
 			e.removeWorktree(name, wtPath, "", false, "")
 		}

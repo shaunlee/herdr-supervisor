@@ -419,7 +419,7 @@ func TestSomebodyElsesPaneIsNotRead(t *testing.T) {
 // Nothing is learnt from, or typed into, an agent that is not proven to be
 // ours: an older record, or a shell PID that cannot be read.
 func TestUnprovenAgentIsNotTouched(t *testing.T) {
-	for _, how := range []string{"older record", "pid timeout", "no pid", "no start"} {
+	for _, how := range []string{"older record", "pid timeout", "no pid", "no start", "no recorded terminal", "no reported terminal"} {
 		x := startIssue(t)
 		x.h.defaultScreen = ""
 		a := x.e.St.Agents["tm-dev-1"]
@@ -435,6 +435,12 @@ func TestUnprovenAgentIsNotTouched(t *testing.T) {
 			x.h.shells[x.h.panes[pane].TerminalID] = -1
 		case "no start":
 			x.e.Started = func(int) (string, error) { return "", errors.New("no such process") }
+		case "no recorded terminal":
+			a.Terminal, a.Shell = "", ""
+			x.h.agents[a.Name].AgentSession = session("somebody-elses")
+		case "no reported terminal":
+			setTerminal(x, a.Name, "")
+			x.h.agents[a.Name].AgentSession = session("somebody-elses")
 		}
 		a.Outbox = []string{"queued"}
 		prompts := x.h.promptCount(a.Name)
@@ -450,8 +456,14 @@ func TestUnprovenAgentIsNotTouched(t *testing.T) {
 		if _, err := x.e.Keys(context.Background(), a.Name, []string{"enter"}); err == nil {
 			t.Fatalf("%s: keys sent", how)
 		}
+		if out, err := x.e.Read(context.Background(), a.Name, 0); err == nil {
+			t.Fatalf("%s: screen shown: %q", how, out)
+		}
 		if x.h.promptCount(a.Name) != prompts || len(x.h.keys[a.Name]) != 0 || len(a.Outbox) != 1 {
 			t.Fatalf("%s: typed into it: keys %v, outbox %v", how, x.h.keys, a.Outbox)
+		}
+		if a.Nudges != 0 {
+			t.Fatalf("%s: %d nudges counted", how, a.Nudges)
 		}
 		if lastSession(a) != own || timesTold(x, "needs a look") != 1 {
 			t.Fatalf("%s: session %q (was %q), asked %d times", how, lastSession(a), own, timesTold(x, "needs a look"))
@@ -520,7 +532,7 @@ func TestOlderLeftoverPaneHoldsItsCheckout(t *testing.T) {
 		}
 		x.wt.reuse = map[string]string{a.Branch: want}
 		x.e.Recover(context.Background())
-		if got := x.e.St.Leftovers[0].Hold; got != want {
+		if got := x.e.St.Leftovers[0].Holds; !slices.Contains(got, want) {
 			t.Fatalf("%s: holds %q, want %q", known, got, want)
 		}
 		if _, err := x.e.Hold(context.Background(), it.ID, false, ""); err != nil {
@@ -607,5 +619,212 @@ func TestNameOrLabelAloneIsUnsure(t *testing.T) {
 		if got, err := x.e.identify(context.Background(), l); got != c.want || err != nil {
 			t.Fatalf("name %q label %q: %v, %v, want %v", c.name, c.label, got, err, c.want)
 		}
+	}
+}
+
+func setTerminal(x *harness, agent, term string) {
+	x.h.mu.Lock()
+	defer x.h.mu.Unlock()
+	ha := x.h.agents[agent]
+	p := x.h.panes[ha.PaneID]
+	shell := x.h.shellOf(p.TerminalID)
+	p.TerminalID, ha.TerminalID = term, term
+	x.h.shells[term] = shell
+	x.h.panes[ha.PaneID] = p
+}
+
+// A missing terminal proves nothing, but other evidence does.
+func TestMissingTerminalIsMadeUpFor(t *testing.T) {
+	for _, how := range []string{"shell", "session"} {
+		x := startIssue(t)
+		a := x.e.St.Agents["tm-dev-1"]
+		if how == "shell" {
+			setTerminal(x, a.Name, "")
+		} else {
+			a.Terminal, a.Shell = "", ""
+			x.h.agents[a.Name].AgentSession = session(a.Session)
+		}
+		x.poll()
+		if _, err := x.e.Tell(context.Background(), a.Name, "go on"); err != nil {
+			t.Fatalf("%s: %v", how, err)
+		}
+		if a.Terminal == "" || timesTold(x, "needs a look") != 0 {
+			t.Fatalf("%s: terminal %q, asked %d times", how, a.Terminal, timesTold(x, "needs a look"))
+		}
+	}
+}
+
+// The coder pushes while it is unclear who the reviewer is: its session is not
+// learnt, which would make a stranger look like ours from then on.
+func TestPushLearnsNothingFromAnUnsureReviewer(t *testing.T) {
+	x := newHarness(t, nil)
+	reviewWithHead(t, x, "aaaa1111")
+	x.report(t, "tm-rev-1", EvFindings, 10, "P1x1\n1. [P1] a.go:1 bad")
+	rv := x.e.St.Agents["tm-rev-1"]
+	own := lastSession(rv)
+	pane := newTerminal(x, rv.Name, false)
+	x.h.agents[rv.Name].AgentSession = session("somebody-elses")
+	x.poll()
+	prompts := x.h.promptCount(rv.Name)
+	x.tr.prs[10].HeadSHA = "bbbb2222"
+	x.report(t, "tm-dev-1", EvPushed, 10, "fixed")
+	x.poll()
+	if lastSession(rv) != own || x.h.promptCount(rv.Name) != prompts || isClosed(x, pane) {
+		t.Fatalf("session %q (was %q), closed %v", lastSession(rv), own, x.h.closed)
+	}
+	if len(rv.Outbox) != 1 || strings.Contains(rv.Outbox[0], "incrementally") {
+		t.Fatalf("queued %q", rv.Outbox)
+	}
+	if _, err := x.e.Release(context.Background(), rv.Name); err != nil {
+		t.Fatal(err)
+	}
+	if isClosed(x, pane) {
+		t.Fatal("somebody else's pane closed")
+	}
+}
+
+func TestReadShowsOnlyTheAgentsPane(t *testing.T) {
+	x := startIssue(t)
+	pane := x.e.St.Agents["tm-dev-1"].PaneID
+	x.h.screens[pane] = "at work"
+	if out, err := x.e.Read(context.Background(), "tm-dev-1", 0); err != nil || out != "at work" {
+		t.Fatalf("%q, %v", out, err)
+	}
+	newTerminal(x, "tm-dev-1", false) // and no poll since
+	x.h.agents["tm-dev-1"].Name = ""
+	x.h.screens[pane] = "private"
+	if out, err := x.e.Read(context.Background(), "tm-dev-1", 0); err == nil {
+		t.Fatalf("shown: %q", out)
+	}
+	setLabel(x, pane, "tm-dev-1")
+	delete(x.h.agents, "tm-dev-1") // only a shell, maybe in use
+	if out, err := x.e.Read(context.Background(), "tm-dev-1", 0); err == nil {
+		t.Fatalf("shown: %q", out)
+	}
+}
+
+func TestEveryLastingDoubtIsToldWithItsPane(t *testing.T) {
+	x := startIssue(t)
+	a := x.e.St.Agents["tm-dev-1"]
+	shell := x.h.shellOf(x.h.panes[a.PaneID].TerminalID)
+	for round := 1; round <= 2; round++ {
+		newTerminal(x, a.Name, false)
+		x.h.agents[a.Name].AgentSession = nil
+		for range 2 {
+			x.poll()
+			x.c.add(time.Hour)
+		}
+		if n := timesTold(x, "(pane "+a.PaneID+") needs a look"); n != round {
+			t.Fatalf("told %d times after doubt %d", n, round)
+		}
+		x.h.shells[x.h.panes[a.PaneID].TerminalID] = shell
+		x.poll() // ours after all
+	}
+	// its name turns up in a pane herdr does not find
+	x.h.agents[a.Name].PaneID, x.h.agents[a.Name].TerminalID = "w9:p9", "term-x"
+	for range 2 {
+		x.poll()
+		x.c.add(time.Hour)
+	}
+	if timesTold(x, "(pane w9:p9) needs a look") != 1 || a.PaneID == "w9:p9" {
+		t.Fatalf("not told about the pane in question; recorded pane %s", a.PaneID)
+	}
+}
+
+// olderLeftover turns what Release left into a record from before Holds.
+func olderLeftover(t *testing.T, x *harness) state.Agent {
+	t.Helper()
+	a := *x.e.St.Agents["tm-dev-1"]
+	x.h.closeErr = errors.New("herdr busy")
+	if _, err := x.e.Release(context.Background(), a.Name); err != nil {
+		t.Fatal(err)
+	}
+	x.e.St.Leftovers = []state.Leftover{{Agent: a.Name, Pane: a.PaneID, Terminal: a.Terminal, Since: x.c.now(), Tries: 1}}
+	return a
+}
+
+// The shell went to another checkout while the agent still works in its own.
+func TestOlderLeftoverHoldsEveryCandidate(t *testing.T) {
+	x := startIssue(t)
+	a := olderLeftover(t, x)
+	dir := x.e.Cfg.WorktreeDir()
+	x.h.mu.Lock()
+	p := x.h.panes[a.PaneID]
+	p.Cwd, p.ForegroundCwd = dir+"/b", dir+"/a/src"
+	x.h.panes[a.PaneID] = p
+	x.h.mu.Unlock()
+	x.e.St.Items["issue-1"].KeptWorktree = dir + "/kept"
+	x.e.Recover(context.Background())
+	for _, path := range []string{dir + "/a", dir + "/b", dir + "/kept"} {
+		if pane, _ := x.e.paneHeld(path); pane != a.PaneID {
+			t.Fatalf("%s not held: %+v", path, x.e.St.Leftovers)
+		}
+		x.e.mu.Lock()
+		x.e.removeAsync(state.Leftover{Agent: "issue-1", Worktree: path, Careful: true})
+		x.e.mu.Unlock()
+	}
+	if pane, _ := x.e.paneHeld(dir + "/other"); pane != "" {
+		t.Fatal("an unrelated checkout is held")
+	}
+	x.reconcile()
+	if n := len(x.wt.removed) + len(x.wt.careful); n != 0 {
+		t.Fatalf("%d checkouts removed", n)
+	}
+	x.h.closeErr = nil
+	for range 2 {
+		x.reconcile()
+	}
+	if n := len(x.wt.careful); n != 3 {
+		t.Fatalf("%d of 3 checkouts removed once the pane is closed: %+v", n, x.e.St.Leftovers)
+	}
+}
+
+// Nothing says where it works, and herdr does not answer: every checkout waits.
+func TestOlderLeftoverOfUnknownCheckoutHoldsAll(t *testing.T) {
+	x := startIssue(t)
+	a := olderLeftover(t, x)
+	x.e.St.Items["issue-1"].WorkerNames = nil
+	dir := x.e.Cfg.WorktreeDir()
+	x.h.paneErr = map[string]error{a.PaneID: errors.New("timeout")}
+	x.e.Recover(context.Background())
+	x.e.mu.Lock()
+	x.e.removeAsync(state.Leftover{Agent: "issue-1", Worktree: dir + "/inherited", Careful: true})
+	x.e.removeAsync(state.Leftover{Agent: "issue-2", Worktree: dir + "/other", Careful: true})
+	x.e.mu.Unlock()
+	x.reconcile()
+	if pane, _ := x.e.paneHeld(dir + "/inherited"); pane != a.PaneID || len(x.wt.removed)+len(x.wt.careful) != 0 {
+		t.Fatalf("held by %q, removed %v %v", pane, x.wt.removed, x.wt.careful)
+	}
+	x.h.mu.Lock()
+	x.h.paneErr = nil
+	p := x.h.panes[a.PaneID]
+	p.ForegroundCwd = dir + "/inherited"
+	x.h.panes[a.PaneID] = p
+	x.h.mu.Unlock()
+	x.reconcile()
+	got := strings.Join(append(x.wt.removed, x.wt.careful...), " ")
+	if !strings.Contains(got, "/other") || strings.Contains(got, "/inherited") {
+		t.Fatalf("removed %q once herdr answered", got)
+	}
+}
+
+func TestNudgeThatCouldNotBeSentIsNotCounted(t *testing.T) {
+	x := startIssue(t)
+	a := x.e.St.Agents["tm-dev-1"]
+	x.h.setStatus(a.Name, "idle")
+	x.poll()
+	prompts := x.h.promptCount(a.Name)
+	x.h.getErr = map[string]error{a.Name: errors.New("timeout")}
+	for range x.e.Cfg.Timing.MaxNudges + 2 {
+		x.c.add(time.Hour)
+		x.poll()
+	}
+	if a.Nudges != 0 || timesTold(x, "has not reported after") != 0 {
+		t.Fatalf("%d nudges counted, none sent", a.Nudges)
+	}
+	x.h.getErr = nil
+	x.poll()
+	if a.Nudges != 1 || x.h.promptCount(a.Name) != prompts+1 {
+		t.Fatalf("nudges %d, prompts %d", a.Nudges, x.h.promptCount(a.Name)-prompts)
 	}
 }

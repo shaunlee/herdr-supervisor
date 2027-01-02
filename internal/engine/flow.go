@@ -255,7 +255,7 @@ func (e *Engine) report(ctx context.Context, a *state.Agent, agent, event string
 		it.ReviewMark, it.ReviewMarked = e.inlineMark(ctx, it.PR), true
 		prev := ""
 		if rv := e.St.Agents[it.Reviewer]; rv != nil {
-			if ha, herr := e.Herdr.AgentGet(ctx, rv.Name); herr == nil {
+			if ha, herr := e.reach(ctx, rv); herr == nil {
 				e.noteSession(rv, ha)
 				if rv.SeenSession != sessionUnknown && it.ReviewedBy != "" && it.ReviewedBy == reviewerID(rv) {
 					prev = it.ReviewedSHA
@@ -597,7 +597,7 @@ func (e *Engine) Keys(ctx context.Context, agent string, keys []string) (string,
 	if a == nil {
 		return "", fmt.Errorf("no worker %q", agent)
 	}
-	if err := e.mayReach(ctx, a); err != nil {
+	if _, err := e.reach(ctx, a); err != nil {
 		return "", err
 	}
 	if err := e.Herdr.AgentSendKeys(ctx, a.Name, keys); err != nil {
@@ -610,18 +610,19 @@ func (e *Engine) Keys(ctx context.Context, agent string, keys []string) (string,
 
 func (e *Engine) Read(ctx context.Context, agent string, lines int) (string, error) {
 	e.mu.Lock()
-	pane, ok := "", false
-	if a := e.St.Agents[agent]; a != nil {
-		pane, ok = a.PaneID, true
+	a := e.St.Agents[agent]
+	var l state.Leftover
+	if a != nil {
+		l = e.paneOf(a)
 	}
 	e.mu.Unlock()
-	if !ok {
+	if a == nil {
 		return "", fmt.Errorf("no worker %q", agent)
 	}
 	if lines <= 0 {
 		lines = 80
 	}
-	return e.Herdr.PaneRead(ctx, pane, lines)
+	return e.readPane(ctx, l, lines)
 }
 
 type SpawnReq struct {

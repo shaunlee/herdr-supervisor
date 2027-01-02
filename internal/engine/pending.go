@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -112,10 +111,8 @@ func (e *Engine) paneHeld(path string) (pane, agent string) {
 	if path == "" {
 		return "", ""
 	}
-	for _, l := range e.St.Leftovers {
-		if l.Pane != "" && (l.Hold == path || l.Unsure && l.Worktree == path) {
-			return l.Pane, l.Agent
-		}
+	if l, ok := e.holding(path); ok {
+		return l.Pane, l.Agent
 	}
 	return orphanPane(e.St.Orphans[path])
 }
@@ -128,28 +125,23 @@ func (e *Engine) removeWorktree(agent, path, branch string, del bool, mergedSHA 
 	if path == "" || path == e.Cfg.Root {
 		return
 	}
+	for i := range e.St.Leftovers {
+		if l := &e.St.Leftovers[i]; l.Agent == agent && l.Pane != "" && l.Worktree == "" {
+			l.Worktree, l.Branch, l.Delete, l.MergedSHA = path, branch, del, mergedSHA
+			e.logf("worktree %s waits until pane %s is closed", path, l.Pane)
+			return
+		}
+	}
 	e.removeAsync(state.Leftover{Agent: agent, Worktree: path, Branch: branch, Delete: del, MergedSHA: mergedSHA, Since: e.Now()})
 }
 
-// waitsForPane: a checkout is not removed while a pane that may still have an
-// agent working in it is open.
-func (e *Engine) waitsForPane(l state.Leftover) bool {
-	for i := range e.St.Leftovers {
-		p := &e.St.Leftovers[i]
-		if p.Pane == "" || p.Worktree != "" && p.Worktree != l.Worktree || p.Agent != l.Agent && p.Hold != l.Worktree {
-			continue
-		}
-		if p.Worktree == "" {
-			p.Worktree, p.Branch, p.Delete, p.MergedSHA = l.Worktree, l.Branch, l.Delete || l.Careful, l.MergedSHA
-			e.logf("worktree %s waits until pane %s is closed", l.Worktree, p.Pane)
-		}
-		return true
-	}
-	return false
-}
-
+// removeAsync leaves a checkout that an open pane holds for retryLeftovers.
 func (e *Engine) removeAsync(l state.Leftover) {
-	if e.waitsForPane(l) {
+	if p, held := e.holding(l.Worktree); held {
+		if leftoverAt(e.St.Leftovers, l.Worktree) < 0 {
+			e.logf("worktree %s waits until pane %s is closed", l.Worktree, p.Pane)
+			e.St.Leftovers = append(e.St.Leftovers, l)
+		}
 		return
 	}
 	if e.removing[l.Worktree] {
@@ -265,13 +257,14 @@ func (e *Engine) retryLeftovers(ctx context.Context) {
 			keep = append(keep, l)
 			continue
 		}
+		l = e.holdOlder(ctx, l)
 		err := e.closeIfOurs(ctx, l)
 		if errors.Is(err, errPaneUnsure) {
 			if !l.Unsure {
 				l.Unsure = true
-				kept, path := "", cmp.Or(l.Worktree, l.Hold)
-				if path != "" {
-					kept = fmt.Sprintf(" Its worktree %s is kept too, and not given to anyone else.", path)
+				kept := ""
+				if paths := e.ownCheckouts(append([]string{l.Worktree}, l.Holds...)...); len(paths) > 0 {
+					kept = fmt.Sprintf(" Its worktree %s is kept too, and not given to anyone else.", strings.Join(paths, " or "))
 				}
 				e.msg(state.MsgFYI, "supervisor", "", fmt.Sprintf("Pane %s (from %s) was left open: whether it is still %s's cannot be told (herdr gives a pane a new terminal when it restarts). "+
 					"The human (not an agent) looks at it and closes it by hand if so; cleanup goes on once it is gone.%s", l.Pane, l.Agent, l.Agent, kept), false)

@@ -267,13 +267,20 @@ type QATrack struct {
 	Last       time.Time `json:"last,omitempty"`
 }
 
+// Where Leftover.Holds comes from. Empty: recorded with the pane.
+const (
+	HoldsUnread  = "unread"  // an older record, and herdr did not say yet where its pane works: it may be any checkout
+	HoldsGuessed = "guessed" // an older record: every checkout it may work in
+)
+
 type Leftover struct {
 	Agent     string    `json:"agent"`
 	Pane      string    `json:"pane,omitempty"`
 	Terminal  string    `json:"terminal,omitempty"`
 	Shell     string    `json:"shell,omitempty"`
 	Session   string    `json:"session,omitempty"`
-	Hold      string    `json:"hold,omitempty"` // checkout nobody else gets while the pane is open
+	Holds     []string  `json:"holds,omitempty"` // checkouts nobody else gets while the pane is open
+	HoldsFrom string    `json:"holds_from,omitempty"`
 	Worktree  string    `json:"worktree,omitempty"`
 	Branch    string    `json:"branch,omitempty"`
 	Delete    bool      `json:"delete,omitempty"`
